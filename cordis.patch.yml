@@ -1,0 +1,8 @@
+# dsh-prompt-scope bundle patch — 作为 profile bundle 被 `dsh plugin add` 安装时自动应用。
+#
+# 规则：这里只允许插入本插件自身的一行。
+# 禁止覆盖任何非本插件的行（那会篡改使用者的模型、provider 或默认预设），
+# 禁止出现绝对路径或开发机路径。
+- insert:
+    - id: prompt-scope
+      name: 'dsh-prompt-scope'
