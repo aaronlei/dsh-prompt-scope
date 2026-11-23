@@ -43,6 +43,10 @@
   两区共用一个渲染组件，避免口径走样。
 - 项目级来源（`project-dsh` / `project-agents` / `openai-project`）随会话 cwd 变化，
   无法给出固定绝对路径，因此写候选写法并注明运行时解析；`runtime` 如实写明没有磁盘目录。
+- **修复 `custom` 在真实实例里恒显示「无法定位」**：定位预设包时把 `process.cwd()` 当兜底基准，
+  而 `dsh web` 的 cwd 是任意用户目录，从那里解析包名必然失败。改为按
+  `$DSH_INSTALL_DIR` → `process.argv[1]`（DSH 入口真实路径）→ `PATH` 上的 `dsh` →
+  插件自身位置 逐级尝试，失败时把实际试过的基准写进原因。
 
 ### 新增：AGENTS.md 可读可管
 

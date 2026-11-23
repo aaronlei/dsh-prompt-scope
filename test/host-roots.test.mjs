@@ -93,6 +93,26 @@ test("hostSkillRoots: $DSH_HOME 与 $DSH_AGENTS_HOME 影响解析出的真实目
 	}
 });
 
+test("skillSourceRoots: 不依赖 $DSH_INSTALL_DIR 也能解析出 custom", () => {
+	// 回归：此前把 process.cwd() 当兜底基准，真实 web 实例里 cwd 是用户目录，
+	// 导致 custom 恒显示「无法定位」。现在应能通过入口文件/PATH 自行解析。
+	const original = process.env.DSH_INSTALL_DIR;
+	try {
+		delete process.env.DSH_INSTALL_DIR;
+		const root = skillSourceRoots().custom;
+		assert.ok(root !== undefined, "custom 这一行应始终存在");
+		assertRootShape(root, "custom");
+		assert.equal(
+			typeof root.resolvedPath,
+			"string",
+			`无 $DSH_INSTALL_DIR 时应仍能解析出 custom，实际：${String(root.unresolved)}`,
+		);
+	}
+	finally {
+		if (original !== undefined) process.env.DSH_INSTALL_DIR = original;
+	}
+});
+
 test("skillSourceRoots: 找不到预设包时给出原因而不是抛错", () => {
 	const original = process.env.DSH_INSTALL_DIR;
 	try {
