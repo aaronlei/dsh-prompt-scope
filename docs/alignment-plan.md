@@ -409,10 +409,14 @@ import { discoverBaselineInstructionFiles } from '@deepseek-ai/dsh-agent-instruc
 - 减法：agent scope 注册 `agent/pre-step`，`stripInstructionSections()` 按
   `Instructions from: <path>` 前缀切段；先用 `source.changes[].path` 限定范围，**不改 source**
 - UI：会话面板新增「AGENTS.md」分组，勾选即禁用
-- 测试：`test/agents-md.test.mjs`（6 项）+ session-draft 2 项；合计 102 项全绿
+- 测试：`test/agents-md.test.mjs`（6 项）+ session-draft 2 项 + store 2 项；合计 104 项全绿
 
 真机验收（`scripts/acceptance/verify-agents-md.mjs`）：
 同一消息 id 下，禁用前 `ROOT`+`SUBDIR` 都在；禁用后 `SUBDIR` 整段消失、`ROOT` 完整保留。
+
+一致性对拍已并入 `pnpm run accept`：`skill-alignment` 检查用探针捕获的宿主 agent 视图技能名单
+（`scopedSkillNames`，采集于会话层写入**之前**，是纯宿主基线），逐一比对 `catalog.skills` 返回，
+缺一即失败。`accept` 全量结果：PASS 33 / FAIL 0 / SKIP 2。
 
 > 教训记录：验收摘要必须**按探针消息 id 过滤**——宿主真实注入的消息也在 decision 里，
 > 混在一起会把"没生效"误判成"生效"。
@@ -424,7 +428,6 @@ import { discoverBaselineInstructionFiles } from '@deepseek-ai/dsh-agent-instruc
 - `extraMcpDirs: string[]`（每项一个 YAML/JSON，形如 `servers: { <name>: <条目> }`）
 - MCP 按会话挂载：`agent.ctx.plugin(McpClient, ...)`，`serverName` 加 `ps-` 前缀，
   `failOnStartupError: false`，连接状态透到面板（验证脚本 `verify-mcp-scope.mjs` 已证明可行）
-- 一致性对拍脚本并入 `pnpm run accept`
 
 ### 关键约束（勿忘）
 
