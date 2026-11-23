@@ -7,6 +7,7 @@
  */
 import type { Config } from "../config.ts";
 import { OpError, type OpRegistry } from "../http.ts";
+import { hostSkillRoots } from "./host-roots.ts";
 import { mcpCatalog, previewPrompt, skillsCatalog } from "./inspect.ts";
 import { SessionRuntime } from "./session-runtime.ts";
 import { mergeSkillSourceLabels } from "./settings.ts";
@@ -246,12 +247,7 @@ export function registerRuntimeOps(registry: OpRegistry, deps: RuntimeOpDeps): v
 			settings: stored,
 			effective,
 			// DSH 自身提供的技能根：插件不重复扫描，通过父 scope 读取。
-			hostRoots: [
-				{ path: "~/.agents/skills", source: "user-agents" },
-				{ path: "$DSH_HOME/skills", source: "user-dsh" },
-				{ path: "<Agent 预设>/customSkillDirs", source: "custom" },
-				{ path: "$DSH_BUNDLED_SKILL_DIR", source: "bundled" },
-			],
+			hostRoots: hostSkillRoots(),
 			// 项目级 `.agents/skills` 随会话 cwd 动态解析，不在此枚举；客户端显示说明文字。
 			knownSources: mergeSkillSourceLabels([]),
 		};

@@ -144,12 +144,29 @@ export function SkillSources(props: { t: Translate }): ReactNode {
 
 					<div className="dps-panelSection">
 						<h3 className="dps-panelSectionTitle">{t("sources.builtin")}</h3>
+						<div className="dps-hint">{t("sources.builtinHint")}</div>
 						<div className="dps-stack">
 							{state.data.hostRoots.map((root) => (
 								<div key={`${root.source}:${root.path}`} className="dps-card">
-									<div className="dps-cardBody dps-rowWrap">
-										<span className="dps-mono">{root.path}</span>
-										<span className="dps-faint">· {root.source}</span>
+									<div className="dps-cardBody dps-stack">
+										<div className="dps-rowWrap">
+											<span className="dps-mono">{root.path}</span>
+											<span className="dps-faint">· {root.source}</span>
+										</div>
+										{root.resolvedPath === undefined ? (
+											<div className="dps-faint">
+												{t("sources.unresolved")}：{root.unresolved ?? t("sources.unresolvedUnknown")}
+											</div>
+										) : (
+											<div className="dps-rowWrap">
+												<span className="dps-faint">{t("sources.realPath")}</span>
+												<span className="dps-mono">{root.resolvedPath}</span>
+												<span className="dps-faint">
+													{root.exists === true ? t("sources.exists") : t("sources.missing")}
+												</span>
+											</div>
+										)}
+										<div className="dps-faint">{root.note}</div>
 									</div>
 								</div>
 							))}

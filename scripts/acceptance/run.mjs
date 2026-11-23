@@ -829,6 +829,31 @@ async function checkSettingsSources(ctx) {
 	assert(Array.isArray(effective.extraRoots), "settings.get effective.extraRoots 必须是数组");
 	assert(Array.isArray(before.hostRoots), "settings.get hostRoots 必须是数组（DSH 提供的技能根）");
 	assert(Array.isArray(before.knownSources), "settings.get knownSources 必须是数组");
+	// 每个来源都要能被解释：要么给出真实目录，要么说明解析不出来的原因。
+	const hostRoots = before.hostRoots;
+	assert(hostRoots.length > 0, "hostRoots 不应为空");
+	for (const entry of hostRoots) {
+		const root = asRecord(entry, "hostRoots 条目");
+		assert(typeof root.path === "string" && root.path !== "", "hostRoots 条目的 path 必须是非空字符串（符号写法）");
+		assert(typeof root.source === "string" && root.source !== "", "hostRoots 条目的 source 必须是非空字符串");
+		assert(typeof root.note === "string" && root.note !== "", `hostRoots 条目 ${String(root.path)} 缺少说明文案`);
+		const hasReal = typeof root.resolvedPath === "string" && root.resolvedPath.startsWith("/");
+		const hasReason = typeof root.unresolved === "string" && root.unresolved !== "";
+		assert(
+			hasReal || hasReason,
+			`hostRoots 条目 ${String(root.path)} 既没有真实目录也没有说明原因`,
+		);
+		if (hasReal) {
+			assert(typeof root.exists === "boolean", `hostRoots 条目 ${String(root.path)} 的真实目录要标注是否存在`);
+		}
+	}
+	// 当前环境设置了 $DSH_HOME，因此这一行必须解析出真实目录。
+	const userDsh = hostRoots.find((entry) => asRecord(entry, "entry").source === "user-dsh");
+	assert(userDsh !== undefined, "hostRoots 应包含 user-dsh 来源");
+	assert(
+		typeof asRecord(userDsh, "user-dsh").resolvedPath === "string",
+		"$DSH_HOME/skills 应解析出真实目录",
+	);
 
 	const root = mkdtempSync(join(tmpdir(), "pscope-skills-"));
 	try {

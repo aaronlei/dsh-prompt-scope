@@ -264,7 +264,13 @@ HTTP 200 承载业务错误，400=非法请求，500=内部错误。所有 op �
 1. `plugins.bundle.config`（key `prompt-scope`）：插件卡片页直接提供**完整管理界面**——
    概览条 + **提示词库 / 能力方案 / 作用域 / 技能来源** 四页签；summary 是列表里的一句话简介。
    不再注册 `settings.section`，避免多一层设置弹层入口。「技能来源」是全局设置页：
-   OpenAI 标准目录总开关、用户追加根、按来源排除；保存后热失效目录，不改变官方 Agent 预设的扫描根。
+   用户追加根、按来源排除；保存后热失效目录，不改变官方 Agent 预设的扫描根。
+
+   「DSH 提供的来源」区把每个来源的**符号写法**与**当前环境的真实目录**并列显示，
+   由 `src/runtime/host-roots.ts` 解析：`~/.agents/skills` 与 `$DSH_HOME/skills` 走
+   `dsh-home-paths` 自己的优先级（显式配置 > 环境变量 > `~/` 默认），`custom` 解析
+   `@deepseek-ai/dsh-agent-preset` 包内的 `skills/`，`bundled` 只认 `$DSH_BUNDLED_SKILL_DIR`。
+   解析不出来时给出原因而不是猜一个路径；目录存在与否也一并标注。
 2. `conversation.input.left`（id `prompt-scope`）：输入框工具栏按钮，切换会话抽屉。
 3. `shell.overlay`（id `prompt-scope`）：会话抽屉本体（root 级 frame-wide floating layer，
    `position: fixed` 相对视口，不受 composer 祖先 containing block 裁剪）——当前能力方案、

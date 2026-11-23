@@ -218,12 +218,26 @@ export interface OverviewInfo {
 	layers: ScopeLayer[];
 }
 
-/** 一个内置技能根。 */
+/**
+ * 一个由 DSH 提供的技能根。
+ *
+ * `path` 是来源的**符号写法**（用户实际配置/环境变量的形态），`resolvedPath`
+ * 是它在当前进程下对应的真实目录；解析不出来时 `resolvedPath` 缺省，
+ * 由 `note` 说明原因。
+ */
 export interface SkillRootInfo {
-	/** 绝对路径。 */
+	/** 符号路径，如 `$DSH_HOME/skills`。 */
 	path: string;
 	/** 来源标签。 */
 	source: string;
+	/** 解析出的真实绝对路径；无法解析时缺省。 */
+	resolvedPath?: string;
+	/** 真实目录当前是否存在。 */
+	exists?: boolean;
+	/** 这一行在 DSH 侧的定义与生效方式，面向用户的说明。 */
+	note: string;
+	/** 无法解析真实路径时的原因。 */
+	unresolved?: string;
 }
 
 /** 用户级技能来源设置值。 */
