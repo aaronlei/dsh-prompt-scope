@@ -9,6 +9,7 @@
  */
 import { API_URL } from "./consts.ts";
 import type {
+	AgentsFileInfo,
 	AgentSession,
 	EffectiveConfig,
 	LayerSetInput,
@@ -261,6 +262,10 @@ export const catalog = {
 	},
 	mcp(sessionId?: string): Promise<ApiResult<{ servers: McpServerInfo[] }>> {
 		return postOp("catalog.mcp", sessionId === undefined ? {} : { sessionId });
+	},
+	/** AGENTS.md 等指令文件清单（与 AGENTS.md 的"会话 agent 列表"无关）。 */
+	instructionFiles(sessionId?: string): Promise<ApiResult<{ items: AgentsFileInfo[] }>> {
+		return postOp("catalog.agents", sessionId === undefined ? {} : { sessionId });
 	},
 };
 

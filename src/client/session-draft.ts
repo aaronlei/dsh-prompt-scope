@@ -10,6 +10,7 @@
  * @module dsh-prompt-scope/client/session-draft
  */
 import type {
+	AgentsFileInfo,
 	AgentSession,
 	EffectiveConfig,
 	McpServerInfo,
@@ -31,6 +32,8 @@ export interface PanelData {
 	servers: McpServerInfo[];
 	pending: PreparedSelection[];
 	agents: AgentSession[];
+	/** AGENTS.md 等指令文件清单。 */
+	instructionFiles: AgentsFileInfo[];
 	skillsError?: string;
 	mcpError?: string;
 	pendingError?: string;
@@ -47,8 +50,10 @@ export interface PanelDraft {
 	serverEnabled: Record<string, boolean>;
 	/** MCP 工具勾选：false＝隐藏。 */
 	toolEnabled: Record<string, Record<string, boolean>>;
+	/** AGENTS.md 勾选：false＝本会话禁用该文件。 */
+	instructionEnabled: Record<string, boolean>;
 	/** 覆盖项是否被用户改动（决定保存时是否覆盖该项）。 */
-	dirty: { promptAppend: boolean; skills: boolean; mcp: boolean };
+	dirty: { promptAppend: boolean; skills: boolean; mcp: boolean; agentsMd: boolean };
 	/** 会话前选择使用的工作区目录。 */
 	prepareCwd: string;
 }
@@ -83,14 +88,17 @@ export function draftOf(data: PanelData, previousCwd: string): PanelDraft {
 		for (const tool of server.tools) perTool[tool.name] = tool.enabled ?? !disabled.has(tool.name);
 		toolEnabled[server.name] = perTool;
 	}
+	const instructionEnabled: Record<string, boolean> = {};
+	for (const file of data.instructionFiles) instructionEnabled[file.displayPath] = file.enabled;
 	return {
+		instructionEnabled,
 		// 会话层未绑定时回填合并来源里的能力方案，保存时显式保留当前生效能力方案，避免误清空。
 		planId: sessionLayer === null ? (effective?.sources?.planId ?? "") : (sessionLayer.planId ?? ""),
 		promptAppend: typeof appendOverride === "string" ? appendOverride : "",
 		skillEnabled,
 		serverEnabled,
 		toolEnabled,
-		dirty: { promptAppend: false, skills: false, mcp: false },
+		dirty: { promptAppend: false, skills: false, mcp: false, agentsMd: false },
 		prepareCwd: layers?.workspace?.cwd ?? previousCwd,
 	};
 }
@@ -105,6 +113,12 @@ export function overridesOf(data: PanelData, draft: PanelDraft): Overrides | und
 		const checked = data.skills.filter((skill) => draft.skillEnabled[skill.name] !== false).map((skill) => skill.name);
 		const unchecked = data.skills.filter((skill) => draft.skillEnabled[skill.name] === false).map((skill) => skill.name);
 		overrides.skills = whitelistMode ? { enabled: checked, disabled: [] } : { enabled: [], disabled: unchecked };
+	}
+	if (draft.dirty.agentsMd) {
+		const disabled = data.instructionFiles
+			.filter((file) => draft.instructionEnabled[file.displayPath] === false)
+			.map((file) => file.displayPath);
+		overrides.agentsMd = { disabled };
 	}
 	if (draft.dirty.mcp) {
 		const checked = data.servers.filter((server) => draft.serverEnabled[server.name] !== false).map((server) => server.name);

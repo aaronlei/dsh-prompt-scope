@@ -91,6 +91,14 @@ function readOverrides(value: unknown): OverridesRecord {
 			...(value.skills.disabled !== undefined ? { disabled: readStringArray(value.skills.disabled, "overrides.skills.disabled") } : {}),
 		};
 	}
+	if (value.agentsMd !== undefined) {
+		if (!isRecord(value.agentsMd)) throw new OpError("bad-request", "overrides.agentsMd 必须是对象");
+		output.agentsMd = {
+			...(value.agentsMd.disabled !== undefined
+				? { disabled: readStringArray(value.agentsMd.disabled, "overrides.agentsMd.disabled") }
+				: {}),
+		};
+	}
 	if (value.mcp !== undefined) {
 		if (!isRecord(value.mcp)) throw new OpError("bad-request", "overrides.mcp 必须是对象");
 		output.mcp = {
@@ -277,6 +285,24 @@ export function registerRuntimeOps(registry: OpRegistry, deps: RuntimeOpDeps): v
 		}
 		const servers = await mcpCatalog(runtime, agent);
 		return { servers };
+	});
+
+	registry.register("catalog.agents", async (args) => {
+		const sessionId = readString(args, "sessionId", { max: 200 });
+		const agent = sessionId === undefined ? undefined : runtime.agentOf(sessionId);
+		if (sessionId !== undefined && agent === undefined) {
+			throw new OpError("not-found", `会话不在运行中：${sessionId}`);
+		}
+		// 指令清单依赖具体会话的 cwd；没有活跃 Agent 时无从解析。
+		if (agent === undefined) return { items: [] };
+		const files = await runtime.agentsFiles(agent);
+		const disabled = new Set(runtime.effective(agent).config.agentsMd.disabled);
+		const items = files.map((file) => ({
+			displayPath: file.displayPath,
+			absolutePath: file.absolutePath,
+			enabled: !disabled.has(file.displayPath),
+		}));
+		return { items };
 	});
 
 	registry.register("preview.prompt", async (args) => {

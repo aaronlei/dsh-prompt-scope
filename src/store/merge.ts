@@ -132,7 +132,7 @@ function applyOverrides(target: Overrides, next: Overrides): void {
 		target.skills = { ...target.skills, ...next.skills };
 	}
 	if (next.agentsMd !== undefined && next.agentsMd !== null) {
-		target.agentsMd = { disabled: [...next.agentsMd.disabled] };
+		target.agentsMd = { disabled: [...(next.agentsMd.disabled ?? [])] };
 	}
 	if (next.mcp === undefined || next.mcp === null) return;
 	const hasDisabledTools = target.mcp?.disabledTools !== undefined || next.mcp.disabledTools !== undefined;

@@ -79,7 +79,7 @@ export interface Overrides {
 		knownTools?: Record<string, string[]>;
 	};
 	/** AGENTS.md 等指令文件的会话级禁用（按 displayPath）。 */
-	agentsMd?: AgentsMdSelection;
+	agentsMd?: Partial<AgentsMdSelection>;
 }
 
 /** 指令文件选择：只有禁用名单（默认全部启用）。 */

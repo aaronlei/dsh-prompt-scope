@@ -89,7 +89,9 @@ function applyOverrides(target: OverridesRecord, next: OverridesRecord | undefin
 	if (next.promptId !== undefined) target.promptId = next.promptId;
 	if (next.promptAppend !== undefined) target.promptAppend = next.promptAppend;
 	if (next.skills !== undefined) target.skills = { ...target.skills, ...next.skills };
-	if (next.agentsMd !== undefined) target.agentsMd = { disabled: [...next.agentsMd.disabled] };
+	if (next.agentsMd !== undefined) {
+		target.agentsMd = { disabled: [...(next.agentsMd.disabled ?? [])] };
+	}
 	if (next.mcp !== undefined) {
 		target.mcp = {
 			...target.mcp,

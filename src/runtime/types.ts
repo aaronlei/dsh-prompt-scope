@@ -51,7 +51,7 @@ export interface OverridesRecord {
 	skills?: Partial<SkillSelection>;
 	mcp?: Partial<McpSelection>;
 	/** AGENTS.md 等指令文件的会话级禁用（按 displayPath 记录）。 */
-	agentsMd?: AgentsMdSelection;
+	agentsMd?: Partial<AgentsMdSelection>;
 }
 
 /** 指令文件选择：只有禁用名单（默认全部启用）。 */
@@ -157,6 +157,16 @@ export interface SkillCatalogItem {
 	whenToUse?: string;
 	modelInvocable: boolean;
 	userInvocable: boolean;
+	/** 本会话是否启用。 */
+	enabled: boolean;
+}
+
+/** AGENTS.md 等指令文件的目录项。 */
+export interface AgentsFileItem {
+	/** 模型可见路径（宿主的 displayPath，用作禁用标识）。 */
+	displayPath: string;
+	/** 绝对路径。 */
+	absolutePath: string;
 	/** 本会话是否启用。 */
 	enabled: boolean;
 }

@@ -399,23 +399,23 @@ import { discoverBaselineInstructionFiles } from '@deepseek-ai/dsh-agent-instruc
 - `scripts/acceptance/verify-scope.mjs`：父 scope 可见性
 - `scripts/acceptance/verify-mcp-scope.mjs`：MCP 按会话挂载隔离
 
-### 进行中：阶段 2（AGENTS.md）
+### 已完成：阶段 2（AGENTS.md 可读可管）
 
-已完成：
-- `package.json` 加 `@deepseek-ai/dsh-agent-instructions`（peer + dev，0.2.2-rc.3）并 `pnpm install`
-- `Overrides` / `Plan` / `EffectiveConfig` 三处类型都加了 `agentsMd: { disabled: string[] }`
-- `src/store/merge.ts` 与 `src/runtime/merge.ts` **两套**合并逻辑都已支持 `agentsMd`（数组整体替换）
-- `tsc --noEmit` 通过
+- 依赖：`@deepseek-ai/dsh-agent-instructions`（peer + dev）
+- 数据模型：`Overrides` / `Plan` / `EffectiveConfig` 增加 `agentsMd.disabled`；
+  store 与 runtime **两套** merge 同步支持（数组整体替换）
+- 读取：`SessionRuntime.agentsFiles(agent)` 复用宿主 `discoverBaselineInstructionFiles`
+- op：`catalog.agents` 返回 `displayPath` / `absolutePath` / `enabled`
+- 减法：agent scope 注册 `agent/pre-step`，`stripInstructionSections()` 按
+  `Instructions from: <path>` 前缀切段；先用 `source.changes[].path` 限定范围，**不改 source**
+- UI：会话面板新增「AGENTS.md」分组，勾选即禁用
+- 测试：`test/agents-md.test.mjs`（6 项）+ session-draft 2 项；合计 102 项全绿
 
-待做：
-1. `SessionRuntime` 增加 `agentsFiles(agent)`：调宿主 `discoverBaselineInstructionFiles`
-2. 新增 op `catalog.agents`（Host：`src/runtime/ops.ts` + `inspect.ts`；Client：类型与组件）
-3. agent scope 注册 `ctx.on("agent/pre-step", ...)`：按 P-4 记录的文本切分规则做减法
-   - 只在命中 `Instructions from: <被禁用 displayPath>` 时切到下一个同前缀
-   - 先用 `source.changes[].path` 确认文件确在本次消息里
-   - **不改 `source` 字段**，保住宿主 baseline 对账
-4. 面板 UI：AGENTS.md 列表 + 勾选禁用
-5. 真机验收：禁用某份后确认模型请求里不再出现该段
+真机验收（`scripts/acceptance/verify-agents-md.mjs`）：
+同一消息 id 下，禁用前 `ROOT`+`SUBDIR` 都在；禁用后 `SUBDIR` 整段消失、`ROOT` 完整保留。
+
+> 教训记录：验收摘要必须**按探针消息 id 过滤**——宿主真实注入的消息也在 decision 里，
+> 混在一起会把"没生效"误判成"生效"。
 
 ### 待做：阶段 3+4（同批交付，避免半成品）
 

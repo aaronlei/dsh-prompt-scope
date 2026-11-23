@@ -239,6 +239,25 @@ export function validateMcpOverride(value: unknown, label: string): { servers?: 
 	return result;
 }
 
+/**
+ * 校验 `agentsMd` 覆盖项。
+ *
+ * 只允许 `disabled`：按 displayPath 记录被禁用的指令文件。默认全部启用，
+ * 因此不需要 enabled 白名单（那会与"宿主读到什么就用什么"的默认语义冲突）。
+ *
+ * @param value - 原始入参。
+ * @param label - 错误信息里的字段名。
+ */
+export function validateAgentsMdOverride(value: unknown, label: string): { disabled: string[] } {
+	const record = assertRecord(value, label);
+	assertKnownKeys(record, ["disabled"], label);
+	return {
+		disabled: record.disabled === undefined
+			? []
+			: normalizeStringList(record.disabled, `${label}.disabled`, { max: 200 }),
+	};
+}
+
 /** 校验 `server → 工具名[]` 映射（disabledTools 与 knownTools 规则相同）。 */
 export function validateToolMap(value: unknown, label: string): Record<string, string[]> {
 	const source = assertRecord(value, label);
@@ -268,6 +287,7 @@ export function validateOverrides(value: unknown): Overrides {
 	}
 	if (record.skills !== undefined) result.skills = validateSkillOverride(record.skills, "overrides.skills");
 	if (record.mcp !== undefined) result.mcp = validateMcpOverride(record.mcp, "overrides.mcp");
+	if (record.agentsMd !== undefined) result.agentsMd = validateAgentsMdOverride(record.agentsMd, "overrides.agentsMd");
 	return result;
 }
 

@@ -13,7 +13,10 @@
  * @module dsh-prompt-scope/runtime/session-runtime
  */
 import type { Context } from "@deepseek-ai/cordis";
-import type { Agent } from "@deepseek-ai/dsh-agent";
+import type { Agent, PreStepDecision } from "@deepseek-ai/dsh-agent";
+
+/** `enter` 决策里的消息类型（从 `PreStepDecision` 推导，避免额外依赖 dsh-llm）。 */
+type StepMessage = Extract<PreStepDecision, { kind: "enter" }>["messages"][number];
 import { createScope, scopeOf, scopeParentOf, type Scope, type ScopeKey } from "@deepseek-ai/dsh-scope";
 import type { SkillCandidate, SkillDefinition, SkillSummary } from "@deepseek-ai/dsh-skill";
 import {
@@ -80,6 +83,43 @@ export function mcpSectionServer(sectionName: string): string | undefined {
 
 /** 等待中的会话前选择文件后缀。 */
 const PENDING_SUFFIX = ".json";
+
+/** 指令文件段在模型侧的前缀；与宿主 `render.ts` 的 `sectionText` 保持一致。 */
+const INSTRUCTION_SECTION_PREFIX = "Instructions from: ";
+
+/**
+ * 从一个指令文本块里移除指定文件的段落。
+ *
+ * 宿主的 baseline 是**单个 text block**，多个文件依次以
+ * `Instructions from: <displayPath>\n\n<content>` 拼接。删除一段即从该前缀行起，
+ * 切到下一个同前缀行为止（或到结尾）。
+ *
+ * 边界：若某个文件正文里恰好出现同名前缀，会被误判为段界。调用方先用
+ * `source.changes[].path` 限制了只切确知存在的文件，这里不再重复防御。
+ *
+ * @param text - 原始文本块。
+ * @param disabled - 要移除的 displayPath 集合。
+ * @returns 移除后的文本；无命中时原样返回。
+ */
+export function stripInstructionSections(text: string, disabled: ReadonlySet<string>): string {
+	if (disabled.size === 0) return text;
+	const lines = text.split("\n");
+	const kept: string[] = [];
+	let skipping = false;
+	let removed = false;
+	for (const line of lines) {
+		if (line.startsWith(INSTRUCTION_SECTION_PREFIX)) {
+			const path = line.slice(INSTRUCTION_SECTION_PREFIX.length).trim();
+			skipping = disabled.has(path);
+			if (skipping) {
+				removed = true;
+				continue;
+			}
+		}
+		if (!skipping) kept.push(line);
+	}
+	return removed ? kept.join("\n") : text;
+}
 
 /** mask 候选的私有 locator。 */
 interface SkillMaskLocator {
@@ -332,6 +372,32 @@ export class SessionRuntime {
 		const { config } = this.effective(agent);
 		if (this.isToolEnabled(config, publicName)) return undefined;
 		return `[prompt-scope] 本会话已禁用 MCP 工具 ${publicName}（server：${parsed.server}）；如需使用请在会话能力面板中启用。`;
+	}
+
+	/**
+	 * AGENTS.md 等指令文件的候选清单，复用宿主的发现逻辑。
+	 *
+	 * 不自己重写扫描：宿主的 `discoverBaselineInstructionFiles` 已经实现了
+	 * user-global 两条根 + 项目根到 cwd 的逐层候选（含 `.local` 覆盖名），
+	 * 这里只是拿它的结果给面板展示与会话级禁用用。
+	 *
+	 * @param agent - 目标会话。
+	 * @param signal - 取消信号。
+	 * @returns 指令文件清单；宿主包不可用时返回空数组。
+	 */
+	async agentsFiles(agent: Agent, signal?: AbortSignal): Promise<{ displayPath: string; absolutePath: string }[]> {
+		try {
+			const mod = await import("@deepseek-ai/dsh-agent-instructions");
+			const files = await mod.discoverBaselineInstructionFiles({
+				cwd: this.cwdOf(agent),
+				...(signal === undefined ? {} : { signal }),
+			});
+			return files.map((file) => ({ displayPath: file.displayPath, absolutePath: file.absolutePath }));
+		}
+		catch (error) {
+			this.deps.logger.warn(`[prompt-scope] 读取 AGENTS.md 清单失败：${errorMessage(error)}`);
+			return [];
+		}
 	}
 
 	/**
@@ -625,6 +691,24 @@ export class SessionRuntime {
 			return next().then((result) => this.filterPresentation(agent, result));
 		});
 
+		// 3.5) AGENTS.md 会话级减法。
+		//      宿主的 agent-instructions 用 `agent/pre-step` 注入 durable user 消息，
+		//      多个文件拼在**同一个 text block** 里、段间以 "Instructions from: <path>" 分隔。
+		//      因此这里只能按前缀做文本切分（有损），并严格限定条件：
+		//        - 只切命中的那一段，切到下一个同前缀或结尾；
+		//        - 先用 source.changes[].path 确认该文件确实在本次消息里，降低误切；
+		//        - **不改 source 字段**，保住宿主的 baseline 对账，否则下一轮会被重新注入。
+		scoped.on("agent/pre-step", async (_payload, next) => {
+			const decision = await next();
+			try {
+				return this.filterInstructionMessages(agent, decision);
+			}
+			catch (error) {
+				this.deps.logger.warn(`[prompt-scope] 过滤 AGENTS.md 失败：${errorMessage(error)}`);
+				return decision;
+			}
+		});
+
 		// 4) 工具级过滤：按当前配置动态维护 agent scope 的 restrict。
 		let restrictionDispose: (() => void) | undefined;
 		let restrictedNames = "";
@@ -696,6 +780,62 @@ export class SessionRuntime {
 			...(summary.resourceBase !== undefined ? { resourceBase: summary.resourceBase } : {}),
 		};
 		return candidate;
+	}
+
+	/**
+	 * 从 pre-step 决策里移除被禁用的指令文件段。
+	 *
+	 * 宿主把多个指令文件拼进**单个 text block**，段间以 `Instructions from: <displayPath>`
+	 * 开头（见 `render.ts` 的 `sectionText`）。删除只能按这个前缀切文本，属有损操作，
+	 * 所以先用 `source.changes[].path` 确认该路径确实在本条消息里。
+	 *
+	 * @param agent - 会话。
+	 * @param decision - 宿主 `next()` 返回的决策。
+	 * @returns 过滤后的决策；未命中任何禁用项时原样返回。
+	 */
+	private filterInstructionMessages(agent: Agent, decision: PreStepDecision): PreStepDecision {
+		const disabled = new Set(this.effective(agent).config.agentsMd.disabled);
+		if (disabled.size === 0) return decision;
+		if (decision.kind !== "enter") return decision;
+		let changed = false;
+		const messages = decision.messages.map((message) => {
+			const filtered = this.filterInstructionMessage(message, disabled);
+			if (filtered !== message) changed = true;
+			return filtered;
+		});
+		return changed ? { ...decision, messages } : decision;
+	}
+
+	/** 过滤单条消息：按 `Instructions from:` 前缀切掉被禁用文件的段落。 */
+	private filterInstructionMessage(message: StepMessage, disabled: ReadonlySet<string>): StepMessage {
+		const record = message as unknown as {
+			source?: { kind?: string; changes?: { path?: string }[] };
+			content?: unknown[];
+		} | null;
+		if (record === null || typeof record !== "object") return message;
+		if (record.source?.kind !== "agent-instructions") return message;
+		if (!Array.isArray(record.content)) return message;
+		// 本条消息实际包含哪些文件：宿主的 changes 逐项记录 path。
+		const present = new Set(
+			(record.source.changes ?? [])
+				.map((change) => change?.path)
+				.filter((path): path is string => typeof path === "string"),
+		);
+		const targets = [...disabled].filter((path) => present.has(path));
+		if (targets.length === 0) return message;
+
+		let changed = false;
+		const content = record.content.map((block) => {
+			const textBlock = block as { type?: string; text?: string } | null;
+			if (textBlock === null || typeof textBlock !== "object" || textBlock.type !== "text") return block;
+			if (typeof textBlock.text !== "string") return block;
+			const next = stripInstructionSections(textBlock.text, new Set(targets));
+			if (next === textBlock.text) return block;
+			changed = true;
+			return next.trim() === "" ? null : { ...textBlock, text: next };
+		});
+		if (!changed) return message;
+		return { ...record, content: content.filter((block) => block !== null) } as unknown as StepMessage;
 	}
 
 	/** 过滤一次真实装配的 presentation（只含 sections/contexts/variables）。 */

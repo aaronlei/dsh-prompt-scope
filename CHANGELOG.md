@@ -24,6 +24,18 @@
   现在 `tools.definitions(agent)` + `assemble({scope: agent})`；`tools.restrict` 只接受全局可限制的名字，
   agent 自有 scope 的注册（on-demand 已加载工具）仍由 `tools.guard()` 兜底。
 
+### 新增：AGENTS.md 可读可管
+
+- 新增 op `catalog.agents` 与会话面板「AGENTS.md」分组：列出宿主读取的全部指令文件
+  （`$DSH_HOME/AGENTS.md`、`~/.agents/AGENTS.md`、项目根→cwd 各层候选），可逐份按会话禁用。
+- 读取复用宿主公开的 `discoverBaselineInstructionFiles`，不自己重写扫描。
+- 禁用走 `agent/pre-step` 减法：宿主的指令是**单个 text block**、段间以
+  `Instructions from: <displayPath>` 分隔，故按该前缀切段；先用 `source.changes[].path`
+  确认文件确在本次消息里以降低误切，**不改 `source` 字段**以保住宿主 baseline 对账。
+- 数据模型：`Overrides` / `Plan` / `EffectiveConfig` 增加 `agentsMd.disabled`；
+  store 与 runtime 两套合并逻辑同步。
+- 已知限制：文本切分属有损操作，若某个指令文件正文恰好包含同前缀行会被误判段界。
+
 ### 定位调整
 
 - 插件定位从「纯减法层」改为**「默认减法 + 可选增量」**：对 DSH 已读到的技能与 MCP 只做减法；

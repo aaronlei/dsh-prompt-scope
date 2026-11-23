@@ -83,7 +83,7 @@ function SessionPanelBody(props: { t: Translate; sessionId: string; onClose: () 
 	const [toast, showToast] = useToast();
 
 	const load = useCallback(async (): Promise<PanelData> => {
-		const [stateResult, planResult, promptResult, skillResult, mcpResult, pendingResult, agentResult] = await Promise.all([
+		const [stateResult, planResult, promptResult, skillResult, mcpResult, pendingResult, agentResult, instructionsResult] = await Promise.all([
 			sessions.state(sessionId),
 			plans.list(),
 			prompts.list(),
@@ -91,6 +91,7 @@ function SessionPanelBody(props: { t: Translate; sessionId: string; onClose: () 
 			catalog.mcp(sessionId),
 			sessions.pending(),
 			sessions.agents(),
+			catalog.instructionFiles(sessionId),
 		]);
 		if (!stateResult.ok) throw new Error(failureText(stateResult, t));
 		if (!planResult.ok) throw new Error(failureText(planResult, t));
@@ -102,6 +103,7 @@ function SessionPanelBody(props: { t: Translate; sessionId: string; onClose: () 
 			servers: mcpResult.ok ? mcpResult.servers : [],
 			pending: pendingResult.ok ? pendingResult.items : [],
 			agents: agentResult.ok ? agentResult.items : [],
+			instructionFiles: instructionsResult.ok ? instructionsResult.items : [],
 			...(skillResult.ok ? {} : { skillsError: failureText(skillResult, t) }),
 			...(mcpResult.ok ? {} : { mcpError: failureText(mcpResult, t) }),
 			...(pendingResult.ok ? {} : { pendingError: failureText(pendingResult, t) }),
@@ -284,6 +286,27 @@ function SessionPanelBody(props: { t: Translate; sessionId: string; onClose: () 
 															...draft,
 															skillEnabled: { ...draft.skillEnabled, [skill.name]: checked },
 															dirty: { ...draft.dirty, skills: true },
+														})}
+													/>
+												))}
+											</div>
+										)}
+									</div>
+
+									<div className="dps-panelSection">
+										<h3 className="dps-panelSectionTitle">{t("session.agentsMd")}</h3>
+										<div className="dps-hint">{t("session.agentsMdHint")}</div>
+										{data.instructionFiles.length === 0 ? <EmptyState title={t("empty")} /> : (
+											<div className="dps-checkGrid">
+												{data.instructionFiles.map((file) => (
+													<Checkbox
+														key={file.displayPath}
+														checked={draft.instructionEnabled[file.displayPath] !== false}
+														label={<span className="dps-mono">{file.displayPath}</span>}
+														onChange={(checked) => setDraft({
+															...draft,
+															instructionEnabled: { ...draft.instructionEnabled, [file.displayPath]: checked },
+															dirty: { ...draft.dirty, agentsMd: true },
 														})}
 													/>
 												))}

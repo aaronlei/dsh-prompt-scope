@@ -116,6 +116,8 @@ export interface Overrides {
 	promptAppend?: string | null;
 	skills?: { enabled?: string[]; disabled?: string[] };
 	mcp?: { servers?: string[]; disabledTools?: Record<string, string[]> };
+	/** AGENTS.md 等指令文件的会话级禁用（按 displayPath）。 */
+	agentsMd?: { disabled?: string[] };
 }
 
 /** 作用域层。`key`：global 固定 "global"；workspace=sha1(cwd) 前 16 位；session=sessionId。 */
@@ -153,6 +155,16 @@ export interface SkillSummary {
 	path?: string;
 	/** Host 计算出的当前会话生效状态（目录接口返回）。 */
 	enabled?: boolean;
+}
+
+/** AGENTS.md 等指令文件的目录项。 */
+export interface AgentsFileInfo {
+	/** 模型可见路径（宿主的 displayPath，用作禁用标识）。 */
+	displayPath: string;
+	/** 绝对路径。 */
+	absolutePath: string;
+	/** 本会话是否启用。 */
+	enabled: boolean;
 }
 
 /** MCP 工具条目。 */

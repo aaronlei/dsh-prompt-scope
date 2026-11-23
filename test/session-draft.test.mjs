@@ -34,7 +34,7 @@ function layer(overrides, planId = null) {
 }
 
 /** 构造面板数据。 */
-function panelData({ state, skills = [], servers = [] } = {}) {
+function panelData({ state, skills = [], servers = [], instructionFiles = [] } = {}) {
 	return {
 		state: state ?? { active: true, effective: effective() },
 		plans: [],
@@ -43,6 +43,7 @@ function panelData({ state, skills = [], servers = [] } = {}) {
 		servers,
 		pending: [],
 		agents: [],
+		instructionFiles,
 	};
 }
 
@@ -147,4 +148,47 @@ test("draftOf: 会话层显式不绑定能力方案时不回填上层能力方�
 	};
 	const draft = draftOf(panelData({ state }), "");
 	assert.equal(draft.planId, "");
+});
+
+test("agentsMd: 取消勾选生成禁用名单，重新勾选则清空", () => {
+	const instructionFiles = [
+		{ displayPath: "~/.dsh/AGENTS.md", absolutePath: "/home/u/.dsh/AGENTS.md", enabled: true },
+		{ displayPath: "AGENTS.md", absolutePath: "/repo/AGENTS.md", enabled: true },
+	];
+	const data = panelData({ instructionFiles });
+	const draft = draftOf(data, "");
+	assert.equal(draft.instructionEnabled["~/.dsh/AGENTS.md"], true);
+	assert.equal(draft.instructionEnabled["AGENTS.md"], true);
+
+	// 取消勾选第二份
+	const next = {
+		...draft,
+		instructionEnabled: { ...draft.instructionEnabled, "AGENTS.md": false },
+		dirty: { ...draft.dirty, agentsMd: true },
+	};
+	assert.deepEqual(overridesOf(data, next)?.agentsMd, { disabled: ["AGENTS.md"] });
+
+	// 全部重新勾选：写空名单（显式"都不禁用"）
+	const allOn = {
+		...draft,
+		instructionEnabled: { "~/.dsh/AGENTS.md": true, "AGENTS.md": true },
+		dirty: { ...draft.dirty, agentsMd: true },
+	};
+	assert.deepEqual(overridesOf(data, allOn)?.agentsMd, { disabled: [] });
+});
+
+test("agentsMd: 未改动时不写 agentsMd，保留既有覆盖", () => {
+	const existing = { agentsMd: { disabled: ["AGENTS.md"] } };
+	const state = {
+		active: true,
+		layers: { session: layer(existing) },
+		effective: effective(),
+	};
+	const data = panelData({
+		state,
+		instructionFiles: [{ displayPath: "AGENTS.md", absolutePath: "/repo/AGENTS.md", enabled: false }],
+	});
+	// 会话层是整份替换：未改动时应把既有 agentsMd 原样带回，而不是抹掉。
+	const result = overridesOf(data, draftOf(data, ""));
+	assert.deepEqual(result?.agentsMd, { disabled: ["AGENTS.md"] }, "既有禁用名单应被保留");
 });
