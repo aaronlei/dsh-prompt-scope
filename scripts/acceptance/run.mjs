@@ -829,15 +829,16 @@ async function checkSettingsSources(ctx) {
 	assert(Array.isArray(effective.extraRoots), "settings.get effective.extraRoots 必须是数组");
 	assert(Array.isArray(before.hostRoots), "settings.get hostRoots 必须是数组（DSH 提供的技能根）");
 	assert(Array.isArray(before.knownSources), "settings.get knownSources 必须是数组");
-	// 「排除来源」列出的每个标签都要能说明自己对应什么。
-	const sourceNotes = asRecord(before.sourceNotes, "settings.get sourceNotes");
+	// 「排除来源」列出的每个标签都要能说明自己对应哪个目录（与 hostRoots 同一套字段）。
+	const sourceRoots = asRecord(before.sourceRoots, "settings.get sourceRoots");
 	for (const label of before.knownSources) {
 		assert(typeof label === "string" && label !== "", "knownSources 元素必须是非空字符串");
-		const note = sourceNotes[label];
-		assert(
-			typeof note === "string" && note.trim() !== "",
-			`来源标签 ${String(label)} 缺少说明文案`,
-		);
+		const info = asRecord(sourceRoots[label], `sourceRoots.${String(label)}`);
+		assert(typeof info.path === "string" && info.path.trim() !== "", `来源 ${String(label)} 缺少候选路径写法`);
+		assert(typeof info.note === "string" && info.note.trim() !== "", `来源 ${String(label)} 缺少说明文案`);
+		const hasReal = typeof info.resolvedPath === "string" && info.resolvedPath.startsWith("/");
+		const hasReason = typeof info.unresolved === "string" && info.unresolved.trim() !== "";
+		assert(hasReal || hasReason, `来源 ${String(label)} 既没有真实目录也没有说明原因`);
 	}
 	// 每个来源都要能被解释：要么给出真实目录，要么说明解析不出来的原因。
 	const hostRoots = before.hostRoots;

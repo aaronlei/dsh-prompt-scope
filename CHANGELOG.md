@@ -38,9 +38,11 @@
   解析不出来的（如未设置 `$DSH_BUNDLED_SKILL_DIR`）直接说明原因，不猜路径。
 - 解析规则与 DSH 保持一致：`dsh-home-paths` 的优先级是显式配置 > 环境变量 > `~/` 默认；
   `custom` 从 `@deepseek-ai/dsh-agent-preset` 包解析其 `skills/` 目录。
-- 「排除来源」的每个标签也补上说明，并标明当前是否真有技能来自该来源：
-  `project-dsh`/`project-agents` 指仓库根的 `.dsh/skills` 与 `.agents/skills`；
-  `openai-project` 是本插件补充的 cwd 逐层扫描；`runtime` 是进程内注册、不对应磁盘目录。
+- 「排除来源」的每个标签改用**同一套字段**：候选路径写法 + 当前环境的真实目录（或无法
+  解析的原因），与「DSH 提供的来源」完全一致，并标明当前是否真有技能来自该来源。
+  两区共用一个渲染组件，避免口径走样。
+- 项目级来源（`project-dsh` / `project-agents` / `openai-project`）随会话 cwd 变化，
+  无法给出固定绝对路径，因此写候选写法并注明运行时解析；`runtime` 如实写明没有磁盘目录。
 
 ### 新增：AGENTS.md 可读可管
 

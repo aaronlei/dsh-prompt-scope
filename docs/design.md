@@ -272,9 +272,13 @@ HTTP 200 承载业务错误，400=非法请求，500=内部错误。所有 op �
    `@deepseek-ai/dsh-agent-preset` 包内的 `skills/`，`bundled` 只认 `$DSH_BUNDLED_SKILL_DIR`。
    解析不出来时给出原因而不是猜一个路径；目录存在与否也一并标注。
 
-   「排除来源」区的每个标签同样带说明（`SKILL_SOURCE_NOTES`）：该来源对应哪类目录、
-   由 DSH 还是本插件提供、以及当前是否真有技能来自它。`runtime` 这类不对应磁盘目录的
-   来源也如实写明，不留只有标签名的裸条目。
+   「排除来源」区复用**同一套字段**（`skillSourceRoots()`）：每项同样给出候选路径写法、
+   当前环境的真实目录或无法解析的原因，外加是否真有技能来自它。两区共用一个 `SourceRow`
+   渲染组件，避免只改一处导致口径走样。
+
+   项目级来源（`project-dsh` / `project-agents` / `openai-project`）无法在服务端给出固定
+   绝对路径——它们随会话 cwd 变化——因此写候选写法并注明「运行时解析」；`runtime` 如实
+   写明没有对应磁盘目录。
 2. `conversation.input.left`（id `prompt-scope`）：输入框工具栏按钮，切换会话抽屉。
 3. `shell.overlay`（id `prompt-scope`）：会话抽屉本体（root 级 frame-wide floating layer，
    `position: fixed` 相对视口，不受 composer 祖先 containing block 裁剪）——当前能力方案、
