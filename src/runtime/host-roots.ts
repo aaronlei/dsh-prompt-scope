@@ -17,6 +17,24 @@ import { fileURLToPath } from "node:url";
 import { resolveAgentsHome, resolveDshHome } from "@deepseek-ai/dsh-home-paths";
 import type { SkillRootInfo } from "../client/types.ts";
 
+/**
+ * 各来源的 rank（数值小的优先）。
+ *
+ * 前六个取自 DSH 源码：`skill-filesystem` 的 100/200/300/400/500 与
+ * `dsh-skill` 的 BUNDLED_SKILL_RANK=600；`runtime` 是 `dsh-skill` 的
+ * RUNTIME_RANK=250。`openai-project`(150) 与 `openai-custom`(400) 是本插件补充
+ * 发现的来源，取值插在语义最接近的 DSH 档位之间。
+ */
+const RANK_PROJECT_DSH = 100;
+const RANK_OPENAI_PROJECT = 150;
+const RANK_PROJECT_AGENTS = 200;
+const RANK_RUNTIME = 250;
+const RANK_CUSTOM = 300;
+const RANK_USER_DSH = 400;
+const RANK_OPENAI_CUSTOM = 400;
+const RANK_USER_AGENTS = 500;
+const RANK_BUNDLED = 600;
+
 /** 预设包名：其 `skills/` 目录即 DSH 的自定义技能根。 */
 const PRESET_PACKAGE = "@deepseek-ai/dsh-agent-preset/package.json";
 
@@ -104,11 +122,17 @@ function resolvePresetSkillsDir(): ResolvedRoot {
 }
 
 /** 构造一行来源说明。 */
-function rootInfo(path: string, source: string, note: string, resolved: ResolvedRoot): SkillRootInfo {
+function rootInfo(
+	path: string,
+	source: string,
+	rank: number,
+	note: string,
+	resolved: ResolvedRoot,
+): SkillRootInfo {
 	if (resolved.path === undefined) {
-		return { path, source, note, unresolved: resolved.reason ?? "当前环境没有对应的目录" };
+		return { path, source, rank, note, unresolved: resolved.reason ?? "当前环境没有对应的目录" };
 	}
-	return { path, source, note, resolvedPath: resolved.path, exists: directoryExists(resolved.path) };
+	return { path, source, rank, note, resolvedPath: resolved.path, exists: directoryExists(resolved.path) };
 }
 
 /**
@@ -138,60 +162,82 @@ function sourceRoots(): SkillRootInfo[] {
 	const preset = resolvePresetSkillsDir();
 	return [
 		rootInfo(
-			"~/.agents/skills",
-			"user-agents",
-			"跨工具共享的用户级技能目录。DSH 的 user-agents 来源，改 $DSH_AGENTS_HOME 会整体改到别处。",
-			{ path: join(agentsHome, "skills") },
-		),
-		rootInfo(
-			"$DSH_HOME/skills",
-			"user-dsh",
-			"DSH 自己的用户级技能目录。$DSH_HOME 未设置时就是 ~/.dsh。",
-			{ path: join(dshHome, "skills") },
-		),
-		rootInfo(
-			"<Agent 预设>/customSkillDirs",
-			"custom",
-			"当前生效预设的 customSkillDirs 配置项。web profile 的 standard/ptc/cordis 预设指向该预设包内的 skills 目录。",
-			preset,
-		),
-		rootInfo(
-			"$DSH_BUNDLED_SKILL_DIR",
-			"bundled",
-			"DSH 发行版自带的内置技能。优先级最低（rank 600），同名技能会被其他来源覆盖，通常无需改动。",
-			{ path: process.env.DSH_BUNDLED_SKILL_DIR?.trim() || undefined, reason: "$DSH_BUNDLED_SKILL_DIR 未设置" },
-		),
-		rootInfo(
 			PROJECT_ROOT_CANDIDATES["project-dsh"],
 			"project-dsh",
+			RANK_PROJECT_DSH,
 			"项目级：DSH 从会话 cwd 向上找到含 .git 的目录作为仓库根，再扫它下面的 .dsh/skills。",
-			{ reason: "随会话 cwd 变化，运行时解析出仓库根后才有绝对路径" },
-		),
-		rootInfo(
-			PROJECT_ROOT_CANDIDATES["project-agents"],
-			"project-agents",
-			"项目级：DSH 扫仓库根下的 .agents/skills（只扫仓库根这一层，不逐层）。",
 			{ reason: "随会话 cwd 变化，运行时解析出仓库根后才有绝对路径" },
 		),
 		rootInfo(
 			PROJECT_ROOT_CANDIDATES["openai-project"],
 			"openai-project",
+			RANK_OPENAI_PROJECT,
 			"项目级：本插件补充扫描 cwd 到仓库根之间每层的 .agents/skills（DSH 只扫仓库根一层）。",
 			{ reason: "随会话 cwd 变化，每层目录在运行时逐层解析" },
 		),
 		rootInfo(
-			"<本插件配置>/extraSkillRoots",
-			"openai-custom",
-			"本插件配置文件里的 extraSkillRoots，加上设置页「自定义根」追加的目录。",
-			{ reason: "由插件配置与用户设置决定，见上方「自定义根」列表" },
+			PROJECT_ROOT_CANDIDATES["project-agents"],
+			"project-agents",
+			RANK_PROJECT_AGENTS,
+			"项目级：DSH 扫仓库根下的 .agents/skills（只扫仓库根这一层，不逐层）。",
+			{ reason: "随会话 cwd 变化，运行时解析出仓库根后才有绝对路径" },
 		),
 		rootInfo(
 			"（无磁盘目录）",
 			"runtime",
+			RANK_RUNTIME,
 			"运行时注册的进程内技能：其他插件通过 ctx.skills.register() 注册，不对应磁盘目录。",
 			{ reason: "进程内注册的技能没有对应目录" },
 		),
-	];
+		rootInfo(
+			"<Agent 预设>/customSkillDirs",
+			"custom",
+			RANK_CUSTOM,
+			"当前生效预设的 customSkillDirs 配置项。web profile 的 standard/ptc/cordis 预设指向该预设包内的 skills 目录。",
+			preset,
+		),
+		rootInfo(
+			"$DSH_HOME/skills",
+			"user-dsh",
+			RANK_USER_DSH,
+			"DSH 自己的用户级技能目录。$DSH_HOME 未设置时就是 ~/.dsh。",
+			{ path: join(dshHome, "skills") },
+		),
+		rootInfo(
+			"<本插件配置>/extraSkillRoots",
+			"openai-custom",
+			RANK_OPENAI_CUSTOM,
+			"本插件配置文件里的 extraSkillRoots，加上设置页「自定义根」追加的目录。",
+			{ reason: "由插件配置与用户设置决定，见上方「自定义根」列表" },
+		),
+		rootInfo(
+			"~/.agents/skills",
+			"user-agents",
+			RANK_USER_AGENTS,
+			"跨工具共享的用户级技能目录。DSH 的 user-agents 来源，改 $DSH_AGENTS_HOME 会整体改到别处。",
+			{ path: join(agentsHome, "skills") },
+		),
+		rootInfo(
+			"$DSH_BUNDLED_SKILL_DIR",
+			"bundled",
+			RANK_BUNDLED,
+			"DSH 发行版自带的内置技能。优先级最低，同名技能会被其他来源覆盖，通常无需改动。",
+			{ path: process.env.DSH_BUNDLED_SKILL_DIR?.trim() || undefined, reason: "$DSH_BUNDLED_SKILL_DIR 未设置" },
+		),
+	].sort((left, right) => left.rank - right.rank);
+}
+
+/**
+ * 全部来源标签，按 rank 升序（数值小的先匹配）。
+ *
+ * 面板与验收都用它，避免调用方各自排序后顺序不一致。
+ *
+ * @returns 来源标签列表。
+ */
+export function skillSourceOrder(): string[] {
+	return sourceRoots()
+		.sort((left, right) => left.rank - right.rank)
+		.map((root) => root.source);
 }
 
 /** 每个来源标签的目录说明，按来源名索引。 */
@@ -210,7 +256,24 @@ export function skillSourceRoots(): Record<string, SkillRootInfo> {
  * @returns 面板展示用的来源行；顺序与 DSH 的优先级一致（先出现的优先）。
  */
 export function hostSkillRoots(): SkillRootInfo[] {
-	const order = ["user-agents", "user-dsh", "custom", "bundled"];
-	const table = skillSourceRoots();
-	return order.map((source) => table[source]!);
+	// 合并展示后，DSH 提供的来源就是整张表里由 DSH 自己扫描的那几项；
+	// 保持按 rank 升序，调用方（如探针）无需再排序。
+	return sourceRoots().filter((root) => DSH_OWNED_SOURCES.has(root.source));
 }
+
+/**
+ * 由 DSH 提供的来源。
+ *
+ * 六个文件系统根由 `skill-filesystem` 扫描；`runtime` 由 `dsh-skill` 的
+ * 运行时注册通道产生（RUNTIME_PROVIDER / RUNTIME_RANK=250），同样属于 DSH。
+ * 只有 `openai-*` 是本插件补充发现的。
+ */
+const DSH_OWNED_SOURCES = new Set([
+	"project-dsh",
+	"project-agents",
+	"custom",
+	"user-dsh",
+	"user-agents",
+	"bundled",
+	"runtime",
+]);

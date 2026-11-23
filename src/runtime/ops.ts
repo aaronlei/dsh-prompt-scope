@@ -7,7 +7,7 @@
  */
 import type { Config } from "../config.ts";
 import { OpError, type OpRegistry } from "../http.ts";
-import { hostSkillRoots, skillSourceRoots } from "./host-roots.ts";
+import { hostSkillRoots, skillSourceOrder, skillSourceRoots } from "./host-roots.ts";
 import { mcpCatalog, previewPrompt, skillsCatalog } from "./inspect.ts";
 import { SessionRuntime } from "./session-runtime.ts";
 import { mergeSkillSourceLabels } from "./settings.ts";
@@ -252,9 +252,9 @@ export function registerRuntimeOps(registry: OpRegistry, deps: RuntimeOpDeps): v
 			effective,
 			// DSH 自身提供的技能根：插件不重复扫描，通过父 scope 读取。
 			hostRoots: hostSkillRoots(),
-			// 项目级 `.agents/skills` 随会话 cwd 动态解析，不在此枚举；客户端显示说明文字。
-			knownSources: mergeSkillSourceLabels([]),
-			// 每个来源标签的目录说明：排除来源那一组同样要能说清自己对应哪里。
+			// 全部来源（含插件补充与运行时注册），按 rank 升序；面板据此一次性渲染。
+			knownSources: skillSourceOrder(),
+			// 每个来源标签的目录说明：面板按 rank 顺序展示，行内直接带排除勾选。
 			sourceRoots: skillSourceRoots(),
 		};
 	});

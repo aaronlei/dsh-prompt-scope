@@ -292,9 +292,15 @@ HTTP 200 承载业务错误，400=非法请求，500=内部错误。所有 op �
    `@deepseek-ai/dsh-agent-preset` 包内的 `skills/`，`bundled` 只认 `$DSH_BUNDLED_SKILL_DIR`。
    解析不出来时给出原因而不是猜一个路径；目录存在与否也一并标注。
 
-   「排除来源」区复用**同一套字段**（`skillSourceRoots()`）：每项同样给出候选路径写法、
-   当前环境的真实目录或无法解析的原因，外加是否真有技能来自它。两区共用一个 `SourceRow`
-   渲染组件，避免只改一处导致口径走样。
+   来源列表合并为**一张表**（`skillSourceRoots()`），按 rank 升序排列，每行给出
+   rank、标签、符号位置、真实目录或无法解析的原因、归属（DSH 扫描 / 本插件补充）、
+   当前是否真有技能来自它，并直接带排除勾选框。两处原本是「只读展示」与「只有标签名」
+   两张表，合并后同一行既能看位置又能排除。
+
+   rank 取自 DSH 源码：`skill-filesystem` 的 100/200/300/400/500、`dsh-skill` 的
+   `RUNTIME_RANK`=250 与 `BUNDLED_SKILL_RANK`=600。`runtime` 属于 DSH 的进程内注册通道，
+   同样算作 DSH 提供的来源。本插件补充的 `openai-project`(150)、`openai-custom`(400)
+   插在语义最接近的档位之间。
 
    项目级来源（`project-dsh` / `project-agents` / `openai-project`）无法在服务端给出固定
    绝对路径——它们随会话 cwd 变化——因此写候选写法并注明「运行时解析」；`runtime` 如实

@@ -5,7 +5,7 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { hostSkillRoots, skillSourceRoots } from "../src/runtime/host-roots.ts";
+import { hostSkillRoots, skillSourceOrder, skillSourceRoots } from "../src/runtime/host-roots.ts";
 import { mergeSkillSourceLabels } from "../src/runtime/settings.ts";
 
 /** 断言一行来源说明字段完整：要么有真实目录，要么说明为什么没有。 */
@@ -13,6 +13,7 @@ function assertRootShape(root, label) {
 	assert.equal(typeof root.path, "string", `${label}.path 必须是字符串`);
 	assert.ok(root.path.trim() !== "", `${label}.path 不能为空`);
 	assert.equal(root.source, label, `${label}.source 应等于标签名`);
+	assert.equal(typeof root.rank, "number", `${label}.rank 必须是数字`);
 	assert.equal(typeof root.note, "string", `${label}.note 必须是字符串`);
 	assert.ok(root.note.trim() !== "", `${label} 缺少说明`);
 	const hasReal = typeof root.resolvedPath === "string" && root.resolvedPath.startsWith("/");
@@ -23,7 +24,7 @@ function assertRootShape(root, label) {
 
 test("skillSourceRoots: 面板列出的每个来源标签都有目录说明", () => {
 	const table = skillSourceRoots();
-	for (const label of mergeSkillSourceLabels([])) {
+	for (const label of skillSourceOrder()) {
 		const root = table[label];
 		assert.ok(root !== undefined, `来源标签 ${label} 缺少目录说明`);
 		assertRootShape(root, label);
@@ -65,14 +66,35 @@ test("skillSourceRoots: runtime 明确说明没有磁盘目录", () => {
 	assert.match(root.unresolved, /目录/, "runtime 应说明没有对应目录");
 });
 
-test("hostSkillRoots: 只含 DSH 自己扫描的四个根，顺序稳定", () => {
+test("hostSkillRoots: 只含 DSH 提供的来源，按 rank 升序", () => {
 	const roots = hostSkillRoots();
 	assert.deepEqual(
 		roots.map((root) => root.source),
-		["user-agents", "user-dsh", "custom", "bundled"],
-		"顺序应与 DSH 优先级一致",
+		["project-dsh", "project-agents", "runtime", "custom", "user-dsh", "user-agents", "bundled"],
+		"应含 DSH 的六个文件系统根与 runtime，按 rank 升序",
 	);
 	for (const root of roots) assertRootShape(root, root.source);
+	// openai-* 是本插件补充的，不属于 DSH 提供的来源。
+	assert.ok(!roots.some((root) => root.source.startsWith("openai-")), "不应包含本插件补充的来源");
+});
+
+test("skillSourceRoots: rank 取值与 DSH 源码一致", () => {
+	const table = skillSourceRoots();
+	// 取自 dsh-skill-filesystem 与 dsh-skill 的常量。
+	assert.equal(table["project-dsh"].rank, 100);
+	assert.equal(table["project-agents"].rank, 200);
+	assert.equal(table["custom"].rank, 300);
+	assert.equal(table["user-dsh"].rank, 400);
+	assert.equal(table["user-agents"].rank, 500);
+	assert.equal(table["bundled"].rank, 600);
+	// DSH 的 RUNTIME_RANK。
+	assert.equal(table.runtime.rank, 250);
+});
+
+test("skillSourceRoots: 整张表按 rank 升序返回", () => {
+	const ranks = skillSourceOrder().map((label) => skillSourceRoots()[label].rank);
+	const sorted = [...ranks].sort((left, right) => left - right);
+	assert.deepEqual(ranks, sorted, "knownSources 必须按 rank 升序");
 });
 
 test("hostSkillRoots: $DSH_HOME 与 $DSH_AGENTS_HOME 影响解析出的真实目录", () => {

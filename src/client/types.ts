@@ -230,6 +230,8 @@ export interface SkillRootInfo {
 	path: string;
 	/** 来源标签。 */
 	source: string;
+	/** 优先级：数值小的先匹配，同名技能由它决定胜出者。 */
+	rank: number;
 	/** 解析出的真实绝对路径；无法解析时缺省。 */
 	resolvedPath?: string;
 	/** 真实目录当前是否存在。 */

@@ -50,14 +50,21 @@ function isAbsolutePath(value: string): boolean {
  *
  * 「DSH 提供的来源」与「排除来源」共用同一个渲染，避免两处字段各写一遍后走样。
  */
-function SourceRow(props: { root: SkillRootInfo; t: Translate; extra?: ReactNode }): ReactNode {
-	const { root, t, extra } = props;
+function SourceRow(props: {
+	root: SkillRootInfo;
+	t: Translate;
+	extra?: ReactNode;
+	trailing?: ReactNode;
+}): ReactNode {
+	const { root, t, extra, trailing } = props;
 	return (
 		<div className="dps-card">
 			<div className="dps-cardBody dps-stack">
 				<div className="dps-rowWrap">
+					<span className="dps-faint">{t("sources.rank", { rank: root.rank })}</span>
+					<span className="dps-mono">{root.source}</span>
 					<span className="dps-mono">{root.path}</span>
-					<span className="dps-faint">· {root.source}</span>
+					{trailing}
 					{extra}
 				</div>
 				{root.resolvedPath === undefined ? (
@@ -157,6 +164,18 @@ function PathListSection(props: {
 }
 
 /** 技能来源页签。 */
+/** 由 DSH 提供的来源（含运行时注册）；`openai-*` 是本插件补充发现的。 */
+const DSH_SOURCES = new Set([
+	"project-dsh",
+	"project-agents",
+	"custom",
+	"user-dsh",
+	"user-agents",
+	"bundled",
+	"runtime",
+]);
+
+/** 技能来源页签。 */
 export function SkillSources(props: { t: Translate }): ReactNode {
 	const { t } = props;
 	const locked = useLocked();
@@ -185,13 +204,16 @@ export function SkillSources(props: { t: Translate }): ReactNode {
 		setDraft(draftOf(state.data));
 	}, [state.data]);
 
+	// 按 rank 升序展示：与 DSH 的优先级一致（数值小的先匹配）。
+	// 运行期才发现、表里没有的来源排在最后，按名字排，便于发现未覆盖的来源。
 	const sourceOptions = useMemo(() => {
 		const labels = new Set<string>([
 			...(state.data?.knownSources ?? []),
 			...(state.data?.catalogSources ?? []),
 			...(draft?.disabledSkillSources ?? []),
 		]);
-		return [...labels].sort();
+		const rankOf = (source: string): number => state.data?.sourceRoots[source]?.rank ?? Number.MAX_SAFE_INTEGER;
+		return [...labels].sort((left, right) => rankOf(left) - rankOf(right) || left.localeCompare(right));
 	}, [state.data, draft?.disabledSkillSources]);
 
 	/** 向一份路径列表追加一项；校验失败时不改动草稿。 */
@@ -260,12 +282,45 @@ export function SkillSources(props: { t: Translate }): ReactNode {
 					<div className="dps-notice">{t("sources.hint")}</div>
 
 					<div className="dps-panelSection">
-						<h3 className="dps-panelSectionTitle">{t("sources.builtin")}</h3>
-						<div className="dps-hint">{t("sources.builtinHint")}</div>
+						<h3 className="dps-panelSectionTitle">{t("sources.all")}</h3>
+						<div className="dps-hint">{t("sources.allHint")}</div>
 						<div className="dps-stack">
-							{state.data.hostRoots.map((root) => (
-								<SourceRow key={`${root.source}:${root.path}`} root={root} t={t} />
-							))}
+							{sourceOptions.map((source) => {
+								const info = state.data?.sourceRoots[source] ?? {
+									path: t("sources.pathUnknown"),
+									source,
+									rank: Number.MAX_SAFE_INTEGER,
+									note: t("sources.noNote"),
+									unresolved: t("sources.unresolvedUnknown"),
+								};
+								const inUse = (state.data?.catalogSources ?? []).includes(source);
+								const ownedByDsh = DSH_SOURCES.has(source);
+								return (
+									<SourceRow
+										key={source}
+										root={info}
+										t={t}
+										extra={(
+											<>
+												<span className="dps-faint">
+													{inUse ? t("sources.inUse") : t("sources.notInUse")}
+												</span>
+												<Checkbox
+													checked={draft.disabledSkillSources.includes(source)}
+													disabled={locked}
+													label={t("sources.exclude")}
+													onChange={(checked) => toggleSource(source, checked)}
+												/>
+											</>
+										)}
+										trailing={(
+											<span className="dps-faint">
+												{ownedByDsh ? t("sources.fromDsh") : t("sources.fromPlugin")}
+											</span>
+										)}
+									/>
+								);
+							})}
 						</div>
 						<div className="dps-hint">{t("sources.projectHint")}</div>
 					</div>
@@ -305,44 +360,6 @@ export function SkillSources(props: { t: Translate }): ReactNode {
 						onRemove={(index) => removePath("agentsRoots", index)}
 						input={{ value: newAgentsRoot, onChange: setNewAgentsRoot }}
 					/>
-
-					<div className="dps-panelSection">
-						<h3 className="dps-panelSectionTitle">{t("sources.excluded")}</h3>
-						<div className="dps-hint">{t("sources.excludedHint")}</div>
-						{sourceOptions.length === 0 ? <EmptyState title={t("sources.noSources")} /> : (
-							<div className="dps-stack">
-								{sourceOptions.map((source) => {
-									const info = state.data?.sourceRoots[source] ?? {
-										path: t("sources.pathUnknown"),
-										source,
-										note: t("sources.noNote"),
-										unresolved: t("sources.unresolvedUnknown"),
-									};
-									const inUse = (state.data?.catalogSources ?? []).includes(source);
-									return (
-										<SourceRow
-											key={source}
-											root={info}
-											t={t}
-											extra={(
-												<>
-													<span className="dps-faint">
-														{inUse ? t("sources.inUse") : t("sources.notInUse")}
-													</span>
-													<Checkbox
-														checked={draft.disabledSkillSources.includes(source)}
-														disabled={locked}
-														label={t("sources.exclude")}
-														onChange={(checked) => toggleSource(source, checked)}
-													/>
-												</>
-											)}
-										/>
-									);
-								})}
-							</div>
-						)}
-					</div>
 
 					<div className="dps-rowWrap">
 						<Button variant="primary" disabled={locked || saving} onClick={() => void save()}>
