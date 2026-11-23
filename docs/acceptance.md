@@ -1,0 +1,293 @@
+# 真机验收
+
+> 对应需求：`docs/requirements.md` §7「验收标准（必须逐条真机通过）」与 §10「通用工程底线」。
+> 目标宿主：DeepSeek Harness **0.2.2-rc.3**（安装版 `dsh`，web profile，Node ≥ 22）。
+> 脚本：`scripts/acceptance/run.mjs`（机制层 `scripts/acceptance/harness.mjs`）。
+
+**最近一次全量回归（2026-11-18，dsh 0.2.2-rc.3）：`pnpm run accept --with-assembly` → `PASS 32 / FAIL 0 / SKIP 1`（SKIP 为未指定 `--cleanup`）。**
+
+## 1. 安全边界（先读）
+
+验收脚本与手动步骤**共用**以下约束，任何一项都不允许突破：
+
+| 约束 | 做法 |
+|---|---|
+| 不碰用户运行中的 3080 实例 | 独立进程 + `--port 0`；脚本对 3080 / 3199 / 8080 命中后重试，永不使用保留端口 |
+| 不改用户 profile 与数据 | 只用 `$DSH_HOME/profiles/<自定义 profile>`（默认 `pscope-qa`）；拒绝 `web`/`acp`/`headless`/`sdk`/`sdk-minimal`/`desktop` 等 shipped 名 |
+| 不写用户插件数据目录 | 用 `--patch` 把 `storageDir` 覆盖到本次运行的临时目录；`ping` 断言 `dataDir` 等于临时目录 |
+| 不写用户会话目录 | 用 `--patch` 把 `session-persistence-jsonl.root` 覆盖到临时会话根目录（探针会创建真实 Agent）；`isolation` 断言 `$DSH_HOME/sessions` 未新增对应项目目录 |
+| 不读写真实 `~/.agents` | 子进程设置 `DSH_AGENTS_HOME=<临时目录>`；结束时比对 `~/.agents` mtime 未变 |
+| 不修改宿主源码 | 全程只调用公开 CLI 与 HTTP API；不降低、不跳过认证门禁 |
+| 可清理 | profile 目录可 `--cleanup` / `--cleanup-only` 删除；临时目录失败时保留、成功时清理 |
+
+## 2. 认证机制结论（脚本如何拿到合法 cookie）
+
+源码依据：`<dsh 源码>/packages/bundle/web-app/src/index.ts`、
+`<dsh 源码>/apps/cli/src/bin.ts`、`<dsh 源码>/packages/client/connection/src/browser-auth.ts`、
+`<dsh 源码>/packages/client/connection/src/rpc-host.ts`、
+`<dsh 源码>/packages/client/connection/src/api-request-trust.ts`。
+
+1. `dsh web` 就绪时向 stdout 打印一行：`dsh web: http://127.0.0.1:<port>/?token=<43 字符 base64url>`。
+   token 是**进程级随机 launch token**（`PROCESS_LAUNCH_TOKENS` WeakMap），每次启动不同、不落盘；
+   该行由 web-app 在 Loader settle 后打印，因此「看到该行」等价于组合树挂载完成。
+2. 对该 URL 发 `GET /?token=<token>`（回环 Host）→ 宿主 `BrowserAuth.authorizeIndex` 返回
+   `303 Location: ./` + `Set-Cookie: dsh-auth-<sha256(authority)>=v1.<payload>.<HMAC>;
+   Max-Age=…; Path=/; HttpOnly; SameSite=Strict`（HTTP 回环下无 `Secure`）。
+   cookie 的 audience 绑定 `host:port`，所以后续请求的 Host 必须与换 cookie 时一致。
+3. `/api/**` 的门禁是 `HostConnectionService.admit(req)`：
+   - Host/Origin fence：Host 必须是回环地址、listener 的 bind 地址或 `trustedHosts`；
+     带 Origin 时必须同源；`sec-fetch-site: cross-site` 直接拒绝（防 DNS rebinding / 跨站）；
+   - 浏览器 cookie 验签（`isAuthenticated`，v1 cookie）或 API cookie（v2，`/connect` 发放）。
+4. 因此本插件 `POST /api/prompt-scope` 只需要**浏览器 cookie**：
+   `GET /?token=` 换 cookie → `POST` 带上 `cookie` 头即可，`x-dsh-plugin` 头不是共享通道的必需项
+   （实现改为走 `connection.fetch` 后，门禁由共享 `/api` 通道承担）。
+
+**结论：不需要 `--patch` 注入认证配置、不需要 `--trusted-host`、更不需要临时降低门禁。**
+脚本按真实浏览器流程取 cookie；未认证与伪造 Host 的行为同时被断言：
+
+| 请求 | 预期 |
+|---|---|
+| `POST /api/prompt-scope`（无 cookie，Host 回环） | `401`（文本 `unauthorized`） |
+| `POST /api/prompt-scope`（`Host: evil.example`） | `403`（文本 `forbidden`） |
+| 卸载插件后访问 `/api/prompt-scope` | `404`（文本 `not found`） |
+
+## 3. 用法
+
+```sh
+pnpm run build                        # 必须先构建 lib/index.js 与 lib/client.js
+pnpm run accept                       # API 层全量验收（约 2 分钟；等价于 node scripts/acceptance/run.mjs）
+pnpm run accept --with-assembly       # 全量验收 + 尾部追加独立装配专项脚本（约 3 分钟）
+pnpm run accept --skip-api            # 只验安装/启动/门禁/卸载
+pnpm run accept --fresh               # 重建临时 profile
+pnpm run accept --only dump           # 只跑 id/标题匹配的检查（自动补齐安装到 ping 的前置检查）
+pnpm run accept --serve               # 安装+启动后保持运行并打印 URL，供手动 UI 验收
+pnpm run accept --cleanup-only        # 删除临时 profile 与残留
+node scripts/acceptance/assembly-check.mjs   # 单独跑装配专项（16 项断言，约 40 秒）
+```
+
+> pnpm 会把 `--` 分隔符原样转发，脚本已忽略它，因此 `pnpm run accept -- --fresh` 与
+> `pnpm run accept --fresh` 等价；下文统一用不带 `--` 的写法。
+
+| 选项 | 说明 |
+|---|---|
+| `--profile <name>` | 临时 profile 名，默认 `pscope-qa`；必须是自定义名 |
+| `--fresh` | 删除并重建临时 profile（`--from-default-profile web`）。默认复用 |
+| `--skip-api` | 跳过依赖 Host 管理路由的检查 |
+| `--with-assembly` | 全量检查后追加运行 `scripts/acceptance/assembly-check.mjs`（独立 16 项装配断言） |
+| `--only <regex>` | 只运行匹配的检查；选中依赖实例/夹具的检查时会自动补齐安装到 ping 的前置检查链 |
+| `--serve` | 只跑到实例就绪，保持运行并打印带 token 的 URL |
+| `--timeout <ms>` | 等待 `dsh web` 就绪超时，默认 120000 |
+| `--keep-artifacts` | 成功时也保留临时目录（失败时总是保留） |
+| `--cleanup` | 验收结束后删除临时 profile |
+| `--cleanup-only` | 只删除临时 profile |
+
+退出码：`0` 全部通过（允许 SKIP）、`1` 存在 FAIL、`2` 用法错误。
+失败时日志保留在 `/tmp/dsh-prompt-scope-accept-*`（`report.json`、`dump-baseline.yml`、
+`dump-installed.yml`、`server-boot.log`、`server-final.log`、`invalid-config.log`、`probe-result.json`）。
+
+### 3.1 真实装配夹具（`scripts/acceptance/fixtures/`）
+
+脚本在 `boot` 阶段生成 `overlay-fixtures.yml`，用 `--patch` 在**运行时**插入两行（不写入 profile、
+不持久化，卸载/重启即消失）：
+
+| 夹具 | 作用 |
+|---|---|
+| `fake-mcp.mjs` | 伪 MCP 插件：全局注册 `mcp:fake` / `mcp:other` 两个 instructions 段，以及 `mcp__fake__alpha`、`mcp__fake__beta`、`mcp__other__gamma` 三个工具；段名与工具名形状与官方 `dsh-mcp-client` 一致（`mcp:<server>`、`mcp__<server>__<raw>`） |
+| `probe.mjs` | 探针插件：延迟 1.5s 后创建两个唯一 sessionId、`meta.cwd` 指向临时目录的真实 Agent，直接写会话层文件并 `ctx.emit("tools/change")` 触发重算，验证提示词注入/多会话隔离/技能 mask/MCP 四种视图；另创建一个 `origin=subagent`、`parentSession` 指向会话 A 的真实子 Agent，验证子会话层复制与继承后的装配/技能 mask；最后把 JSON 写到 `PSCOPE_PROBE_OUT` |
+
+两处使用方：
+- `run.mjs`：`boot` 时生成 `overlay-fixtures.yml` 注入两行，检查 `real-assembly`（装配结果）与
+  `real-session-api`（HTTP 层 `session.state` / `preview.prompt` / `session.agents`）；`--serve` 同样注入，
+  方便在浏览器里手动检查 MCP/技能面板。
+- `assembly-check.mjs`：独立专项脚本（默认单跑），复用同一套夹具并断言 16 项 —— 8 项装配断言
+  （提示词段/变量渲染/追加文本/多会话隔离/技能 mask/MCP 默认·白名单+工具级禁用·全关·knownTools）
+  + 8 项 HTTP 断言（ping 数据目录与真实 Agent、`session.state` 生效配置、`catalog.skills` 的
+  A/B `enabled` 对比、`preview.prompt` 真实段、`catalog.mcp` server/工具）。
+  它把夹具复制到 artifacts 再注入（`run.mjs` 直接引用原文件，靠 `fixtures/package.json` 阻断归属冲突）。
+
+路径全部由环境变量注入，不写开发机固定路径：`PSCOPE_PROBE_OUT`（结果 JSON）、
+`PSCOPE_PROBE_DATA_DIR`（= 本次运行的临时 `storageDir`）、`PSCOPE_PROBE_WORKDIR`（探针会话 cwd）。
+`fixtures/package.json` 是一份独立的最小 manifest：没有它，`client-modules` 会把夹具文件
+按“最近祖先 manifest”归到 `dsh-prompt-scope` 包，与其 client bundle 行冲突并导致启动失败。
+
+夹具行只用于验收：如果要在浏览器里手动检查 MCP/技能面板，用 `--serve` 启动即可（脚本同样注入夹具）。
+
+## 4. 检查项
+
+| id | 断言 | 需求条目 |
+|---|---|---|
+| `preflight` | `dsh --version` 为 0.2.x、构建产物存在、包名正确、用户数据/`~/.agents`/web profile 快照 | §9、§10 |
+| `profile` | 临时 profile 创建（缺失时）或复用（存在时），边界检查 | §7-1 |
+| `dump-baseline` | 先卸载后 `--dump-config`：无本插件行、stderr 无警告 | §7-2 |
+| `plugin-add` | `dsh plugin --profile pscope-qa add <项目根>` 退出 0；依赖为 `link:`；bundle 进 `dsh.profile.bundles` | §7-1 |
+| `dump-delta` | 安装后 `--dump-config` 与基线 diff **恰好 3 行**（层注释 + `- id: prompt-scope` + `name: dsh-prompt-scope`），无删除行、无警告 | §7-2 |
+| `boot` | `--no-open --port 0` 打印就绪 URL，回环、非保留端口 | §7-1 |
+| `auth` | `GET /?token=` → 303 + `dsh-auth-*` cookie、`HttpOnly`、`SameSite=Strict` | §7-1 |
+| `gate` | 无 cookie=401、伪造 Host=403 | §四 FR-10 |
+| `ping` | `ok/plugin/version/dataDir/locked/ops`；`dataDir` 必须是临时目录；`version` 与 package.json 同步 | §7-7、§10 |
+| `real-assembly` | 夹具探针：真实 `systemPrompt.assemble` 含 `prompt-scope:profile` 且变量/追加文本渲染；会话 B 该段为空；技能 A `modelInvocable/userInvocable=false`、B 为 true；子 Agent（`origin=subagent`）继承父会话的提示词、技能 mask 与持久化 session 层；MCP 四种配置的 sections+tools 视图（默认全开 / server 白名单+工具级禁用 / 全关 / knownTools 空=新工具默认隐藏） | §7-3、§7-4、§7-5 |
+| `real-session-api` | 活跃会话的 `session.state` 合并结果、子 Agent 的 `session.state` 继承父会话层、`preview.prompt({sessionId})` 与真实装配一致（段落集合/顺序/文本）、会话 B 无泄漏、编辑预演 `{sessionId,promptId,append}`、`session.agents` | §7-3、§7-6 |
+| `catalog` | `catalog.skills` 返回条目结构、`catalog.mcp` 返回 `servers` 数组 | FR-1/FR-2 |
+| `settings-sources` | `settings.get` 结构；保存存在的自定义根后 `catalog.skills` 发现 `openai-custom` 技能；排除该来源后目录隐藏；相对路径返回 `bad-request`；清理设置 | FR-1、FR-11 |
+| `client-bundle` | index HTML 模块图含本插件条目（id/url/`inject`），client bundle 可 200 服务且 loader id 等于包名 | §7-1、TR-1 |
+| `overview` | 汇总接口返回 plugin/dataDir/locked/promptMode/agents/layers | FR-8、TR-6 |
+| `prompt-crud` | create/get/update/duplicate/delete/软删列表/`trash.list`+`trash.restore` | FR-3 |
+| `plan-crud` | save/get/list/duplicate/delete，`promptId` 保留 | FR-4 |
+| `layer-scope` | global/workspace(sha1(cwd) 前 16 位)/session 三层写入与按 cwd 解析、`layer.clear`、session 层与 workspace 层互不串扰 | FR-4、TR-6 |
+| `session-isolation` | 10 次并发快速切换后每个 session 读到自己的能力方案 | §7-10 |
+| `preview-guard` | 无活跃 Agent 时 `preview.prompt` 返回 `ok:false, code:not-active`（不 500） | FR-7 |
+| `preview-modes` | `{promptId, cwd?, append?}` 档案预演：`mode:"prompt-only"`、`effective:null`、单段 `prompt-scope:profile`、变量渲染、append 拼接、order/chars/tokens；无参数/不存在/非法 slug/未运行会话的错误码 | FR-7 |
+| `pending-selection` | `session.prepare` 返回 token/cwd/planId，`session.pending` 能查到该记录 | FR-5 |
+| `request-validation` | 未知 op=404、未知字段/非法 JSON 被拒 | TR-8 |
+| `data-purge` | `data.purge` 错误确认被拒；`confirm:"DELETE"` 后提示词与回收站清空 | FR-8 |
+| `invalid-config` | `storageDir` 为相对路径：加载期打印明确错误，插件不可用（不静默） | §7-7 |
+| `uninstall` | SIGTERM 正常退出（code 0）、`dsh plugin remove` 退出 0、dump 无本插件行、数据目录保留 | §7-8 |
+| `no-residual` | 卸载后重新启动正常、`/api/prompt-scope` 不再可用（404） | §7-8 |
+| `isolation` | 用户插件数据目录、web profile、`~/.agents` 的 mtime 未变；3080 仍存活 | §7-9、§10 |
+| `published-paths` | `package.json files` 白名单内的发布物（`lib/*.js`、`cordis.patch.yml`、`README.md` 等）无 `/root`、`/home`、`/Users` | §7-9、§10 |
+| `assembly-check` | `--with-assembly` 时以子进程运行装配专项脚本，解析汇总并要求 `FAIL 0`、`PASS ≥16` | §7-3、§7-4、§7-5、§7-6 |
+| `cleanup` | `--cleanup` 时删除临时 profile | — |
+
+## 5. 需求 §7 十条验收映射
+
+| # | 验收条目 | 自动化 | 手动 | 当前状态（2026-11-18） |
+|---|---|---|---|---|
+| 1 | `dsh plugin --profile web add <包名>` 安装、重启，插件卡片管理界面与输入框按钮出现 | `plugin-add`、`boot`、`ping`、`client-bundle`（模块图含本插件并注入 locale） | 浏览器打开 `--serve` 打印的 URL：设置 → 插件 → 本插件卡片显示完整管理界面（四个页签），输入框工具栏按钮可打开右侧会话抽屉 | 自动化 PASS（安装/装载/模块图）；UI 视觉手动待做 |
+| 2 | `--dump-config` 只多出本插件一行，无覆盖、无警告 | `dump-baseline` + `dump-delta` | — | PASS |
+| 3 | 新会话选能力方案 → 系统提示词含能力方案提示词，另一会话不含 | `real-assembly` + `assembly-check`（真实 `assemble` 两会话对比）、`real-session-api`、`layer-scope`、`preview-modes`、`pending-selection` | 真实模型请求下再核对 `system/message` 日志（见 §6.2） | PASS（装配级自动化）；含模型请求的端到端手动 |
+| 4 | 会话 A 禁用技能 → `skill` 目录无 X、调用被拒；B 不受影响 | `real-assembly` + `assembly-check`（A/B `modelInvocable/userInvocable`、`catalog.skills.enabled`）、`catalog` | UI 面板勾选后跑一次真实 `skill` 调用（见 §6.3） | PASS（装配级自动化）；UI 手动待做 |
+| 5 | 关闭 MCP server → 工具 schema / system prompt 无其内容，其他会话正常 | `real-assembly` + `assembly-check`（伪 MCP 插件模拟官方段名/工具名，四种配置视图 + `catalog.mcp`）、`catalog` | 真实 MCP server 进程连接与 UI 勾选（见 §6.4） | PASS（过滤机制自动化）；真实 MCP server 进程连接手动 |
+| 6 | 预览段落与真实装配一致（来源、顺序） | `real-session-api` + `assembly-check`（`preview.prompt({sessionId})` 的段落集合/顺序/文本与真实 `assemble` 比对）、`preview-guard`、`preview-modes` | 与 session 日志人工抽查（见 §6.5） | PASS（装配比对自动化）；日志抽查手动 |
+| 7 | 非法配置（`storageDir` 相对路径）→ 加载期报错，不静默 | `invalid-config` | — | PASS（见 §7 宿主行为说明） |
+| 8 | 卸载 → 监听器/路由/scope 全部释放、DSH 正常启动、数据保留 | `uninstall` + `no-residual` | 完整释放的进程内证据以 `--serve` 后热卸载观察（宿主不提供 CLI 热卸载） | PASS（重启级验证） |
+| 9 | 全程无 `/root`、无开发机绝对路径、无 `~/.agents` 写入 | `published-paths` + `isolation` | — | PASS（README 已改为 `<本仓库路径>`） |
+| 10 | 多会话并发修改互不串扰（10 次快速切换压测） | `session-isolation` | — | PASS（Host `session.set` 传参 bug 已修） |
+
+## 6. 手动验收步骤
+
+### 6.1 启动可交互的 QA 实例
+
+```sh
+node scripts/acceptance/run.mjs --serve
+# 输出形如：dsh web: http://127.0.0.1:<port>/?token=<token>
+```
+
+用浏览器打开该 URL（token 一次性换 cookie 后 303 到 `/`）。实例是独立进程、独立 profile、
+独立端口，插件数据目录已指向临时目录；Ctrl-C 结束并停止实例。
+
+### 6.2 真实会话的提示词注入（#3、#5）
+
+1. 在插件卡片页「提示词库」创建提示词档案（正文写入唯一标记，如 `QA-MARKER-<时间戳>`），
+   保存为能力方案并绑定到会话 A 的 session 层。
+2. 新建会话 A，首条消息前选择该能力方案；发送一条消息。
+3. 检查会话 A 的 session 日志 `system/message` 含标记；会话 B（不选能力方案）不含。
+4. 使用「预览」面板比对段落顺序与来源。
+
+### 6.3 技能过滤（#4）
+
+1. 会话 A 打开面板，禁用任一技能 X，保存。
+2. 让模型调用 `skill` 目录：A 的目录不含 X；直接请求 X 返回结构化拒绝错误（说明本会话已禁用）。
+3. 会话 B 仍可看到并调用 X。
+
+### 6.4 MCP 过滤（#5）
+
+1. `pnpm run accept -- --serve` 启动的实例已注入伪 MCP 夹具（`mcp:fake`/`mcp:other` 与三个工具），
+   可在面板里直接勾选；要验证真实 MCP server，另在 QA profile 加一个测试 server 行并确认
+   `catalog.mcp` 能看到它。
+2. 会话 A 关闭该 server 后：工具 schema 无 `mcp__<server>__*`；system prompt 无该 server 的 instructions；
+   会话 B 不受影响。
+3. 工具级过滤：只勾选部分工具后，未勾选工具隐藏；server 后续新增工具默认隐藏。
+
+### 6.5 预览一致性（#6）
+
+同时打开会话日志与预览面板，逐段核对 `name` / `order` / `source` / 文本；
+差异即为不符合（预览必须来自真实 `assemble` 结果，见 `docs/design.md` §4.5）。
+
+### 6.6 卸载的手动补充（#8）
+
+脚本验证的是「停止 → 卸载 → 重启无残留」。宿主没有 CLI 热卸载入口，
+进程内监听器/scope 释放可在 UI 中移除插件后观察日志（无 dispose 报错）并正常继续使用。
+
+## 7. 宿主机制结论（实现验收时的依据）
+
+1. **非法插件配置不会终止宿主进程**：插件 `apply` 抛错时，Loader 打印
+   `dsh: warning: N entry did not activate` 与插件错误堆栈，其余行继续挂载，web 仍启动。
+   所以 §7-7 的验收口径是「加载期明确报错 + 该插件路由不可用（不静默运行）」，
+   而不是「进程退出」。脚本同时断言错误文本与 `ping` 不可用。
+2. **`--from-default-profile` 是替换语义**：它会用 shipped 模板重建同名 profile（staging + rename，
+   旧目录被删除）。脚本只在 profile 缺失或 `--fresh` 时调用，复用场景绝不调用。
+3. **link 安装离线可用**：profile 初始化写入 `autoInstallPeers: false`，
+   `dsh plugin --profile <p> add <本机目录>` 生成 `link:` 依赖并把 bundle 追加进
+   `dsh.profile.bundles`，无需访问 registry。重复 add 幂等；`remove` 在项目无任何依赖时
+   会报 `ERR_PNPM_CANNOT_REMOVE_MISSING_DEPS`，脚本先读 manifest 判断。
+4. **dump 对比基线**：同一 profile 先卸载取基线、再安装取对比，diff 必须恰好 3 行；
+   不依赖“另建一个干净 profile”，因此可重复执行。
+5. **路由优先级**：`webServer` 按 exact → 最长 prefix → fallback 匹配；插件用
+   `connection.fetch.register('/api/prompt-scope')` 挂在共享 `/api` 通道下，门禁由该通道承担。
+6. **就绪信号**：`dsh web:` URL 行在 Loader settle 后打印，作为脚本的就绪判据；
+   等待期间同时监听子进程退出。
+7. **端口**：`--port 0` 由 OS 分配；脚本遇到 3080/3199/8080 会重试，避免与用户主实例或
+   Lead 的 spike 实例冲突。
+8. **会话/Agent 限制**：纯 HTTP 验收无法创建真实会话（需要 Web 客户端 RPC 与模型请求），
+   因此提示词注入、技能/MCP 实例级过滤、预览一致性只能手动（§6）。
+9. **`preview.prompt` 三种模式**：`{promptId, cwd?, append?}` 是档案预演（不需要活跃 Agent，
+   返回 `mode:"prompt-only"`、`effective:null`，可自动验收）；`{sessionId}` 与
+   `{sessionId, promptId?, append?}` 依赖活跃 Agent，未运行会话返回 `code:"not-active"`。
+10. **Client 模块图**：index HTML 内嵌 `{"id":"<包名>","url":"plugins/??<包名>/client.js&rev=<hash>","inject":[...]}`；
+   URL 必须连同 `&rev=` 一起请求（rev 随构建/HMR 变化，stale rev 返回 404），脚本取图后立即请求并在 404 时重取一次。
+11. **夹具行注入**：`--patch` 里的 `- insert:` 行 `name` 可用绝对路径，Loader 会规范化为 `file://` URL；
+    但 `client-modules` 按“最近祖先 package.json”识别 client 包，夹具放在本插件仓库内必须自带
+    最小 `fixtures/package.json`，否则会与 `dsh-prompt-scope` 的 client 行冲突（启动失败：resolves from
+    multiple active Loader sources）。
+12. **探针直接写会话层文件**后，必须 `ctx.emit("tools/change")` 让 agent scope 的 restrict 重算，
+    否则工具视图仍是旧快照；`agent/created` 监听器绑定完成前需留出余量（探针为 300ms）。
+13. **探针会创建真实 Agent**，会话日志默认写 `$DSH_HOME/sessions/<projectKey(cwd)>/`。验收必须同时用
+    `--patch` 覆盖 `session-persistence-jsonl.root` 到临时目录（`writeStorageOverlay(..., { sessionsDir })`），
+    否则会污染用户会话目录；`isolation` 检查按 `projectKey(probe.workDir)` 精确断言用户目录没有该目录、
+    临时会话根目录里有该目录。
+14. **`assembly-check.mjs` 的 `addPlugin` 必须 `await`**：pnpm 安装是异步的，未等待时 `startWeb` 可能在
+    profile 写入 bundle 前读取清单，导致插件不在组合树、探针拿不到 `prompt-scope:profile` 段（偶发 FAIL）。
+
+## 8. 已知限制与待办
+
+1. **真实模型请求与 UI 视觉仍为手动**（§6）：脚本用探针创建真实 Agent 验证装配与过滤，但不发起
+   模型请求，因此 `system/message` 的端到端核对、`skill` 工具真实调用被拒、浏览器里的设置页/面板
+   外观仍需按 §6 手动执行。
+2. **真实 MCP server 进程连接未覆盖**：`real-assembly` / `assembly-check` 用伪 MCP 插件模拟官方
+   `mcp:<server>` 段与 `mcp__<server>__<raw>` 工具形状，验证的是过滤机制；真实 MCP server 的
+   连接/进程生命周期与 UI 勾选需手动（§6.4）。
+3. 两条命令的分工与顺序：`run.mjs`（`pnpm run accept`）覆盖安装/启动/门禁/API/CRUD/卸载/隔离 +
+   内置真实装配检查；`assembly-check.mjs` 是可单跑的装配专项（16 项断言）。全量一次跑完用
+   `pnpm run accept --with-assembly`；定位装配问题时可只跑 `node scripts/acceptance/assembly-check.mjs`。
+4. 未覆盖（建议后续补）：`locked=true` 只读模式、`engines.dsh` 版本不满足时的加载拒绝、Windows/macOS。
+4. `--serve` 模式下用 Ctrl-C 结束时，实例退出码可能是 130（SIGINT 属正常中断），脚本仍以 0 退出。
+5. 建议在 `package.json` 增加脚本（package.json 属 Lead 写作用域）：
+   `"accept": "node scripts/acceptance/run.mjs"`。
+
+## 9. 清理
+
+```sh
+node scripts/acceptance/run.mjs --cleanup-only            # 删除默认临时 profile（pscope-qa）
+node scripts/acceptance/run.mjs --cleanup-only --profile <名>
+rm -rf /tmp/dsh-prompt-scope-accept-*                     # 失败时保留的 artifacts（运行期临时目录）
+# assembly-check 成功时会自行清理 artifacts；失败保留，可用 --keep-artifacts 强制保留成功产物
+```
+
+清理只删除 `$DSH_HOME/profiles/<临时 profile>`（脚本会校验路径确实是该目录），
+不会触碰 `web` 等 shipped profile，也不会删除用户插件数据目录。
+
+## OpenAI 标准技能目录验证
+
+背景：除宿主 `dsh-skill-filesystem` 的固定根外，插件按 OpenAI Codex 约定补充发现
+`$HOME/.agents/skills`、`${CODEX_HOME:-~/.codex}/skills`、cwd 向上到仓库根的 `.agents/skills`、
+POSIX `/etc/codex/skills` 与配置的 `extraSkillRoots`（`src/runtime/openai-skills.ts`）。
+
+| 层级 | 验证 |
+|---|---|
+| 单元 | `test/openai-skills.test.mjs`：frontmatter 解析（单行/折叠/字面）、项目根向上扫描与 `.git` 停止、HOME/CODEX_HOME/POSIX admin 根、目录/平铺形态、非法技能跳过、`disable-model-invocation`/`user-invocable`、同名跨根按 rank、缓存与 reset |
+| 装配级 | `scripts/acceptance/assembly-check.mjs` 的 probe 夹具自动挑选 `openai-*` 来源技能：会话 A 禁用后 `modelInvocable=false`、会话 B 仍为 true（本机无自定义技能时该断言自动跳过并标 PASS） |
+| API 级 | `catalog.skills` 返回 `openai-project` / `openai-user` / `openai-admin` / `openai-custom` 来源技能，`enabled` 随会话层变化；`session.set` / `session.reset` 后目录缓存刷新（provider `invalidate()`） |
+| 手动 | 在 `~/.codex/skills/<name>/SKILL.md` 放一个技能后重启实例，面板技能列表应出现该技能并可勾选/取消；禁用后下一轮模型技能目录不再包含它 |
+
+注意：OpenAI 目录里的技能如果同时被宿主发现（如 `~/.agents/skills` 由宿主 `user-agents` 根扫描），
+以宿主那份为准（来源显示 `user-agents`），会话级开关同样生效。

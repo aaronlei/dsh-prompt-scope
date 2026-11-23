@@ -1,0 +1,283 @@
+/**
+ * Host 管理接口客户端。
+ *
+ * 所有数据只通过 `POST /api/prompt-scope {op,args}` 获取：同源请求由浏览器自动携带
+ * 会话 cookie，Host 的共享 `/api` 通道负责门禁，这里不添加额外 header。
+ * 失败统一归一成 `{ ok: false, code, error }`，UI 只根据 `code` 决定提示文案。
+ *
+ * @module dsh-prompt-scope/client/api
+ */
+import { API_URL } from "./consts.ts";
+import type {
+	AgentSession,
+	EffectiveConfig,
+	LayerSetInput,
+	McpServerInfo,
+	OverviewInfo,
+	PingInfo,
+	PreparedSelection,
+	Plan,
+	PlanSaveInput,
+	PreviewResult,
+	PromptCreateInput,
+	PromptPatch,
+	PromptProfile,
+	ScopeLayer,
+	ScopeKind,
+	SessionSetInput,
+	SessionStateResult,
+	SkillSourcesInfo,
+	SkillSourcesSaveInput,
+	SkillSourcesSaveResult,
+	SkillSummary,
+	TrashEntry,
+} from "./types.ts";
+
+/** 统一失败结构。 */
+export interface ApiFailure {
+	ok: false;
+	/** 机器可读错误码：`network` / `locked` / `bad-request` / `http-<status>` … */
+	code: string;
+	/** 可读错误信息（Host 返回或本地归一化）。 */
+	error: string;
+}
+
+/** 成功响应：Host 的 `{ ok: true, ...result }` 展开。 */
+export type ApiResult<T> = ({ ok: true } & T) | ApiFailure;
+
+/** 网络层失败的错误码。 */
+const NETWORK_CODE = "network";
+
+/** 响应体不是合法 JSON 的错误码。 */
+const BAD_RESPONSE_CODE = "bad-response";
+
+// --- 只读（locked）状态 -----------------------------------------------------
+//
+// Host 配置 `locked=true` 时所有写 op 返回 `code:'locked'`。这里维护一份进程级快照，
+// 任何写过 ping/overview 或收到 locked 失败的调用都会更新它，UI 统一禁用写按钮。
+
+/** `undefined` 表示尚未探测。 */
+let lockSnapshot: boolean | undefined;
+
+/** 锁定状态订阅者。 */
+const lockListeners = new Set<() => void>();
+
+/** 更新锁定状态并通知 UI；未变化时静默。 */
+function setLocked(locked: boolean): void {
+	if (lockSnapshot === locked) return;
+	lockSnapshot = locked;
+	for (const listener of [...lockListeners]) listener();
+}
+
+/** 读取当前的只读快照；`undefined` 表示尚未探测。 */
+export function getLockSnapshot(): boolean | undefined {
+	return lockSnapshot;
+}
+
+/** 订阅只读状态变化。 */
+export function subscribeLock(listener: () => void): () => void {
+	lockListeners.add(listener);
+	return () => {
+		lockListeners.delete(listener);
+	};
+}
+
+/** 把任意 throw 值转成可读文本。 */
+function errorMessage(error: unknown): string {
+	return error instanceof Error ? error.message : String(error);
+}
+
+/** 判断响应体是否是 Host 的错误结构。 */
+function asFailure(payload: unknown): ApiFailure | undefined {
+	if (payload === null || typeof payload !== "object") return undefined;
+	const body = payload as { ok?: unknown; code?: unknown; error?: unknown };
+	if (body.ok !== false) return undefined;
+	return {
+		ok: false,
+		code: typeof body.code === "string" && body.code !== "" ? body.code : BAD_RESPONSE_CODE,
+		error: typeof body.error === "string" ? body.error : "",
+	};
+}
+
+/**
+ * 调用一个 Host op。
+ *
+ * @param op - `docs/design.md` §5 中的 op 名。
+ * @param args - op 参数；`undefined` 字段会被 `JSON.stringify` 丢弃，符合"未提供"语义。
+ * @returns 成功时 `{ok:true, ...}`；网络、解析、业务错误一律归一成 {@link ApiFailure}。
+ */
+export async function postOp<T>(op: string, args: Record<string, unknown> = {}): Promise<ApiResult<T>> {
+	let response: Response;
+	try {
+		response = await fetch(API_URL, {
+			method: "POST",
+			headers: { "content-type": "application/json" },
+			body: JSON.stringify({ op, args }),
+			credentials: "same-origin",
+		});
+	}
+	catch (error) {
+		return { ok: false, code: NETWORK_CODE, error: errorMessage(error) };
+	}
+
+	let payload: unknown;
+	try {
+		payload = await response.json();
+	}
+	catch (error) {
+		return { ok: false, code: BAD_RESPONSE_CODE, error: errorMessage(error) };
+	}
+
+	const failure = asFailure(payload);
+	if (failure !== undefined) {
+		if (failure.code === "locked") setLocked(true);
+		return failure;
+	}
+	if (payload !== null && typeof payload === "object" && (payload as { ok?: unknown }).ok === true) {
+		return payload as { ok: true } & T;
+	}
+	return {
+		ok: false,
+		code: `http-${response.status}`,
+		error: `unexpected response (HTTP ${response.status})`,
+	};
+}
+
+/** 探针。 */
+export async function ping(): Promise<ApiResult<PingInfo>> {
+	const result = await postOp<PingInfo>("ping");
+	if (result.ok && result.locked !== undefined) setLocked(result.locked === true);
+	return result;
+}
+
+/** 设置页概览：数据目录、锁定状态、提示词模式、已知会话与作用域层。 */
+export async function overview(): Promise<ApiResult<OverviewInfo>> {
+	const result = await postOp<OverviewInfo>("overview");
+	if (result.ok && result.locked !== undefined) setLocked(result.locked === true);
+	return result;
+}
+
+/** 提示词库。 */
+export const prompts = {
+	list(includeDeleted = false): Promise<ApiResult<{ items: PromptProfile[] }>> {
+		return postOp("prompt.list", includeDeleted ? { includeDeleted: true } : {});
+	},
+	get(id: string): Promise<ApiResult<{ item: PromptProfile }>> {
+		return postOp("prompt.get", { id });
+	},
+	create(input: PromptCreateInput): Promise<ApiResult<{ item: PromptProfile }>> {
+		return postOp("prompt.create", { ...input });
+	},
+	update(id: string, patch: PromptPatch): Promise<ApiResult<{ item: PromptProfile }>> {
+		return postOp("prompt.update", { id, patch });
+	},
+	duplicate(id: string): Promise<ApiResult<{ item: PromptProfile }>> {
+		return postOp("prompt.duplicate", { id });
+	},
+	delete(id: string): Promise<ApiResult<{ item: PromptProfile }>> {
+		return postOp("prompt.delete", { id });
+	},
+};
+
+/** 最终提示词预览。 */
+export function previewPrompt(args: { sessionId?: string; promptId?: string; append?: string }): Promise<ApiResult<PreviewResult>> {
+	const payload: Record<string, unknown> = {};
+	if (args.sessionId !== undefined) payload.sessionId = args.sessionId;
+	if (args.promptId !== undefined) payload.promptId = args.promptId;
+	if (args.append !== undefined) payload.append = args.append;
+	return postOp<PreviewResult>("preview.prompt", payload);
+}
+
+/** 能力方案。 */
+export const plans = {
+	list(): Promise<ApiResult<{ items: Plan[] }>> {
+		return postOp("plan.list", {});
+	},
+	get(id: string): Promise<ApiResult<{ item: Plan }>> {
+		return postOp("plan.get", { id });
+	},
+	save(input: PlanSaveInput): Promise<ApiResult<{ item: Plan }>> {
+		return postOp("plan.save", { ...input });
+	},
+	delete(id: string): Promise<ApiResult<{ item: Plan }>> {
+		return postOp("plan.delete", { id });
+	},
+	duplicate(id: string): Promise<ApiResult<{ item: Plan }>> {
+		return postOp("plan.duplicate", { id });
+	},
+};
+
+/** 作用域层。 */
+export const layers = {
+	list(): Promise<ApiResult<{ items: ScopeLayer[] }>> {
+		return postOp("layer.list", {});
+	},
+	set(input: LayerSetInput): Promise<ApiResult<{ item: ScopeLayer }>> {
+		return postOp("layer.set", { ...input });
+	},
+	clear(scope: ScopeKind, key: string): Promise<ApiResult<{ ok: boolean }>> {
+		return postOp("layer.clear", { scope, key });
+	},
+};
+
+/** 会话状态与生效配置。 */
+export const sessions = {
+	state(sessionId: string): Promise<ApiResult<SessionStateResult>> {
+		return postOp("session.state", { sessionId });
+	},
+	set(input: SessionSetInput): Promise<ApiResult<{ layer: ScopeLayer; effective?: EffectiveConfig }>> {
+		return postOp("session.set", { ...input });
+	},
+	reset(sessionId: string): Promise<ApiResult<{ ok: boolean }>> {
+		return postOp("session.reset", { sessionId });
+	},
+	agents(): Promise<ApiResult<{ items: AgentSession[] }>> {
+		return postOp("session.agents", {});
+	},
+	/** 对话开始前的能力方案选择：绑定到 cwd，Host 在对应 agent 创建时消费一次。 */
+	prepare(input: { cwd: string; planId?: string | null; overrides?: SessionSetInput["overrides"] }): Promise<ApiResult<{ item: PreparedSelection }>> {
+		return postOp("session.prepare", { ...input });
+	},
+	/** 列出尚未被消费的会话前选择。 */
+	pending(): Promise<ApiResult<{ items: PreparedSelection[] }>> {
+		return postOp("session.pending", {});
+	},
+};
+
+/** 技能来源设置。 */
+export const settings = {
+	skills(): Promise<ApiResult<SkillSourcesInfo>> {
+		return postOp("settings.get");
+	},
+	save(input: SkillSourcesSaveInput): Promise<ApiResult<SkillSourcesSaveResult>> {
+		return postOp("settings.save", { ...input });
+	},
+};
+
+/** 能力目录。 */
+export const catalog = {
+	skills(sessionId?: string): Promise<ApiResult<{ items: SkillSummary[]; cwd?: string }>> {
+		return postOp("catalog.skills", sessionId === undefined ? {} : { sessionId });
+	},
+	mcp(sessionId?: string): Promise<ApiResult<{ servers: McpServerInfo[] }>> {
+		return postOp("catalog.mcp", sessionId === undefined ? {} : { sessionId });
+	},
+};
+
+/** 回收站。 */
+export const trash = {
+	list(): Promise<ApiResult<{ items: TrashEntry[] }>> {
+		return postOp("trash.list", {});
+	},
+	restore(ref: unknown): Promise<ApiResult<Record<string, unknown>>> {
+		return postOp("trash.restore", { ref });
+	},
+	clear(): Promise<ApiResult<{ ok: boolean }>> {
+		return postOp("trash.clear", {});
+	},
+};
+
+/** 数据清理（需显式确认字符串）。 */
+export function purgeAll(): Promise<ApiResult<{ ok: boolean }>> {
+	return postOp("data.purge", { confirm: "DELETE" });
+}

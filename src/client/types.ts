@@ -1,33 +1,351 @@
 /**
- * Client 半的公共类型：槽位组件 props 与最小 ctx 形状。
+ * Client 半的公共类型。
  *
- * 不直接 import 宿主 client 包：这些类型只是本 bundle 与宿主服务之间的最小契约，
- * 由 loader 在运行时注入真实实现。
+ * 分三组：
+ *   1. 宿主 Client 服务的最小形状（locale / slots / effect）——运行面契约；
+ *   2. 槽位组件 props——各槽位由宿主注入 `t`（locale 命名空间绑定）与槽位自有 props；
+ *   3. 数据模型与 `/api/prompt-scope` 返回结构——与 `docs/design.md` §2 / §5 对齐。
+ *
+ * 这里刻意不 import `@deepseek-ai/dsh-client-*`：bundle 是 lazy-CJS，跨包值/类型依赖
+ * 会在浏览器侧 require 时失败；只保留运行时真正需要的结构。
  *
  * @module dsh-prompt-scope/client/types
  */
 
-/** 槽位组件的 props：`t` 由 locale 服务按当前语言注入。 */
+/** 翻译函数：`t(key)`，可带形如 `{count}` 的占位参数。 */
+export type Translate = (key: string, params?: Record<string, string | number>) => string;
+
+/** 槽位组件公共 props：`t` 由 locale 服务注入；其余字段随槽位不同。 */
 export interface SlotProps {
 	/** 取一条本地化文案；缺失时返回 key 本身。 */
-	t: (key: string) => string;
-	/** 视图：`summary` 是已安装插件列表里的简介行，`page` 是整页面板。 */
-	view: "summary" | "page";
+	t: Translate;
+	/** `plugins.bundle.config` 的视图：`summary` 是插件列表简介行，`page` 是整页面板。 */
+	view?: "summary" | "page";
+	/** 会话类槽位（`conversation.input.left` / `.overlay`）的当前会话标识。 */
+	sessionId?: string;
+	/** 旧的设置页槽位回调（保留类型兼容，当前未使用）。 */
+	close?: () => void;
+}
+
+/** 槽位注册选项：`shell.overlay`/`conversation.input.left` 用 `id`，`plugins.bundle.config` 用 `key`。 */
+export interface SlotRegistration {
+	/** 槽位名，必须与 `ctx.slots.inject` 等待的槽位一致。 */
+	name: string;
+	/** 列表槽位注册键（settings.section / conversation.*）。 */
+	id?: string;
+	/** 键控槽位注册键（plugins.bundle.config）。 */
+	key?: string;
+	/** 列表内排序，越小越靠前。 */
+	order?: number;
+	/** 导航标签的延迟求值函数（settings.section 必填）。 */
+	label?: () => string;
+	/** 组件文案的 locale 命名空间。 */
+	locale?: string;
 }
 
 /** Client 插件 ctx 的最小形状（与宿主提供的服务对齐）。 */
 export interface PluginContext {
-	/** 注册随插件卸载自动撤销的副作用。 */
-	effect(fn: () => void, label: string): void;
+	/** 注册随插件卸载自动撤销的副作用；返回函数作为 disposer。 */
+	effect(fn: () => void | (() => void), label: string): void;
 	/** 多语言服务。 */
 	locale: {
+		/** 注册一个命名空间的中英文等字典。 */
 		register(ns: string, dictionaries: Readonly<Record<string, Record<string, string>>>): void;
+		/** 绑定命名空间，得到可随语言切换实时求值的 `t`。 */
+		bind(ns: string): Translate;
 	};
 	/** UI 槽位注册表。 */
 	slots: {
 		/** 等待某个槽位可用后执行注册。 */
 		inject(name: string, fn: () => void): void;
-		/** 注册槽位条目。 */
-		register(options: { name: string; key: string; locale: string }, component: (props: SlotProps) => unknown): void;
+		/** 注册槽位条目；返回 disposer 时由框架接管。 */
+		register(options: SlotRegistration, component: (props: SlotProps) => unknown): (() => void) | void;
 	};
+}
+
+// --- 数据模型（docs/design.md §2） -----------------------------------------
+
+/** 提示词注入方式：叠加在宿主提示词后 / 屏蔽宿主人设段。 */
+export type PromptMode = "append" | "replace";
+
+/** 提示词档案。 */
+export interface PromptProfile {
+	id: string;
+	name: string;
+	description: string;
+	body: string;
+	mode: PromptMode;
+	tags: string[];
+	createdAt: string;
+	updatedAt: string;
+	/** 软删除标记；存在即位于回收站。 */
+	deletedAt?: string;
+}
+
+/** 能力方案的技能名单：`enabled` 非空为白名单；`disabled` 为黑名单且优先。 */
+export interface PlanSkills {
+	enabled: string[];
+	disabled: string[];
+}
+
+/** 能力方案的 MCP 名单：`servers` 非空为白名单；`disabledTools` 按 server 记录隐藏的工具原始名。 */
+export interface PlanMcp {
+	servers: string[];
+	disabledTools: Record<string, string[]>;
+}
+
+/** 能力方案组合。 */
+export interface Plan {
+	id: string;
+	name: string;
+	description: string;
+	promptId: string | null;
+	skills: PlanSkills;
+	mcp: PlanMcp;
+	createdAt: string;
+	updatedAt: string;
+	deletedAt?: string;
+}
+
+/** 作用域类别：全局 / 工作区 / 会话。 */
+export type ScopeKind = "global" | "workspace" | "session";
+
+/** 逐字段覆盖：`undefined`＝不覆盖，`null`＝显式清空。 */
+export interface Overrides {
+	promptId?: string | null;
+	promptAppend?: string | null;
+	skills?: { enabled?: string[]; disabled?: string[] };
+	mcp?: { servers?: string[]; disabledTools?: Record<string, string[]> };
+}
+
+/** 作用域层。`key`：global 固定 "global"；workspace=sha1(cwd) 前 16 位；session=sessionId。 */
+export interface ScopeLayer {
+	scope: ScopeKind;
+	key: string;
+	planId: string | null;
+	/** workspace 层记录的原始 cwd。 */
+	cwd?: string;
+	overrides: Overrides;
+	updatedAt: string;
+}
+
+/** 会话实际生效的配置（Host 合并结果）。 */
+export interface EffectiveConfig {
+	promptId: string | null;
+	promptMode: PromptMode;
+	promptAppend: string;
+	skills: PlanSkills;
+	mcp: PlanMcp;
+	sources: {
+		planId: string | null;
+		sessionLayer: boolean;
+		workspaceLayer: boolean;
+		globalLayer: boolean;
+	};
+}
+
+/** 技能目录条目。 */
+export interface SkillSummary {
+	name: string;
+	description?: string;
+	source?: string;
+	provider?: string;
+	path?: string;
+	/** Host 计算出的当前会话生效状态（目录接口返回）。 */
+	enabled?: boolean;
+}
+
+/** MCP 工具条目。 */
+export interface McpToolInfo {
+	/** server 内的原始工具名。 */
+	name: string;
+	/** 模型可见的公开名（`mcp__<server>__<tool>`）。 */
+	publicName?: string;
+	enabled?: boolean;
+}
+
+/** MCP server 条目。 */
+export interface McpServerInfo {
+	name: string;
+	enabled?: boolean;
+	tools: McpToolInfo[];
+}
+
+/** 预览段落：顺序、来源、字数与 token 估算。 */
+export interface PreviewSection {
+	name: string;
+	order: number;
+	source: string;
+	chars: number;
+	tokens: number;
+	/** 段落文本；Host 不返回时只展示统计信息。 */
+	text?: string;
+	enabled?: boolean;
+	/** `false` 表示本插件注入、可在会话中编辑/停用的段落；`true` 为宿主固定段落。 */
+	readonly?: boolean;
+}
+
+/** 最终提示词预览结果。 */
+export interface PreviewResult {
+	sections: PreviewSection[];
+	rendered: string;
+	chars: number;
+	tokens: number;
+	/** 预览时实际生效的合并配置（Host 返回时展示来源）。 */
+	effective?: EffectiveConfig;
+	/** 旧字段兼容：若 Host 仍返回 totalChars。 */
+	totalChars?: number;
+}
+
+/** 设置页概览（`overview` op）。 */
+export interface OverviewInfo {
+	dataDir?: string;
+	locked?: boolean;
+	promptMode?: PromptMode;
+	agents: AgentSession[];
+	layers: ScopeLayer[];
+}
+
+/** 一个内置技能根。 */
+export interface SkillRootInfo {
+	/** 绝对路径。 */
+	path: string;
+	/** 来源标签。 */
+	source: string;
+}
+
+/** 用户级技能来源设置值。 */
+export interface SkillSettingsValues {
+	/** 用户追加的技能根。 */
+	skillRoots: string[];
+	/** 排除的来源标签。 */
+	disabledSkillSources: string[];
+}
+
+/** `settings.get` 返回。 */
+export interface SkillSourcesInfo {
+	/** 部署配置（只读默认值）。 */
+	deployment: {
+		extraSkillRoots: string[];
+		disabledSkillSources: string[];
+	};
+	/** 用户设置；未保存过为 null。 */
+	settings: (SkillSettingsValues & { updatedAt?: string }) | null;
+	/** 生效值（部署配置 + 用户设置）。 */
+	effective: {
+		extraRoots: string[];
+		disabledSkillSources: string[];
+	};
+	/** DSH 自身提供、插件不重复扫描的技能根；项目级根随 cwd 动态解析。 */
+	hostRoots: SkillRootInfo[];
+	/** 已知来源标签候选。 */
+	knownSources: string[];
+}
+
+/** `settings.save` 入参（完整替换）。 */
+export type SkillSourcesSaveInput = SkillSettingsValues;
+
+/** `settings.save` 返回。 */
+export interface SkillSourcesSaveResult {
+	settings: SkillSettingsValues & { updatedAt?: string };
+	effective: SkillSourcesInfo["effective"];
+}
+
+/** 会话前选择（`session.prepare` 的返回 item）。 */
+export interface PreparedSelection {
+	/** 一次性消费令牌；Host 在对应 cwd 创建 agent 时消费。 */
+	token: string;
+	cwd: string;
+	planId?: string | null;
+	overrides?: Overrides;
+	createdAt?: string;
+}
+
+/** `session.state` 返回：运行中的会话才有 `effective`，未运行时只有 `layers`。 */
+export interface SessionStateResult {
+	/** 会话是否已有运行中的 agent。 */
+	active?: boolean;
+	/** 三层作用域（按具体程度排列）。 */
+	layers?: {
+		session?: ScopeLayer;
+		workspace?: ScopeLayer;
+		global?: ScopeLayer;
+	};
+	/** 兼容旧返回：session 层原样字段。 */
+	layer?: ScopeLayer | null;
+	/** 合并结果（含 sources）；未运行会话可能缺失。 */
+	effective?: EffectiveConfig;
+	sources?: unknown;
+}
+
+/** 已知会话（session.agents 返回）。 */
+export interface AgentSession {
+	sessionId: string;
+	cwd?: string;
+	title?: string;
+}
+
+/** 回收站条目：`ref` 由 Host 生成，恢复时原样回传。 */
+export interface TrashEntry {
+	ref?: unknown;
+	kind?: string;
+	id?: string;
+	name?: string;
+	deletedAt?: string;
+	[extra: string]: unknown;
+}
+
+/** ping 探针返回。 */
+export interface PingInfo {
+	plugin?: string;
+	version?: string;
+	dataDir?: string;
+	locked?: boolean;
+	caps?: unknown;
+}
+
+// --- op 入参 ---------------------------------------------------------------
+
+/** `prompt.create` 入参。 */
+export interface PromptCreateInput {
+	name: string;
+	description?: string;
+	body: string;
+	mode?: PromptMode;
+	tags?: string[];
+}
+
+/** `prompt.update` 的 patch：只提交被改动的字段。 */
+export interface PromptPatch {
+	name?: string;
+	description?: string;
+	body?: string;
+	mode?: PromptMode;
+	tags?: string[];
+}
+
+/** `plan.save` 入参（无 `id` 即新建）。 */
+export interface PlanSaveInput {
+	id?: string;
+	name: string;
+	description: string;
+	promptId: string | null;
+	skills: PlanSkills;
+	mcp: PlanMcp;
+}
+
+/** `layer.set` 入参：workspace 层可只给 `cwd`，由 Host 推导 `key`。 */
+export interface LayerSetInput {
+	scope: ScopeKind;
+	key?: string;
+	planId: string | null;
+	overrides?: Overrides;
+	cwd?: string;
+}
+
+/** `session.set` 入参：`planId` 省略表示不绑定能力方案。 */
+export interface SessionSetInput {
+	sessionId: string;
+	planId?: string | null;
+	overrides?: Overrides;
 }

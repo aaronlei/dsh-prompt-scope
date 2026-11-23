@@ -2,23 +2,139 @@
 
 DeepSeek Harness（DSH）插件：**按会话**管理模型收到的系统提示词、技能与 MCP。
 
+> 术语：用户界面的「能力方案」= 提示词档案 + 技能名单 + MCP 名单；代码、HTTP op 与数据文件统一使用 `plan`（capability plan）。
+> 「Agent 预设」专指 DSH 官方的组合级功能，与本插件的能力方案无关（见下节）。
+
 - 每个对话可以有自己的提示词、技能名单与 MCP 名单；
-- 对话开始前选择预设，对话中修改即时生效；
-- 数据由插件自管，不依赖 `~/.agents` 下的 `AGENTS.md` / `rules` / `skills` 文件。
+- 能力方案可绑定到全局 / 工作区 / 会话三层，优先级 **session > workspace > global**；
+- 对话开始前选择能力方案，对话中修改下一轮请求即时生效；
+- 数据由插件自管（`$DSH_HOME/prompt-scope/`），不写 `~/.agents`、不改 profile patch。
 
-> 当前状态：**骨架阶段**。目录结构、构建链路、生命周期与契约测试已就位；业务逻辑按 `docs/requirements.md` 实现。
+## 功能
 
-## 当前骨架包含
+| 能力 | 说明 |
+|---|---|
+| 会话级技能开关 | **与 DSH 可见范围完全一致**：global 层 + Agent 预设层的技能都能列出、都能按会话开关；技能目录、`skill` 工具与 `/` 菜单三处同时过滤；保存后 `/` 菜单立即刷新 |
+| 会话级 MCP 开关 | DSH 已注册的 server/工具：server 级启停 + 工具级勾选；模型 schema 中隐藏、instructions 段与 on-demand 目录段移除、调用兜底拒绝，不影响其他会话 |
+| 自定义 MCP 目录（可选增量） | 用户添加的目录里的 server **按会话真实挂载**：进入该会话才连、禁用即卸载，不同会话互不可见 |
+| 技能来源设置 | 添加多个自定义技能根、按来源排除；默认集合与 DSH 一致（不额外读 Codex 目录）；保存后热失效目录 |
+| 提示词库 | 多套档案 CRUD、复制、软删除进回收站、导入/导出 JSON、`{{cwd}}` 等模板变量、追加/替换两种注入方式 |
+| 能力方案 | 提示词 + 技能名单 + MCP 名单打包，绑定到三层作用域 |
+| 最终提示词预览 | 按**真实装配**展示段落（名称/顺序/来源/字数/token 估算/只读标记）与渲染全文，支持编辑预演 |
+| 对话前选择 | 新建会话前选择能力方案，会话创建时按 cwd 消费一次 |
+| 子 agent 继承 | spawn / fork / team 子 agent 创建时复制父会话的 session 层，提示词、技能开关与 MCP 名单与父会话一致；子会话之后可独立修改 |
+| 审计与回滚 | 原子写、每文件最近 N 版备份、回收站恢复、恢复默认、显式清理数据 |
 
-| 部分 | 位置 | 说明 |
+## 与官方 Agent 预设的关系
+
+DSH 0.2.2 的官方「Agent 预设」是一组 Cordis 子插件行（工具、persona、skill provider、MCP client 等），
+作用在 **preset scope**：新会话创建时绑定，空白会话可切换，开聊后锁定。它决定会话**有没有**某类能力，
+可以整体增减。
+
+本插件的「能力方案」是 **agent scope** 的会话级配置，定位是
+**「默认减法 + 可选增量」**：
+
+- **默认减法**：对 DSH 自己读到的技能与 MCP，只做会话级可见性收缩与提示词叠加，不改变 DSH 的读取结果；
+- **可选增量**：用户显式添加的 MCP 目录中的 server，会按会话真实挂载，属于新增能力。
+
+两者相互独立，可同时使用：
+
+| 维度 | 官方 Agent 预设 | 本插件能力方案 |
 |---|---|---|
-| Host 入口 | `src/index.ts` | `apply(ctx, config)`，注入 `webServer` 后挂载路由 |
-| 配置 | `src/config.ts` | Schemastery `Config`，非法值在加载期失败 |
-| 路由 | `src/http.ts` | `/api/prompt-scope`，`x-dsh-plugin` + `connection.admit` 门禁，`ping` op |
-| 存储 | `src/storage.ts` | 数据目录解析、原子写 JSON、备份轮转（骨架实现） |
-| Client 入口 | `src/client/index.tsx` | 注册 `plugins.bundle.config` 设置页占位 |
-| 契约校验 | `scripts/verify-client.mjs` | 校验 loader id 等于包名、`apply` 存在、槽位注册正确 |
-| 测试 | `test/manifest.test.mjs` | 校验 manifest、patch 只插入自己、无硬编码绝对路径 |
+| 本质 | 插件组合 | 提示词 + 技能名单 + MCP 名单 |
+| 生效时机 | 新会话绑定；开聊后锁定 | 保存后下一轮生效，可随时修改 |
+| 能力范围 | 可增可减 | 默认只减 + 自定义 MCP 目录可增 |
+| 数据 | `@deepseek-ai/dsh-agent-preset` 行 | `$DSH_HOME/prompt-scope/` JSON |
+
+边界：`replace` 提示词模式会覆盖官方预设的 persona 段；
+DSH 已注册的 MCP 只能过滤、不能新增连接；能新增的只有用户自定义目录里的 server。
+
+## 安装
+
+```sh
+dsh plugin --profile web add <本仓库路径>
+dsh --profile web --dump-config   # 确认只多出 prompt-scope 一行
+# 重启 dsh web 后生效（新增客户端包后必须重启）
+```
+
+要求 DSH `>=0.2.2-rc.3 <0.3.0`，Node `^22.19.0 || >=24.0.0`。
+
+## 使用
+
+- **插件卡片页**：设置 → 插件 → 本插件卡片，直接就是完整管理界面——概览 + **提示词库 / 能力方案 / 作用域 / 技能来源** 四个页签（新建/编辑/复制/删除/导入导出/回收站/预览；技能来源管理扫描根与排除项）。
+- **输入框左侧按钮**：打开右侧会话抽屉——切换能力方案/提示词、勾选技能、勾选 MCP server 与工具、预览最终提示词、恢复默认。保存后提示「下一轮请求生效（prompt cache 将失效）」。
+- **对话开始前**：未运行会话的抽屉内可用「会话前选择」写入待消费能力方案；对应工作区的新会话创建时自动应用。
+
+## 技能来源
+
+**默认与 DSH 完全一致**：DSH 能读到的技能，插件都能列出、都能按会话开关。
+
+| 来源 | 由谁提供 | 插件行为 |
+|---|---|---|
+| 项目 `<项目根>/.dsh/skills`、`.agents/skills` | DSH `skill-filesystem` | 通过父 scope 读取，可列可开关 |
+| 用户 `~/.agents/skills` | DSH | 同上（不重复扫描） |
+| 用户 `$DSH_HOME/skills` | DSH | 同上（不重复扫描） |
+| 预设 `customSkillDirs`（含 `dsh-doc`） | DSH Agent 预设 | 同上（不重复扫描） |
+| 内置 `bundled`（如 `office`） | DSH 插件 | 同上 |
+| cwd 逐层向上 `.agents/skills` | **本插件补充** | DSH 只扫最近项目根一层，插件补更上层 |
+| 用户自定义根（多个） | **本插件补充** | 显式添加，只增不减 |
+
+DSH **不读** `${CODEX_HOME}/skills` 与 `/etc/codex/skills`，插件默认同样不读。
+
+- 技能形态：`<name>/SKILL.md`（YAML frontmatter 的 `name` + `description`，正文为指令）或平铺 `<name>.md`；
+  可选 `disable-model-invocation` / `user-invocable` 控制模型与 `/` 菜单可见性。
+- 读取走 `scopeParentOf(agent)`：既覆盖 global 与预设层，又避开插件自己的 mask provider（否则会递归）。
+- 同名技能由 registry 分层裁决（近层赢、同层 rank 小者赢），插件不额外覆盖宿主标签。
+- 补充发现的来源标记为 `openai-project` / `openai-custom`，与宿主的 `project-*` / `user-*` / `bundled` 并存。
+
+## 数据与安全
+
+- 数据目录：`$DSH_HOME/prompt-scope/`（默认 `~/.dsh/prompt-scope/`），可用 `storageDir` 覆盖（必须绝对路径，相对路径在加载期报错）。
+  - `prompts/<id>.json`、`plans/<id>.json`、`layers/<scope>-<key>.json`、`settings.json`、`trash/`、`backups/`。
+- 全部写入为 `临时文件 + rename` 原子替换，写前保留最近 `maxBackups` 版备份。
+- 兼容旧数据：启动时自动把 `presets/` 迁到 `plans/`、层字段 `presetId` 迁到 `planId`、回收站 `preset-*` 引用迁到 `plan-*`；迁移幂等，失败的文件保留并告警；迁移属于数据格式升级，不受 `locked` 只读开关影响。
+- 不读写 `~/.agents/AGENTS.md`、不修改 profile 的 `cordis.patch.yml`、不向第三方发送任何数据。
+- 管理路由 `/api/prompt-scope` 挂在宿主共享 `/api` 通道上：Host/Origin 校验 + 浏览器 cookie 认证 + 仅 owner principal 可达。
+- 路径参数校验 slug 与目录穿越；不做遥测。
+
+## 配置项
+
+| 字段 | 默认 | 说明 |
+|---|---|---|
+| `storageDir` | `""` | 数据目录；留空用 `$DSH_HOME/prompt-scope`，必须是绝对路径 |
+| `promptMode` | `append` | 无提示词档案时的默认注入方式（`append` / `replace`） |
+| `exposeTools` | `false` | 保留位：是否向模型暴露管理工具（当前未实现，见限制） |
+| `maxBackups` | `5` | 每个数据文件保留的备份份数（0..100） |
+| `locked` | `false` | 只读模式：面板可查看，写操作被拒绝 |
+| `ignoreAgentsMd` | `true` | 预览时是否忽略宿主读取的 `AGENTS.md` 消息 |
+| `sessionCacheMax` | `200` | 会话状态缓存上限（保留位，当前按需读文件） |
+| `disabledSkillSources` | `[]` | 从技能目录中排除的来源（如 `user-agents`） |
+| `extraSkillRoots` | `[]` | 追加的用户技能目录（绝对路径） |
+| `pendingSelectionTtlMs` | `120000` | 会话前选择记录的有效期 |
+
+「技能来源」页签把 `skillRoots` / `disabledSkillSources` 写入
+`$DSH_HOME/prompt-scope/settings.json`：排除项覆盖部署配置，自定义根追加到
+`extraSkillRoots` 之后（去重）；保存时校验绝对路径、目录存在性与来源标签，并热失效目录。
+
+## 实现机制
+
+- **提示词段**：在 agent 作用域（`createScope(pluginCtx, agent)`）注册 `system-prompt.section()`；文本每次装配实时读取会话配置，切换/停用即时生效。`replace` 模式通过装配过滤移除宿主 `deployment:persona-*` 段。
+- **技能读取**：走 `skills.snapshot({ cwd, scope: scopeParentOf(agent) })`。父 scope 覆盖 global 层与 Agent 预设层（DSH 的全部技能根都在其中），同时避开插件自己在 agent 层注册的 mask provider —— 直接传 `scope: agent` 会读到自己并递归。
+- **技能过滤**：agent 作用域注册 skill provider：① 宿主可见技能中被本会话禁用的返回同名 mask 候选（`modelInvocable=false` / `userInvocable=false`）；② DSH 未覆盖的补充目录（cwd 逐层 `.agents/skills`、用户自定义根）作为补充候选返回，并按会话开关决定是否 mask。`dsh-tool-skill` 的目录、`skill` 工具与 `/` 菜单都以该字段为准，因此三处同时过滤，且无需改写宿主提示词。
+- **目录缓存失效**：保存/恢复会话能力或修改技能来源后，Host 清扫描缓存、让活跃会话的 skill provider 失效，并发出 `agent-preset/selected`，让 Web Client 丢弃按会话缓存的 `skills/list`，`/` 菜单无需刷新页面即可反映新名单。
+- **MCP 过滤**：`system-prompt/assemble` waterfall 移除禁用 server 的 `mcp:<server>` 与 `mcp:<server>:tools` 段（后者是 on-demand server 的工具目录）；agent scope `tools.restrict({ deny })` 隐藏禁用工具 schema；`tools.guard()` 兜底拒绝被禁工具的调用。面板列举与 deny 名单都按 agent 视图计算，因此预设层注册的 MCP 也可见、可管。
+- **自定义 MCP 目录（可选增量）**：用户添加的目录里的 server，在 `agent/created` 绑定阶段用 `agent.ctx.plugin(McpClient, ...)` 按会话挂载。`mcp-client` 以 `scopeOf(ctx)` 决定命名空间归属，所以天然按会话隔离：进入该会话才连、禁用即卸载、其他会话看不到。`serverName` 加 `ps-` 前缀避免与已配置 server 重名；`failOnStartupError: false` 保证坏条目不影响会话创建。
+- **子 agent 继承**：在 `agent/created` 识别 `origin=subagent` 的会话（spawn / fork / team 成员），若其没有自己的 session 层，则复制直接父会话的 session 层（`planId` + `overrides`）。父会话若本身是子 agent，创建时已复制过上一层，因此整条链自然传递；子会话之后再保存配置会写入自己的层并独立。复制发生在 scoped 注册之前，首次装配与 MCP 工具 restrict 即可用。`session.prepare` 的待消费选择只属于顶层新会话，不会被同 cwd 的子 agent 消费。
+- **预览**：路由处理器内调用真实 `ctx.systemPrompt.assemble({ scope: agent, agent })`，不凭本地配置臆造；`AGENTS.md` 等 durable user 消息从会话历史补入（可关闭）。
+- **生命周期**：全部注册走 scope/effect，Agent 卸载与插件卸载时无残留。
+
+## 卸载与清理
+
+```sh
+dsh plugin --profile web remove dsh-prompt-scope
+```
+
+卸载后数据目录保留但不再加载；在面板中可「清理数据」（需输入确认），或手动删除 `$DSH_HOME/prompt-scope/`。
 
 ## 开发
 
@@ -26,35 +142,25 @@ DeepSeek Harness（DSH）插件：**按会话**管理模型收到的系统提示
 pnpm install
 pnpm run build        # 产出 lib/index.js 与 lib/client.js
 pnpm run typecheck
-pnpm test             # manifest / patch 契约
-pnpm run test:client  # 构建后校验 client 产物
+pnpm test             # 契约、存储、合并、Client 契约测试
+pnpm run test:client  # 构建后校验 client 产物契约
+pnpm run accept       # 真机全量验收（隔离临时 profile，约 2~3 分钟）
 ```
 
-## 安装到 DSH（开发期）
+- `docs/requirements.md`：需求书；`docs/design.md`：实现契约（数据模型 / 作用域合并 / scoped 机制 / HTTP op / Client 槽位）。
+- `docs/acceptance.md`：真机验收步骤与结论。
+- `docs/alignment-plan.md`：DSH 与插件的可见范围对比，以及让两者完全一致所需的调整项。
 
-```sh
-dsh plugin --profile web add /home/zl/dsh/dsh-prompt-scope
-dsh --profile web --dump-config   # 确认只多出 prompt-scope 一行
-dsh --profile web                 # 或重启现有的 dsh web
-```
+## 已知限制
 
-## 目录
+- MCP 只做会话级减法（工具 schema / instructions / 调用拦截），不按会话挂载或卸载 MCP 进程；未在 profile 或 Agent 预设配置的 server 不会出现。
+- 官方 Agent 预设的技能根（典型 `dsh-doc`、`~/.dsh/skills`）默认不在本插件面板/开关范围；可在「技能来源」页把 `~/.dsh/skills` 等目录加为自定义根，让本插件发现并在会话里开关，但这不改变官方预设的扫描行为。
+- `minimal` 这类不挂 `tool-skill` 的预设下，本插件技能勾选不影响模型可见能力。
+- 最终提示词预览需要该会话处于运行状态（真实装配依赖活跃 Agent）；未运行会话可预览单个提示词档案。
+- 对话前选择基于内存 pending 记录（同 cwd 新会话先到先得），多并发新建同一工作区会话可能错配，建议一个工作区同一时间只做一个新会话选择。
+- `exposeTools`（`pscope_*` 模型工具）为保留位，当前未启用。
+- 预览在运行中修改是「下一轮生效」，不改写历史消息，不做历史重放。
 
-```
-src/            Host 与 Client 源码
-scripts/        产物校验脚本
-test/           契约测试（node:test）
-docs/           需求与设计文档
-cordis.patch.yml  bundle patch（只插入自己）
-```
+## License
 
-## 规则
-
-1. 只插入自己的 patch 行，不覆盖任何他人行。
-2. 不写 `~/.agents/AGENTS.md`，不改 profile 的 `cordis.patch.yml`。
-3. 不写死绝对路径，不读写 `/root`。
-4. 所有注册走 `ctx.effect`，卸载必须无残留。
-
-## 文档
-
-- [需求书](docs/requirements.md)
+MIT — 见 LICENSE。Copyright (c) 2026 aaronlei。

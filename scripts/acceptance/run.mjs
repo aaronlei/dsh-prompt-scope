@@ -1,0 +1,1563 @@
+#!/usr/bin/env node
+/**
+ * dsh-prompt-scope 真机验收脚本。
+ *
+ * 目标：在**不影响用户正在运行的 3080 实例**的前提下，用独立 profile、独立端口、
+ * 临时数据目录跑通 `docs/requirements.md` 第 7 节的验收项，并逐项输出 PASS/FAIL/SKIP。
+ *
+ * 用法（详细说明见 docs/acceptance.md）：
+ *   pnpm run build                                   # 先构建 lib/index.js 与 lib/client.js
+ *   node scripts/acceptance/run.mjs                  # 全量验收
+ *   node scripts/acceptance/run.mjs --fresh           # 重建临时 profile 后验收
+ *   node scripts/acceptance/run.mjs --skip-api        # 只验证安装/启动/门禁/卸载基础设施
+ *   node scripts/acceptance/run.mjs --only dump       # 只跑 id/标题匹配的检查
+ *   node scripts/acceptance/run.mjs --cleanup         # 验收后删除临时 profile
+ *   node scripts/acceptance/run.mjs --cleanup-only    # 只删除临时 profile 与残留
+ *
+ * 退出码：0 = 全部通过（允许 SKIP），1 = 存在 FAIL，2 = 用法错误。
+ *
+ * @module dsh-prompt-scope/acceptance/run
+ */
+import { spawn } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { homedir, tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import {
+	DEFAULT_PROFILE,
+	PROJECT_ROOT,
+	USER_INSTANCE_PORT,
+	addPlugin,
+	assertCustomProfileName,
+	buildChildEnv,
+	createArtifactsDir,
+	dumpConfig,
+	diffDumpLines,
+	ensureProfile,
+	exchangeLaunchToken,
+	pathMtimeMs,
+	postOp,
+	postWithHost,
+	readProfileManifest,
+	removePlugin,
+	removeProfileDir,
+	resolveDshHome,
+	runDsh,
+	spawnWeb,
+	writeArtifact,
+	writeInvalidConfigOverlay,
+	writeStorageOverlay,
+} from "./harness.mjs";
+
+/** 发布物（package.json files）里不允许出现的开发机绝对路径。 */
+const DEV_ABSOLUTE_PATH = /\/(?:root|home|Users)\//;
+
+/** 插件包名与路由 id（与 package.json / cordis.patch.yml 保持一致）。 */
+const PLUGIN_PACKAGE = "dsh-prompt-scope";
+
+/** 保留端口：用户主实例 3080、Lead spike 实例 3199 等，验收实例一律避开。 */
+const RESERVED_PORTS = new Set([USER_INSTANCE_PORT, 3199, 8080]);
+
+/** 启动 QA 实例的最大重试次数（仅当 OS 分配了保留端口时重试）。 */
+const BOOT_ATTEMPTS = 3;
+
+/** `--serve` 模式只执行到实例就绪为止的检查。 */
+const SERVE_CHECK_IDS = new Set(["preflight", "profile", "plugin-add", "boot"]);
+
+/** 安装到就绪的前置检查链：`--only` 选中依赖它们的检查时自动补齐。 */
+const SETUP_CHECK_IDS = ["preflight", "profile", "dump-baseline", "plugin-add", "dump-delta", "boot", "auth", "gate", "ping"];
+
+/** 需要 `ping` 就绪的 API 检查 id。 */
+const API_CHECK_IDS = new Set([
+	"real-assembly", "real-session-api",
+	"catalog", "settings-sources", "client-bundle", "overview", "prompt-crud", "plan-crud", "layer-scope",
+	"session-isolation", "preview-guard", "preview-modes", "pending-selection",
+	"request-validation", "data-purge",
+]);
+
+/**
+ * 计算本次要执行的检查 id 集合。
+ *
+ * @param {RegExp|undefined} only - `--only` 正则。
+ * @returns {Set<string>|undefined} undefined 表示全部执行。
+ */
+function selectCheckIds(only) {
+	if (only === undefined) return undefined;
+	const matched = new Set(CHECKS.filter((check) => only.test(`${check.id} ${check.title}`)).map((check) => check.id));
+	if (matched.size === 0) throw new Error(`--only ${only.source} 未匹配任何检查`);
+	const runIds = new Set(matched);
+	for (const id of matched) {
+		if (API_CHECK_IDS.has(id) || id === "invalid-config" || id === "uninstall" || id === "no-residual" || id === "isolation") {
+			for (const setupId of SETUP_CHECK_IDS) runIds.add(setupId);
+		}
+	}
+	return runIds;
+}
+
+/** `--serve` 模式打印的手动验收入口说明。 */
+function printServeInfo(state, report) {
+	console.log("\n手动 UI 验收（Ctrl-C 结束并停止实例）：");
+	console.log(`  1. 用浏览器打开：${state.url.href}`);
+	console.log("     （token 只用于首次换 cookie，浏览器会 303 到 / 并持有 dsh-auth cookie）");
+	console.log(`  2. 数据目录（临时）：${state.storageDir}`);
+	console.log(`  3. profile：${state.options?.profile ?? DEFAULT_PROFILE}；实例端口：${state.url.port}（非 3080/3199）`);
+	console.log("  4. 手动项见 docs/acceptance.md：设置页与输入框按钮、真实会话提示词注入、技能过滤、MCP 过滤、预览一致性");
+	report.print();
+}
+
+/** 等待 Ctrl-C / SIGTERM；用于 --serve 模式。 */
+function waitForInterrupt() {
+	return new Promise((resolve) => {
+		const done = () => resolve();
+		process.once("SIGINT", done);
+		process.once("SIGTERM", done);
+	});
+}
+
+/** 验收临时会话 id（无活跃 Agent，仅用于作用域层读写）。 */
+const SESSION_A = "qa-session-a";
+const SESSION_B = "qa-session-b";
+
+/** 环境探测默认超时。 */
+const PROBE_TIMEOUT_MS = 2_000;
+
+// ---------------------------------------------------------------------------
+// 报告与断言
+// ---------------------------------------------------------------------------
+
+/** 跳过：表示前置条件未满足（如 Host 未就绪），不算失败。 */
+class SkipCheck extends Error {
+	constructor(reason) {
+		super(reason);
+		this.name = "SkipCheck";
+	}
+}
+
+/** 标记跳过。 */
+function skip(reason) {
+	throw new SkipCheck(reason);
+}
+
+/** 断言：失败时抛出带上下文的错误。 */
+function assert(condition, message) {
+	if (!condition) throw new Error(message);
+}
+
+/** 断言 HTTP 状态在允许集合内。 */
+function assertStatus(response, allowed, label) {
+	assert(allowed.includes(response.status), `${label}：期望状态 ${allowed.join("/")}，实际 ${response.status}；响应：${truncate(response.text)}`);
+}
+
+/** 断言响应是 `{ok:true,...}` 并返回 JSON。 */
+function expectOk(response, label) {
+	assertStatus(response, [200], label);
+	assert(response.json !== undefined && response.json.ok === true, `${label}：期望 {ok:true}，实际：${truncate(response.text)}`);
+	return response.json;
+}
+
+/** 断言响应是业务错误（HTTP 200 + ok:false + code），返回 JSON。 */
+function expectBusinessError(response, label, code) {
+	assertStatus(response, [200, 400, 404], label);
+	assert(response.json !== undefined && response.json.ok === false, `${label}：期望 {ok:false,...}，实际：${truncate(response.text)}`);
+	if (code !== undefined) assert(response.json.code === code, `${label}：期望 code=${code}，实际 ${String(response.json.code)}`);
+	return response.json;
+}
+
+/** 截断长文本用于错误消息。 */
+function truncate(text, limit = 400) {
+	const value = String(text ?? "");
+	return value.length <= limit ? value : `${value.slice(0, limit)}…`;
+}
+
+/** 汇总报告：记录每项 PASS/FAIL/SKIP，最后输出摘要。 */
+function createReport() {
+	const checks = [];
+	return {
+		checks,
+		pass(id, title, detail) {
+			checks.push({ id, title, status: "PASS", detail });
+		},
+		fail(id, title, detail) {
+			checks.push({ id, title, status: "FAIL", detail });
+		},
+		skip(id, title, detail) {
+			checks.push({ id, title, status: "SKIP", detail });
+		},
+		counts() {
+			return {
+				pass: checks.filter((check) => check.status === "PASS").length,
+				fail: checks.filter((check) => check.status === "FAIL").length,
+				skip: checks.filter((check) => check.status === "SKIP").length,
+			};
+		},
+		print() {
+			console.log("\n================ 验收结果 ================");
+			const counts = this.counts();
+			console.log(`合计：PASS ${counts.pass}，FAIL ${counts.fail}，SKIP ${counts.skip}`);
+			const skipped = checks.filter((check) => check.status === "SKIP");
+			if (skipped.length > 0) console.log(`跳过：${skipped.map((check) => check.id).join(", ")}`);
+			const failed = checks.filter((check) => check.status === "FAIL");
+			if (failed.length > 0) console.log(`失败：${failed.map((check) => check.id).join(", ")}`);
+		},
+	};
+}
+
+/**
+ * 执行一项检查；异常转换为 FAIL（SkipCheck 转换为 SKIP）。
+ *
+ * @param {ReturnType<typeof createReport>} report - 报告。
+ * @param {{id: string, title: string, fn: (ctx: object) => Promise<void>}} check - 检查定义。
+ * @param {object} ctx - 运行上下文。
+ */
+async function runCheck(report, check, ctx) {
+	const startedAt = Date.now();
+	try {
+		await check.fn(ctx);
+		report.pass(check.id, check.title);
+	}
+	catch (error) {
+		const elapsed = Date.now() - startedAt;
+		if (error instanceof SkipCheck) report.skip(check.id, check.title, error.message);
+		else report.fail(check.id, check.title, `耗时 ${elapsed}ms；${error instanceof Error ? error.message : String(error)}`);
+	}
+}
+
+// ---------------------------------------------------------------------------
+// 命令行参数
+// ---------------------------------------------------------------------------
+
+/** 打印用法。 */
+function printUsage() {
+	console.log(`用法：node scripts/acceptance/run.mjs [选项]
+
+选项：
+  --profile <name>   临时 profile 名（默认 ${DEFAULT_PROFILE}；必须是自定义名，不能是 web/acp/headless/sdk/desktop）
+  --fresh            删除并重建临时 profile（默认复用）
+  --skip-api         跳过依赖 Host 管理路由的 API 检查（只验证安装/启动/门禁/卸载）
+  --with-assembly    全量检查结束后再跑独立装配专项脚本 scripts/acceptance/assembly-check.mjs
+  --serve            安装并启动验收实例后保持运行，打印 URL 供手动 UI 验收（Ctrl-C 结束）
+  --only <pattern>   只运行 id 或标题匹配该正则的检查
+  --timeout <ms>     等待 dsh web 就绪的超时（默认 120000）
+  --keep-artifacts   成功时也保留临时目录（失败时总是保留）
+  --cleanup          验收结束后删除临时 profile
+  --cleanup-only     只删除临时 profile，不执行验收
+  --help             显示本帮助
+
+前置：先运行 pnpm run build 生成 lib/index.js 与 lib/client.js。
+安全：脚本使用 --port 0 选空闲端口，只改写 $DSH_HOME/profiles/<临时 profile>，
+      插件数据目录通过 --patch 指向本次运行的临时目录，不触碰 3080 实例与 $DSH_HOME/prompt-scope。`);
+}
+
+/** 解析命令行参数。 */
+function parseOptions(argv) {
+	const options = {
+		profile: DEFAULT_PROFILE,
+		fresh: false,
+		skipApi: false,
+		withAssembly: false,
+		serve: false,
+		only: undefined,
+		timeoutMs: 120_000,
+		keepArtifacts: false,
+		cleanup: false,
+		cleanupOnly: false,
+		help: false,
+	};
+	for (let index = 0; index < argv.length; index += 1) {
+		const argument = argv[index];
+		switch (argument) {
+			case "--":
+				// pnpm 会把分隔符 `--` 原样转发：忽略，兼容 `pnpm run accept -- --fresh` 与直接传参两种写法。
+				break;
+			case "--profile":
+				options.profile = argv[++index];
+				break;
+			case "--fresh":
+				options.fresh = true;
+				break;
+			case "--skip-api":
+				options.skipApi = true;
+				break;
+			case "--with-assembly":
+				options.withAssembly = true;
+				break;
+			case "--serve":
+				options.serve = true;
+				break;
+			case "--only":
+				options.only = new RegExp(argv[++index], "iu");
+				break;
+			case "--timeout":
+				options.timeoutMs = Number(argv[++index]);
+				break;
+			case "--keep-artifacts":
+				options.keepArtifacts = true;
+				break;
+			case "--cleanup":
+				options.cleanup = true;
+				break;
+			case "--cleanup-only":
+				options.cleanupOnly = true;
+				break;
+			case "--help":
+			case "-h":
+				options.help = true;
+				break;
+			default:
+				throw new Error(`未知参数：${argument}`);
+		}
+	}
+	if (!Number.isFinite(options.timeoutMs) || options.timeoutMs < 10_000) throw new Error("--timeout 至少 10000ms");
+	assertCustomProfileName(options.profile);
+	return options;
+}
+
+// ---------------------------------------------------------------------------
+// 公共辅助
+// ---------------------------------------------------------------------------
+
+/** 读取项目 package.json。 */
+async function readProjectManifest() {
+	return JSON.parse(await readFile(join(PROJECT_ROOT, "package.json"), "utf8"));
+}
+
+/** 从项目 cordis.patch.yml 读期望插入的 id 与包名。 */
+async function readExpectedPluginRow() {
+	const patch = await readFile(join(PROJECT_ROOT, "cordis.patch.yml"), "utf8");
+	const row = /-\s+id:\s*(\S+)\s*\n\s+name:\s*['"]?([^'"\n]+)['"]?/u.exec(patch);
+	assert(row !== null, "cordis.patch.yml 缺少 insert 行（id/name）");
+	return { id: row[1], name: row[2].trim() };
+}
+
+/**
+ * 复现宿主会话目录的 projectKey 编码（`session-persistence-jsonl`）：
+ * 用于断言验收会话的日志落在临时会话根目录，而不是用户的 `$DSH_HOME/sessions`。
+ *
+ * @param {string} cwd - 会话 cwd。
+ * @returns {string} 会话项目目录名（形如 `--tmp-x--`）。
+ */
+function sessionProjectKey(cwd) {
+	let readable = "";
+	let separatorRun = false;
+	for (const character of cwd) {
+		if (character === "/" || character === "\\" || character === ":") {
+			if (!separatorRun) readable += "-";
+			separatorRun = true;
+		}
+		else if (character !== "~" && /^[A-Za-z0-9._-]$/u.test(character)) {
+			readable += character;
+			separatorRun = false;
+		}
+		else {
+			readable += `~${character.charCodeAt(0).toString(16).toUpperCase().padStart(4, "0")}`;
+			separatorRun = false;
+		}
+	}
+	const slug = readable.replace(/^-+/u, "") || "root";
+	return `--${slug.slice(0, 251)}--`;
+}
+
+/** 读取目录条目；目录不存在返回 []。 */
+async function listEntries(directory) {
+	try {
+		return (await readdir(directory)).sort();
+	}
+	catch {
+		return [];
+	}
+}
+
+/** 探测一个 URL 的存活状态；连接失败返回 undefined。 */
+async function probeUrl(url) {
+	try {
+		const response = await fetch(url, { signal: AbortSignal.timeout(PROBE_TIMEOUT_MS) });
+		return response.status;
+	}
+	catch {
+		return undefined;
+	}
+}
+
+/** 要求 dsh web 已就绪（boot 检查通过），否则跳过。 */
+function requireBooted(state) {
+	if (state.origin === undefined) skip("dsh web 未就绪（boot 检查未通过），跳过依赖实例的检查");
+}
+
+/** 要求已拿到浏览器 cookie（auth 检查通过），否则跳过。 */
+function requireCookie(state) {
+	requireBooted(state);
+	if (state.cookie === undefined) skip("浏览器 cookie 未取得（auth 检查未通过），跳过依赖认证的检查");
+}
+
+/** 要求 Host 管理路由就绪；否则跳过（框架阶段 Host 未就绪属预期）。 */
+function requireHost(ctx) {
+	if (ctx.options.skipApi) skip("--skip-api：跳过 Host 管理路由检查");
+	if (ctx.state.hostReady !== true) skip("Host 管理路由未就绪（ping 检查未通过），跳过依赖 op 的检查");
+}
+
+/** 读 JSON 值并确认是对象。 */
+function asRecord(value, label) {
+	assert(value !== null && typeof value === "object" && !Array.isArray(value), `${label} 必须是对象，实际：${JSON.stringify(value)}`);
+	return value;
+}
+
+/** 读字符串数组。 */
+function asStringArray(value, label) {
+	assert(Array.isArray(value), `${label} 必须是数组，实际：${JSON.stringify(value)}`);
+	return value.map((item) => {
+		assert(typeof item === "string", `${label} 含非字符串条目：${JSON.stringify(item)}`);
+		return item;
+	});
+}
+
+// ---------------------------------------------------------------------------
+// 检查 1：环境预检与安全边界
+// ---------------------------------------------------------------------------
+
+async function checkPreflight(ctx) {
+	const { state, report } = ctx;
+	const version = await runDsh(["--version"], { timeoutMs: 30_000 });
+	assert(version.code === 0, `dsh --version 失败：${version.stderr}`);
+	assert(/^0\.2\./u.test(version.stdout.trim()), `目标宿主应为 dsh 0.2.x，实际：${version.stdout.trim()}`);
+	state.dshVersion = version.stdout.trim();
+
+	for (const file of ["package.json", "cordis.patch.yml", "lib/index.js", "lib/client.js"]) {
+		assert(existsSync(join(PROJECT_ROOT, file)), `缺少 ${file}：先运行 pnpm run build`);
+	}
+	const manifest = await readProjectManifest();
+	assert(manifest.name === PLUGIN_PACKAGE, `项目包名应为 ${PLUGIN_PACKAGE}，实际 ${manifest.name}`);
+
+	state.home = resolveDshHome();
+	state.userSessionsDir = join(state.home, "sessions");
+	state.userSessionsBefore = await listEntries(state.userSessionsDir);
+	state.userDataDir = join(state.home, "prompt-scope");
+	state.userDataMtime = await pathMtimeMs(state.userDataDir);
+	state.webProfileManifestMtime = await pathMtimeMs(join(state.home, "profiles", "web", "package.json"));
+	state.agentsHomeMtime = await pathMtimeMs(join(homedir(), ".agents"));
+	state.mainInstanceStatus = await probeUrl(`http://127.0.0.1:${USER_INSTANCE_PORT}/`);
+	if (state.mainInstanceStatus !== undefined) {
+		report.pass("preflight-note", "用户主实例存活（只读探测）", `127.0.0.1:${USER_INSTANCE_PORT} 返回 ${state.mainInstanceStatus}`);
+	}
+}
+
+// ---------------------------------------------------------------------------
+// 检查 2：临时 profile 创建/复用
+// ---------------------------------------------------------------------------
+
+async function checkProfile(ctx) {
+	const { state, options } = ctx;
+	const result = await ensureProfile({ profile: options.profile, fresh: options.fresh });
+	state.profileDir = result.dir;
+	assert(existsSync(join(result.dir, "package.json")), `profile 创建后缺少 package.json：${result.dir}`);
+	assert(resolve(result.dir) !== resolve(join(state.home, "profiles", "web")), "临时 profile 不能是 web");
+	ctx.report.pass("profile-note", "临时 profile", result.created ? `已创建 ${options.profile}` : `复用 ${options.profile}`);
+}
+
+// ---------------------------------------------------------------------------
+// 检查 3：卸载插件得到干净基线（dump-config）
+// ---------------------------------------------------------------------------
+
+async function checkDumpBaseline(ctx) {
+	const { state, options } = ctx;
+	// 未安装时 pnpm remove 会报 ERR_PNPM_CANNOT_REMOVE_MISSING_DEPS，先查清单再决定是否卸载。
+	const before = await readProfileManifest(options.profile);
+	const installed = before?.dependencies?.[PLUGIN_PACKAGE] !== undefined
+		|| before?.dsh?.profile?.bundles?.includes(PLUGIN_PACKAGE) === true;
+	if (installed) {
+		const removed = await removePlugin(options.profile);
+		assert(removed.code === 0, `dsh plugin remove 失败：${truncate(removed.stderr)}`);
+	}
+	const dump = await dumpConfig(options.profile);
+	assert(dump.code === 0, `--dump-config（基线）失败：${truncate(dump.stderr)}`);
+	assert(!dump.stdout.includes(PLUGIN_PACKAGE) && !dump.stdout.includes("prompt-scope"), "基线 dump 不应包含本插件");
+	assert(!/(warning|did not activate|skipped)/iu.test(dump.stderr), `基线 dump 有警告：${truncate(dump.stderr)}`);
+	state.baselineDump = dump.stdout;
+	await writeArtifact(ctx.artifacts, "dump-baseline.yml", dump.stdout);
+}
+
+// ---------------------------------------------------------------------------
+// 检查 4：link 安装到临时 profile
+// ---------------------------------------------------------------------------
+
+async function checkPluginAdd(ctx) {
+	const { options } = ctx;
+	const added = await addPlugin(options.profile);
+	assert(added.code === 0, `dsh plugin add 失败：${truncate(added.stderr)}`);
+	const manifest = await readProfileManifest(options.profile);
+	assert(manifest !== undefined, "安装后 profile package.json 缺失");
+	const dependency = manifest.dependencies?.[PLUGIN_PACKAGE];
+	assert(typeof dependency === "string" && /^(?:link|file):/u.test(dependency), `插件必须 link 安装，实际依赖：${String(dependency)}`);
+	assert(manifest.dsh?.profile?.bundles?.includes(PLUGIN_PACKAGE) === true, "插件必须加入 profile 的 dsh.profile.bundles");
+	ctx.state.installedDependency = dependency;
+}
+
+// ---------------------------------------------------------------------------
+// 检查 5：dump-config 只多出插件一行
+// ---------------------------------------------------------------------------
+
+async function checkDumpDelta(ctx) {
+	const { state, options } = ctx;
+	if (state.baselineDump === undefined) skip("缺少 dump 基线（dump-baseline 检查未通过）");
+	const dump = await dumpConfig(options.profile);
+	assert(dump.code === 0, `--dump-config（安装后）失败：${truncate(dump.stderr)}`);
+	assert(!/(warning|did not activate|skipped)/iu.test(dump.stderr), `安装后 dump 有警告：${truncate(dump.stderr)}`);
+	await writeArtifact(ctx.artifacts, "dump-installed.yml", dump.stdout);
+
+	const expected = await readExpectedPluginRow();
+	const { added, removed } = diffDumpLines(state.baselineDump, dump.stdout);
+	assert(removed.length === 0, `dump 差异不应删除任何行：${truncate(removed.join("\n"))}`);
+	assert(added.length === 3, `dump 差异应恰好新增 3 行（层注释 + id + name），实际 ${added.length} 行：${truncate(added.join("\n"))}`);
+	assert(/^# == .*dsh-prompt-scope$/u.test(added[0] ?? ""), `首行应是 bundle 分层注释，实际：${added[0]}`);
+	assert(added.some((line) => new RegExp(`^-\\s+id:\\s*${expected.id}$`, "u").test(line)), `缺少 id 行 ${expected.id}：${truncate(added.join("\n"))}`);
+	assert(added.some((line) => new RegExp(`^\\s+name:\\s*${expected.name}$`, "u").test(line)), `缺少 name 行 ${expected.name}：${truncate(added.join("\n"))}`);
+}
+
+/** 生成夹具行覆盖：fake-mcp（全局 mcp 段与工具）+ probe（真实 Agent 内验证装配）。 */
+async function writeFixtureOverlay(directory) {
+	const fixturesDir = join(PROJECT_ROOT, "scripts", "acceptance", "fixtures");
+	const rows = [
+		{ id: "qa-fake-mcp", name: join(fixturesDir, "fake-mcp.mjs") },
+		{ id: "qa-probe", name: join(fixturesDir, "probe.mjs") },
+	];
+	const lines = ["- insert:"];
+	for (const row of rows) {
+		lines.push(`    - id: ${row.id}`, `      name: ${JSON.stringify(row.name)}`);
+	}
+	const file = join(directory, "overlay-fixtures.yml");
+	await writeFile(file, `${lines.join("\n")}\n`, "utf8");
+	return file;
+}
+
+/** 轮询探针结果文件，直到出现完整 JSON 或超时。 */
+async function waitForProbeResult(state, timeoutMs = 20_000) {
+	const deadline = Date.now() + timeoutMs;
+	for (;;) {
+		if (existsSync(state.probe.out)) {
+			try {
+				const parsed = JSON.parse(await readFile(state.probe.out, "utf8"));
+				if (typeof parsed.sessionA === "string" && typeof parsed.sessionB === "string") return parsed;
+			}
+			catch {
+				// 文件可能正在写入：继续轮询。
+			}
+		}
+		if (Date.now() >= deadline) {
+			const tail = state.server?.output().slice(-1500) ?? "（实例未就绪）";
+			throw new Error(`探针未在 ${timeoutMs}ms 内写出 ${state.probe.out}\n实例日志尾部：${tail}`);
+		}
+		await new Promise((resolve) => setTimeout(resolve, 250));
+	}
+}
+
+/** 排序后比较两个字符串数组。 */
+function assertSortedEqual(actual, expected, label) {
+	assert(Array.isArray(actual), `${label} 必须是数组，实际：${JSON.stringify(actual)}`);
+	const sortedActual = [...actual].sort();
+	const sortedExpected = [...expected].sort();
+	assert(JSON.stringify(sortedActual) === JSON.stringify(sortedExpected), `${label} 应为 ${JSON.stringify(sortedExpected)}，实际 ${JSON.stringify(sortedActual)}`);
+}
+
+// ---------------------------------------------------------------------------
+// 检查 6：独立端口启动 dsh web
+// ---------------------------------------------------------------------------
+
+async function checkBoot(ctx) {
+	const { state, options } = ctx;
+	state.storageDir = join(ctx.artifacts, "prompt-scope-data");
+	state.sessionsDir = join(ctx.artifacts, "sessions");
+	state.storageOverlay = await writeStorageOverlay(ctx.artifacts, state.storageDir, { sessionsDir: state.sessionsDir });
+	state.fixturesOverlay = await writeFixtureOverlay(ctx.artifacts);
+	state.probe = {
+		out: join(ctx.artifacts, "probe-result.json"),
+		dataDir: state.storageDir,
+		workDir: join(ctx.artifacts, "probe-work"),
+	};
+	const probeEnv = {
+		PSCOPE_PROBE_OUT: state.probe.out,
+		PSCOPE_PROBE_DATA_DIR: state.probe.dataDir,
+		PSCOPE_PROBE_WORKDIR: state.probe.workDir,
+	};
+	// `--port 0` 由 OS 分配空闲端口；若撞上保留端口（3080 / Lead spike 3199）则重试，
+	// 任何时刻都不与用户主实例或 Lead 的 spike 实例争端口。
+	for (let attempt = 0; attempt < BOOT_ATTEMPTS; attempt += 1) {
+		const handle = spawnWeb({
+			profile: options.profile,
+			patchFiles: [state.storageOverlay, state.fixturesOverlay],
+			env: buildChildEnv({ extra: probeEnv }),
+			agentsHome: join(ctx.artifacts, "agents"),
+			timeoutMs: options.timeoutMs,
+		});
+		// 先登记句柄，任何后续失败由 finally 统一停止，避免遗留进程。
+		state.server = handle;
+		const url = new URL(await handle.launchUrl);
+		if (RESERVED_PORTS.has(Number(url.port))) {
+			await handle.stop();
+			state.server = undefined;
+			continue;
+		}
+		state.url = url;
+		state.origin = url.origin;
+		assert(url.pathname === "/", `就绪 URL 路径应为 /，实际 ${url.pathname}`);
+		assert(url.searchParams.get("token") !== null, "就绪 URL 必须携带 launch token");
+		assert(url.hostname === "127.0.0.1" || url.hostname === "localhost", `只允许回环地址，实际 ${url.hostname}`);
+		await writeArtifact(ctx.artifacts, "server-boot.log", handle.output());
+		return;
+	}
+	throw new Error(`连续 ${BOOT_ATTEMPTS} 次分配到保留端口，无法启动验收实例`);
+}
+
+// ---------------------------------------------------------------------------
+// 检查 7：launch token 换 cookie
+// ---------------------------------------------------------------------------
+
+async function checkAuth(ctx) {
+	const { state } = ctx;
+	requireBooted(state);
+	const exchange = await exchangeLaunchToken(state.url.href);
+	assert(exchange.status === 303, `token 换 cookie 应 303，实际 ${exchange.status}`);
+	assert(exchange.location === "./", `303 Location 应为 ./，实际 ${String(exchange.location)}`);
+	assert(/^dsh-auth-[A-Za-z0-9_-]+=v1\./u.test(exchange.cookie), `cookie 形状不符：${truncate(exchange.cookie)}`);
+	assert(/HttpOnly/u.test(exchange.setCookie), "cookie 必须 HttpOnly");
+	assert(/SameSite=Strict/u.test(exchange.setCookie), "cookie 必须 SameSite=Strict");
+	assert(!/; Secure/u.test(exchange.setCookie), "回环 HTTP 下 cookie 不应带 Secure");
+	state.cookie = exchange.cookie;
+}
+
+// ---------------------------------------------------------------------------
+// 检查 8：门禁（无 cookie / 伪造 Host）
+// ---------------------------------------------------------------------------
+
+async function checkGate(ctx) {
+	const { state } = ctx;
+	requireBooted(state);
+	const anonymous = await postOp(state.origin, undefined, "ping");
+	assertStatus(anonymous, [401, 403], "无 cookie 的 /api 请求必须被拒绝");
+	assert(anonymous.json?.ok !== true, "无 cookie 的请求不得拿到业务响应");
+
+	const forged = await postWithHost({ origin: state.origin, host: "evil.example" });
+	assert(forged.status === 403, `伪造 Host 必须被 Host/Origin 门禁拒绝为 403，实际 ${forged.status}`);
+}
+
+// ---------------------------------------------------------------------------
+// 检查 9：ping 探针与数据目录隔离
+// ---------------------------------------------------------------------------
+
+async function checkPing(ctx) {
+	const { state } = ctx;
+	requireCookie(state);
+	const response = await postOp(state.origin, state.cookie, "ping");
+	const body = expectOk(response, "ping");
+	assert(body.plugin === PLUGIN_PACKAGE, `ping.plugin 应为 ${PLUGIN_PACKAGE}，实际 ${String(body.plugin)}`);
+	assert(typeof body.version === "string" && body.version.length > 0, "ping.version 缺失");
+	const dataDir = resolve(String(body.dataDir));
+	assert(dataDir === resolve(state.storageDir), `ping.dataDir 必须是本次运行的临时目录（--patch 覆盖未生效）：${dataDir}`);
+	assert(!dataDir.startsWith(join(state.home, "prompt-scope")), "ping.dataDir 命中了用户数据目录");
+	assert(body.locked === false, "ping.locked 应为 false");
+	const manifest = await readProjectManifest();
+	assert(body.version === manifest.version, `ping.version 必须与 package.json 同步（期望 ${manifest.version}，实际 ${String(body.version)}）`);
+	const ops = asStringArray(body.ops, "ping.ops");
+	for (const op of [
+		"overview", "prompt.list", "prompt.create", "plan.save", "layer.set",
+		"session.state", "session.set", "session.prepare", "session.pending", "preview.prompt",
+		"settings.get", "settings.save",
+	]) {
+		assert(ops.includes(op), `ping.ops 缺少 op：${op}`);
+	}
+	state.hostReady = true;
+	state.ping = body;
+}
+
+// ---------------------------------------------------------------------------
+// 检查 9b：真实装配（夹具探针创建两个真实 Agent）
+// ---------------------------------------------------------------------------
+
+/** 真实装配断言：提示词段注入/多会话隔离/技能 mask/MCP 四种过滤视图。 */
+async function checkRealAssembly(ctx) {
+	const { state } = ctx;
+	requireBooted(state);
+	const result = await waitForProbeResult(state);
+	state.probeResult = result;
+	await writeArtifact(ctx.artifacts, "probe-result.json", JSON.stringify(result, undefined, 2));
+
+	assert(result.fatal === undefined || result.fatal === null, `探针 fatal：${truncate(String(result.fatal))}`);
+	assert(result.sessionA !== result.sessionB, "探针必须创建两个不同会话");
+
+	// 1) 提示词段注入与变量渲染（会话 A）。
+	assert(result.baseHasProfileSection === true, "基础装配必须包含 prompt-scope:profile 段（空段）");
+	const profileText = String(result.profileSectionText ?? "");
+	assert(profileText.includes("你是探针会话"), `会话 A 的提示词未进入真实装配：${truncate(profileText)}`);
+	assert(profileText.includes(`cwd=${state.probe.workDir}`), `{{cwd}} 未渲染：${truncate(profileText)}`);
+	assert(profileText.includes("补充要求"), "promptAppend 未进入真实装配");
+	assert(profileText.includes("{{nope}}"), "未知模板变量不应导致崩溃或吞掉文本");
+
+	// 2) 多会话隔离：会话 B 的本插件段为空。
+	assert(String(result.sessionBProfileText ?? "") === "", `会话 B 不应看到会话 A 的提示词，实际：${truncate(String(result.sessionBProfileText))}`);
+
+	// 2.5) 子 agent 继承父会话层：提示词、技能开关与持久化的 session 层都要复制过去。
+	assert(typeof result.childSession === "string" && result.childSession.length > 0, "探针未创建子 agent 会话");
+	assert(result.childHeader?.origin === "subagent", `子 agent 会话 origin 应为 subagent，实际：${String(result.childHeader?.origin)}`);
+	assert(result.childHeader?.parentSession === result.sessionA, "子 agent 会话的 parentSession 应为探针会话 A");
+	assert(String(result.childProfileText ?? "").includes("你是探针会话"), `子 agent 未继承父会话提示词：${truncate(String(result.childProfileText))}`);
+	assert(result.childVictim?.modelInvocable === false && result.childVictim?.userInvocable === false, `子 agent 未继承父会话的技能禁用：${result.victim}`);
+	assert(result.childLayer?.scope === "session" && result.childLayer?.key === result.childSession, "子 agent 必须有持久化的 session 层");
+	assert(result.childLayer?.overrides?.promptId === "probe-prompt", "子 agent 的 session 层应复制父层的 overrides");
+
+	// 3) 技能 mask：A 禁用后不可调用，B 仍可调用。
+	assert(typeof result.victim === "string" && result.victim.length > 0, "未找到可用于 mask 验证的技能");
+	assert(result.victimA?.modelInvocable === false && result.victimA?.userInvocable === false, `会话 A 的被禁技能 ${result.victim} 必须 modelInvocable/userInvocable=false`);
+	assert(result.victimB?.modelInvocable === true && result.victimB?.userInvocable === true, `会话 B 的技能 ${result.victim} 不应被禁用`);
+
+	// 4) MCP 四种配置的 sections + tools 视图（mcp:<server> / mcp__<server>__<tool>）。
+	assertSortedEqual(result.mcpDefault?.sections, ["mcp:fake", "mcp:other"], "MCP 默认：instructions 段");
+	assertSortedEqual(result.mcpDefault?.tools, ["mcp__fake__alpha", "mcp__fake__beta", "mcp__other__gamma"], "MCP 默认：工具");
+	assertSortedEqual(result.mcpServerFiltered?.sections, ["mcp:fake"], "MCP server 白名单 + 工具级禁用：instructions 段");
+	assertSortedEqual(result.mcpServerFiltered?.tools, ["mcp__fake__beta"], "MCP server 白名单 + 工具级禁用：工具");
+	assertSortedEqual(result.mcpAllOff?.sections, [], "MCP 全关：instructions 段");
+	assertSortedEqual(result.mcpAllOff?.tools, [], "MCP 全关：工具");
+	assertSortedEqual(result.mcpKnownEmpty?.sections, ["mcp:fake", "mcp:other"], "knownTools 为空：instructions 段仍保留");
+	assertSortedEqual(result.mcpKnownEmpty?.tools, [], "knownTools 为空：未显式勾选的新工具必须默认隐藏");
+
+	assert(result.agentsList.includes(result.sessionA) && result.agentsList.includes(result.sessionB), "宿主 agents 列表缺少探针会话");
+}
+
+// ---------------------------------------------------------------------------
+// 检查 9c：真实会话的 API 视图（session.state / preview 三模式 / session.agents）
+// ---------------------------------------------------------------------------
+
+/** 按名字取 preview sections 中的段落。 */
+function findSection(sections, name) {
+	return Array.isArray(sections) ? sections.find((section) => section?.name === name) : undefined;
+}
+
+async function checkRealSessionApi(ctx) {
+	const { state } = ctx;
+	requireHost(ctx);
+	const result = state.probeResult;
+	if (result === undefined) skip("探针结果缺失（real-assembly 未通过）");
+	const call = callOp(state);
+
+	// 1) session.state：活跃会话的合并结果来自探针写入的会话层。
+	const stateA = expectOk(await call("session.state", { sessionId: result.sessionA }), "session.state(探针 A)");
+	assert(stateA.active === true, "探针会话 A 应处于运行中");
+	assert(stateA.effective?.promptId === "probe-prompt", `会话 A 的 effective.promptId 不符：${String(stateA.effective?.promptId)}`);
+	assert(String(stateA.effective?.promptAppend ?? "").includes("补充要求"), "会话 A 的 effective.promptAppend 缺失");
+	assert(asStringArray(stateA.effective?.skills?.disabled ?? [], "effective.skills.disabled").includes(result.victim), "会话 A 的技能禁用未体现在 effective");
+	assert(stateA.effective?.sources?.sessionLayer === true, "会话 A 应声明 session 层来源");
+
+	// 1.5) 子 agent 会话通过 API 查看时也应看到从父会话复制的会话层。
+	const stateChild = expectOk(await call("session.state", { sessionId: result.childSession }), "session.state(子 agent)");
+	assert(stateChild.active === true, "子 agent 会话应处于运行中");
+	assert(stateChild.effective?.promptId === "probe-prompt", `子 agent 的 effective.promptId 未继承父会话：${String(stateChild.effective?.promptId)}`);
+	assert(asStringArray(stateChild.effective?.skills?.disabled ?? [], "child effective.skills.disabled").includes(result.victim), "子 agent 的技能禁用未继承父会话");
+	assert(stateChild.effective?.sources?.sessionLayer === true, "子 agent 应声明自己的 session 层来源（复制自父会话）");
+
+	// 2) preview.prompt({sessionId}) 必须与真实装配一致（段落集合与文本）。
+	const previewA = expectOk(await call("preview.prompt", { sessionId: result.sessionA }), "preview.prompt(会话 A)");
+	assert(previewA.mode === "session", `真实装配预览 mode 应为 session，实际 ${String(previewA.mode)}`);
+	assert(previewA.effective !== null, "真实装配预览必须返回 effective");
+	const sectionA = findSection(previewA.sections, "prompt-scope:profile");
+	assert(sectionA !== undefined, "真实装配预览缺少 prompt-scope:profile 段");
+	assert(sectionA.text === result.profileSectionText, "预览段落文本与真实装配不一致");
+	assert(String(previewA.rendered).includes("你是探针会话"), "预览 rendered 缺少注入的提示词");
+	assert(JSON.stringify(previewA.sections.map((section) => section.name)) === JSON.stringify(result.baseSections.map((section) => section.name)), "预览段落集合/顺序与真实装配不一致");
+
+	// 3) 会话 B 的预览不含 A 的文本（隔离）。
+	const previewB = expectOk(await call("preview.prompt", { sessionId: result.sessionB }), "preview.prompt(会话 B)");
+	assert(String(findSection(previewB.sections, "prompt-scope:profile")?.text ?? "") === "", "会话 B 的提示词段必须为空");
+	assert(!String(previewB.rendered).includes("你是探针会话"), "会话 B 的预览泄漏了会话 A 的提示词");
+
+	// 4) 编辑预演模式 {sessionId, promptId, append}：替换本插件段文本。
+	const created = expectOk(await call("prompt.create", { name: "编辑预演模板", body: "# 编辑预演 {{cwd}}" }), "prompt.create(编辑预演模板)");
+	const editId = asRecord(created.item, "编辑预演模板 item").id;
+	const edit = expectOk(await call("preview.prompt", { sessionId: result.sessionA, promptId: editId, append: "编辑预演追加" }), "preview.prompt(编辑预演)");
+	assert(edit.mode === "session", "编辑预演 mode 应为 session");
+	const editSection = findSection(edit.sections, "prompt-scope:profile");
+	assert(editSection !== undefined && editSection.text.includes("# 编辑预演") && editSection.text.includes("编辑预演追加"), "编辑预演未替换本插件段文本");
+
+	// 5) session.agents 能看到探针会话。
+	const agents = expectOk(await call("session.agents", {}), "session.agents");
+	const ids = asStringArray(agents.items.map((item) => item.sessionId), "session.agents ids");
+	assert(ids.includes(result.sessionA) && ids.includes(result.sessionB), "session.agents 缺少探针会话");
+}
+
+// ---------------------------------------------------------------------------
+// 检查 10：能力目录（skills / mcp）
+// ---------------------------------------------------------------------------
+
+async function checkCatalog(ctx) {
+	const { state } = ctx;
+	requireHost(ctx);
+	const skills = expectOk(await postOp(state.origin, state.cookie, "catalog.skills", { cwd: PROJECT_ROOT }), "catalog.skills");
+	const items = asRecord(skills, "catalog.skills 响应").items;
+	assert(Array.isArray(items), "catalog.skills 必须返回 items 数组");
+	for (const item of items) {
+		asRecord(item, "catalog.skills item");
+		assert(typeof item.name === "string" && item.name.length > 0, "技能条目必须有 name");
+	}
+	const mcp = expectOk(await postOp(state.origin, state.cookie, "catalog.mcp", {}), "catalog.mcp");
+	assert(Array.isArray(mcp.servers), "catalog.mcp 必须返回 servers 数组");
+	state.skillCount = items.length;
+}
+
+// ---------------------------------------------------------------------------
+// 检查 10b：技能来源设置（settings.get/save、热生效与路径校验）
+// ---------------------------------------------------------------------------
+
+async function checkSettingsSources(ctx) {
+	const { state } = ctx;
+	requireHost(ctx);
+	const call = (op, args) => postOp(state.origin, state.cookie, op, args);
+
+	const before = expectOk(await call("settings.get", {}), "settings.get");
+	const effective = asRecord(before.effective, "settings.get effective");
+	assert(typeof effective.openaiSkills === "boolean", "settings.get effective.openaiSkills 缺失");
+	assert(Array.isArray(effective.extraRoots), "settings.get effective.extraRoots 必须是数组");
+	assert(Array.isArray(before.builtinRoots), "settings.get builtinRoots 必须是数组");
+	assert(Array.isArray(before.knownSources), "settings.get knownSources 必须是数组");
+
+	const root = mkdtempSync(join(tmpdir(), "pscope-skills-"));
+	try {
+		const skillDir = join(root, "settings-probe-skill");
+		mkdirSync(skillDir);
+		writeFileSync(join(skillDir, "SKILL.md"), "---\nname: settings-probe-skill\ndescription: acceptance probe\n---\n# Probe\n", "utf8");
+		const saved = expectOk(
+			await call("settings.save", { openaiSkills: true, skillRoots: [root], disabledSkillSources: [] }),
+			"settings.save",
+		);
+		const savedSettings = asRecord(saved.settings, "settings.save settings");
+		assert(Array.isArray(savedSettings.skillRoots) && savedSettings.skillRoots.includes(root), "settings.save 未保存技能根");
+		const catalogBody = expectOk(await call("catalog.skills", { cwd: PROJECT_ROOT }), "catalog.skills(settings)");
+		const items = catalogBody.items;
+		assert(Array.isArray(items), "catalog.skills items 必须是数组");
+		assert(
+			items.some((item) => item?.name === "settings-probe-skill" && item?.source === "openai-custom"),
+			"保存自定义技能根后 catalog.skills 未发现新技能",
+		);
+		expectOk(
+			await call("settings.save", { openaiSkills: true, skillRoots: [root], disabledSkillSources: ["openai-custom"] }),
+			"settings.save(exclude source)",
+		);
+		const filtered = expectOk(await call("catalog.skills", { cwd: PROJECT_ROOT }), "catalog.skills(exclude source)");
+		assert(
+			!filtered.items.some((item) => item?.name === "settings-probe-skill"),
+			"排除 openai-custom 来源后 catalog.skills 仍返回该技能",
+		);
+		const bad = await call("settings.save", { openaiSkills: true, skillRoots: ["./relative"], disabledSkillSources: [] });
+		assert(bad.status === 200 && bad.json?.ok === false && bad.json.code === "bad-request", "相对路径技能根必须返回 bad-request");
+	}
+	finally {
+		try {
+			await call("settings.save", { openaiSkills: true, skillRoots: [], disabledSkillSources: [] });
+		}
+		catch {
+			/* 清理失败不覆盖原始断言结果；临时根随后删除。 */
+		}
+		rmSync(root, { recursive: true, force: true });
+	}
+}
+
+// ---------------------------------------------------------------------------
+// 检查 11：提示词 CRUD 与回收站
+// ---------------------------------------------------------------------------
+
+async function checkPromptCrud(ctx) {
+	const { state } = ctx;
+	requireHost(ctx);
+	const call = (op, args) => postOp(state.origin, state.cookie, op, args);
+
+	const created = expectOk(await call("prompt.create", { name: "验收提示词", body: "# 验收\nhello", mode: "append", tags: ["qa"] }), "prompt.create");
+	const prompt = asRecord(created.item, "prompt.create item");
+	state.promptId = prompt.id;
+	assert(typeof prompt.id === "string" && /^[a-z0-9][a-z0-9-]{0,63}$/u.test(prompt.id), `非法 prompt id：${String(prompt.id)}`);
+	assert(prompt.body === "# 验收\nhello", "prompt.create 未保存 body");
+
+	const fetched = expectOk(await call("prompt.get", { id: prompt.id }), "prompt.get");
+	assert(fetched.item?.id === prompt.id, "prompt.get 返回了错误的 id");
+
+	const updated = expectOk(await call("prompt.update", { id: prompt.id, patch: { name: "验收提示词-改" } }), "prompt.update");
+	assert(updated.item?.name === "验收提示词-改", "prompt.update 未更新 name");
+
+	const listed = expectOk(await call("prompt.list", {}), "prompt.list");
+	assert(asStringArray(listed.items.map((item) => item.id), "prompt.list ids").includes(prompt.id), "prompt.list 缺少新建项");
+
+	const duplicated = expectOk(await call("prompt.duplicate", { id: prompt.id }), "prompt.duplicate");
+	const copy = asRecord(duplicated.item, "prompt.duplicate item");
+	assert(copy.id !== prompt.id, "prompt.duplicate 必须生成新 id");
+
+	const deleted = expectOk(await call("prompt.delete", { id: copy.id }), "prompt.delete");
+	assert(deleted.item?.deletedAt !== undefined, "prompt.delete 必须软删除（写入 deletedAt）");
+	const afterDelete = expectOk(await call("prompt.list", {}), "prompt.list(默认)");
+	assert(!afterDelete.items.some((item) => item.id === copy.id), "软删除的提示词不应出现在默认列表");
+	const withDeleted = expectOk(await call("prompt.list", { includeDeleted: true }), "prompt.list(includeDeleted)");
+	assert(withDeleted.items.some((item) => item.id === copy.id), "includeDeleted 列表应包含回收站条目");
+
+	const trash = expectOk(await call("trash.list", {}), "trash.list");
+	const entry = trash.items.find((item) => item.kind === "prompt" && item.id === copy.id);
+	assert(entry !== undefined && typeof entry.ref === "string", "trash.list 缺少被删提示词的 ref");
+	const restored = expectOk(await call("trash.restore", { ref: entry.ref }), "trash.restore");
+	assert(restored.item?.id === copy.id && restored.item.deletedAt === undefined, "trash.restore 未恢复条目");
+}
+
+// ---------------------------------------------------------------------------
+// 共用夹具：提示词与两个能力方案（检查间可独立执行时按需创建）
+// ---------------------------------------------------------------------------
+
+const callOp = (state) => async (op, args) => postOp(state.origin, state.cookie, op, args);
+
+/** 确保夹具提示词与能力方案 A/B 存在（--only 单跑某检查时使用）。 */
+async function ensureFixtures(ctx) {
+	const { state } = ctx;
+	requireHost(ctx);
+	const call = callOp(state);
+	if (state.promptId === undefined) {
+		const created = expectOk(await call("prompt.create", { name: "验收提示词", body: "# 验收\nhello", mode: "append", tags: ["qa"] }), "prompt.create(夹具)");
+		state.promptId = asRecord(created.item, "prompt.create(夹具) item").id;
+	}
+	if (state.planA === undefined) {
+		const saved = expectOk(await call("plan.save", {
+			name: "验收能力方案 A",
+			promptId: state.promptId,
+			skills: { enabled: [], disabled: ["qa-disabled-skill"] },
+			mcp: { servers: [], disabledTools: {} },
+		}), "plan.save(夹具 A)");
+		state.planA = asRecord(saved.item, "plan.save(夹具 A) item");
+	}
+	if (state.planB === undefined) {
+		const saved = expectOk(await call("plan.save", {
+			name: "验收能力方案 B",
+			promptId: null,
+			skills: { enabled: [], disabled: [] },
+			mcp: { servers: [], disabledTools: {} },
+		}), "plan.save(夹具 B)");
+		state.planB = asRecord(saved.item, "plan.save(夹具 B) item");
+	}
+}
+
+// ---------------------------------------------------------------------------
+// 检查 12：能力方案 CRUD
+// ---------------------------------------------------------------------------
+
+async function checkPlanCrud(ctx) {
+	const { state } = ctx;
+	requireHost(ctx);
+	const call = (op, args) => postOp(state.origin, state.cookie, op, args);
+	await ensureFixtures(ctx);
+	assert(state.planA.id !== state.planB.id, "两次 plan.save 必须得到不同 id");
+
+	const listed = expectOk(await call("plan.list", {}), "plan.list");
+	const ids = listed.items.map((item) => item.id);
+	for (const id of [state.planA.id, state.planB.id]) assert(ids.includes(id), `plan.list 缺少 ${id}`);
+
+	const fetched = expectOk(await call("plan.get", { id: state.planA.id }), "plan.get");
+	assert(fetched.item?.promptId === state.promptId, "plan.get 未保留 promptId");
+
+	const copied = expectOk(await call("plan.duplicate", { id: state.planA.id }), "plan.duplicate");
+	const copy = asRecord(copied.item, "plan.duplicate item");
+	expectOk(await call("plan.delete", { id: copy.id }), "plan.delete");
+	const afterDelete = expectOk(await call("plan.list", {}), "plan.list(删除后)");
+	assert(!afterDelete.items.some((item) => item.id === copy.id), "已删除能力方案不应出现在列表");
+}
+
+// ---------------------------------------------------------------------------
+// 检查 13：作用域层（global / workspace / session）与优先级来源
+// ---------------------------------------------------------------------------
+
+async function checkLayerScope(ctx) {
+	const { state } = ctx;
+	requireHost(ctx);
+	await ensureFixtures(ctx);
+	const call = callOp(state);
+
+	expectOk(await call("layer.set", { scope: "global", key: "global", planId: state.planA.id }), "layer.set(global)");
+	const workspace = expectOk(await call("layer.set", { scope: "workspace", cwd: PROJECT_ROOT, planId: state.planA.id }), "layer.set(workspace)");
+	assert(/^[0-9a-f]{16}$/u.test(workspace.item?.key ?? ""), `workspace key 应为 sha1(cwd) 前 16 位，实际 ${String(workspace.item?.key)}`);
+	expectOk(await call("layer.set", { scope: "session", key: SESSION_A, planId: state.planB.id, overrides: { skills: { disabled: ["qa-layer-skill"] } } }), "layer.set(session)");
+
+	const layers = expectOk(await call("layer.list", {}), "layer.list");
+	const scopes = layers.items.map((item) => item.scope);
+	for (const scope of ["global", "workspace", "session"]) assert(scopes.includes(scope), `layer.list 缺少 ${scope} 层`);
+
+	const sessionA = expectOk(await call("session.state", { sessionId: SESSION_A, cwd: PROJECT_ROOT }), "session.state(A)");
+	assert(sessionA.active === false, "无活跃 Agent 的会话应返回 active:false");
+	const resolvedA = asRecord(sessionA.layers, "session.state(A).layers");
+	assert(resolvedA.session?.planId === state.planB.id, "session 层能力方案未生效（session 应优先于 global）");
+	assert(resolvedA.global?.planId === state.planA.id, "global 层未记录");
+	assert(resolvedA.workspace?.planId === state.planA.id, "workspace 层未按 cwd 解析");
+	assert(asStringArray(resolvedA.session.overrides?.skills?.disabled ?? [], "session overrides").includes("qa-layer-skill"), "session overrides 未保存");
+
+	const sessionB = expectOk(await call("session.state", { sessionId: SESSION_B, cwd: PROJECT_ROOT }), "session.state(B)");
+	const resolvedB = asRecord(sessionB.layers, "session.state(B).layers");
+	assert(resolvedB.session === undefined, "会话 B 不应看到会话 A 的 session 层");
+	assert(resolvedB.workspace?.planId === state.planA.id, "会话 B 应继承 workspace 层");
+
+	expectOk(await call("layer.clear", { scope: "session", key: SESSION_A }), "layer.clear(session)");
+	const clearedA = expectOk(await call("session.state", { sessionId: SESSION_A, cwd: PROJECT_ROOT }), "session.state(A, cleared)");
+	assert(clearedA.layers?.session === undefined, "layer.clear 后 session 层应消失");
+}
+
+// ---------------------------------------------------------------------------
+// 检查 14：多会话并发快速切换互不串扰（需求书 §7 第 10 条）
+// ---------------------------------------------------------------------------
+
+async function checkSessionIsolation(ctx) {
+	const { state } = ctx;
+	requireHost(ctx);
+	await ensureFixtures(ctx);
+	const call = callOp(state);
+	const write = (sessionId, planId) => call("session.set", { sessionId, planId });
+
+	// 10 次快速切换：每轮 A/B 并发各写一次、轮间串行，最后一轮决定各自最终值。
+	// 验证按 sessionId 分文件写入、跨会话并发不串扰（§7 第 10 条）。
+	for (let round = 0; round < 5; round += 1) {
+		const even = round % 2 === 0;
+		const responses = await Promise.all([
+			write(SESSION_A, even ? state.planA.id : state.planB.id),
+			write(SESSION_B, even ? state.planB.id : state.planA.id),
+		]);
+		for (const response of responses) expectOk(response, `session.set(并发第 ${round + 1} 轮)`);
+	}
+
+	const sessionA = expectOk(await call("session.state", { sessionId: SESSION_A }), "session.state(A)");
+	const sessionB = expectOk(await call("session.state", { sessionId: SESSION_B }), "session.state(B)");
+	assert(sessionA.layers?.session?.planId === state.planA.id, `会话 A 最终能力方案应为 A，实际 ${String(sessionA.layers?.session?.planId)}`);
+	assert(sessionB.layers?.session?.planId === state.planB.id, `会话 B 最终能力方案应为 B，实际 ${String(sessionB.layers?.session?.planId)}`);
+
+	expectOk(await call("session.reset", { sessionId: SESSION_A }), "session.reset(A)");
+	expectOk(await call("session.reset", { sessionId: SESSION_B }), "session.reset(B)");
+}
+
+// ---------------------------------------------------------------------------
+// 检查 15：预览的在无活跃会话下返回结构化错误（不 500）
+// ---------------------------------------------------------------------------
+
+async function checkPreviewGuard(ctx) {
+	const { state } = ctx;
+	requireHost(ctx);
+	const response = await postOp(state.origin, state.cookie, "preview.prompt", { sessionId: SESSION_A });
+	const body = expectBusinessError(response, "preview.prompt(无活跃 Agent)", "not-active");
+	assert(typeof body.error === "string", "业务错误必须带可读 error");
+	// 真实装配预览需要活跃 Agent 与模型请求，属手动步骤（见 docs/acceptance.md）。
+}
+
+// ---------------------------------------------------------------------------
+// 检查 15b：Client bundle 进入模块图并可被服务
+// ---------------------------------------------------------------------------
+
+/** 带浏览器 cookie 的 GET 请求。 */
+function authedFetch(state, path) {
+	return fetch(new URL(path, state.origin), {
+		headers: { cookie: state.cookie },
+		signal: AbortSignal.timeout(10_000),
+	});
+}
+
+/** 从 index HTML 模块图取本插件的 client URL；返回 undefined 表示没进图。 */
+function findClientUrl(html) {
+	const entry = new RegExp(`"id":"${PLUGIN_PACKAGE}","url":"([^"]+)"`, "u").exec(html);
+	return entry === null ? undefined : entry[1].replaceAll("&amp;", "&");
+}
+
+async function checkClientBundle(ctx) {
+	const { state } = ctx;
+	requireCookie(state);
+	const index = await authedFetch(state, "/");
+	assert(index.status === 200, `认证后 GET / 应 200，实际 ${index.status}`);
+	const html = await index.text();
+	const clientUrl = findClientUrl(html);
+	assert(clientUrl !== undefined, "index HTML 模块图缺少本插件 client 条目");
+	assert(new RegExp(`^plugins/\\?\\?${PLUGIN_PACKAGE}/client\\.js&rev=[0-9a-f]+$`, "u").test(clientUrl), `client URL 形状不符：${clientUrl}`);
+	const entry = new RegExp(`"id":"${PLUGIN_PACKAGE}"[^}]*"inject":\\[[^\\]]*"@deepseek-ai/dsh-client-locale"[^\\]]*\\]`, "u");
+	assert(entry.test(html), "模块图缺少 dsh.client.inject 声明（@deepseek-ai/dsh-client-locale）");
+
+	let asset = await authedFetch(state, `/${clientUrl}`);
+	if (asset.status === 404) {
+		// HMR 可能因文件 mtime 变化刷新 rev：重新取图后重试一次。
+		const freshHtml = await (await authedFetch(state, "/")).text();
+		const freshUrl = findClientUrl(freshHtml);
+		assert(freshUrl !== undefined, "重取模块图后仍缺少本插件 client 条目");
+		asset = await authedFetch(state, `/${freshUrl}`);
+	}
+	assert(asset.status === 200, `插件 client bundle 应 200，实际 ${asset.status}`);
+	assert(/javascript/u.test(asset.headers.get("content-type") ?? ""), `client bundle content-type 应含 javascript，实际 ${String(asset.headers.get("content-type"))}`);
+	const source = await asset.text();
+	assert(source.startsWith("window.__ModuleLoader__.load({"), "client bundle 必须以 window.__ModuleLoader__.load 交接");
+	const head = source.slice(0, 400);
+	assert(head.includes(`id: "${PLUGIN_PACKAGE}"`) || head.includes("id: '" + PLUGIN_PACKAGE + "'") || head.includes("id: `" + PLUGIN_PACKAGE + "`"), "client bundle loader id 必须等于包名");
+}
+
+// ---------------------------------------------------------------------------
+// 检查 15c：overview 汇总
+// ---------------------------------------------------------------------------
+
+async function checkOverview(ctx) {
+	const { state } = ctx;
+	requireHost(ctx);
+	const body = expectOk(await postOp(state.origin, state.cookie, "overview", {}), "overview");
+	assert(body.plugin === PLUGIN_PACKAGE, "overview.plugin 不符");
+	assert(resolve(String(body.dataDir)) === resolve(state.storageDir), "overview.dataDir 必须是临时目录");
+	assert(body.locked === false, "overview.locked 应为 false");
+	assert(body.promptMode === "append", `overview.promptMode 应为 append，实际 ${String(body.promptMode)}`);
+	assert(Array.isArray(body.agents), "overview.agents 必须是数组");
+	assert(Array.isArray(body.layers), "overview.layers 必须是数组");
+}
+
+// ---------------------------------------------------------------------------
+// 检查 15d：preview.prompt 三模式与参数校验
+// ---------------------------------------------------------------------------
+
+async function checkPreviewModes(ctx) {
+	const { state } = ctx;
+	requireHost(ctx);
+	await ensureFixtures(ctx);
+	const call = callOp(state);
+
+	const created = expectOk(await call("prompt.create", { name: "预览模板", body: "# 预览 {{cwd}}{{unknown_var}}" }), "prompt.create(预览模板)");
+	const previewId = asRecord(created.item, "prompt.create(预览模板) item").id;
+	const preview = expectOk(await call("preview.prompt", {
+		promptId: previewId,
+		cwd: PROJECT_ROOT,
+		append: "追加 {{cwd}}",
+	}), "preview.prompt(prompt-only)");
+	assert(preview.mode === "prompt-only", `档案预演 mode 应为 prompt-only，实际 ${String(preview.mode)}`);
+	assert(preview.effective === null, "档案预演 effective 应为 null");
+	const sections = preview.sections;
+	assert(Array.isArray(sections) && sections.length === 1, "档案预演应返回单个 prompt-scope:profile 段");
+	const section = asRecord(sections[0], "preview section");
+	assert(section.name === "prompt-scope:profile", `段落名应为 prompt-scope:profile，实际 ${String(section.name)}`);
+	assert(section.source === "prompt-scope" && section.readonly === false, "段落来源/可编辑标记不符");
+	assert(typeof section.order === "number" && typeof section.chars === "number" && typeof section.tokens === "number", "段落缺少 order/chars/tokens");
+	assert(typeof preview.rendered === "string" && preview.rendered.includes(resolve(PROJECT_ROOT)), "档案预演未渲染 {{cwd}} 变量");
+	assert(preview.rendered.includes("追加"), "档案预演未拼接 append 文本");
+	assert(typeof preview.tokens === "number" && preview.tokens > 0, "档案预演缺少 token 估算");
+
+	for (const [label, args, code] of [
+		["无参数", {}, "bad-request"],
+		["不存在的档案", { promptId: "no-such-prompt" }, "not-found"],
+		["非法 slug", { promptId: "Bad Slug!" }, "bad-request"],
+		["未运行会话", { sessionId: SESSION_A }, "not-active"],
+	]) {
+		const response = await call("preview.prompt", args);
+		const body = expectBusinessError(response, `preview.prompt(${label})`, code);
+		assert(typeof body.error === "string" && body.error.length > 0, `preview.prompt(${label}) 必须带可读 error`);
+	}
+}
+
+// ---------------------------------------------------------------------------
+// 检查 15e：对话前选择（session.prepare / session.pending）
+// ---------------------------------------------------------------------------
+
+async function checkPendingSelection(ctx) {
+	const { state } = ctx;
+	requireHost(ctx);
+	await ensureFixtures(ctx);
+	const call = callOp(state);
+	const prepared = expectOk(await call("session.prepare", { cwd: PROJECT_ROOT, planId: state.planA.id }), "session.prepare");
+	const item = asRecord(prepared.item, "session.prepare item");
+	assert(typeof item.token === "string" && item.token.length > 0, "session.prepare 必须返回 token");
+	assert(item.cwd === PROJECT_ROOT, "session.prepare 未回显 cwd");
+	assert(item.planId === state.planA.id, "session.prepare 未回显 planId");
+	const pending = expectOk(await call("session.pending", {}), "session.pending");
+	assert(Array.isArray(pending.items), "session.pending.items 必须是数组");
+	assert(pending.items.some((entry) => entry.token === item.token), "session.pending 缺少刚准备的记录");
+}
+
+// ---------------------------------------------------------------------------
+// 检查 15f：数据清理（data.purge）
+// ---------------------------------------------------------------------------
+
+async function checkDataPurge(ctx) {
+	const { state } = ctx;
+	requireHost(ctx);
+	const call = callOp(state);
+	expectBusinessError(await call("data.purge", { confirm: "nope" }), "data.purge(错误确认)", "bad-request");
+	const created = expectOk(await call("prompt.create", { name: "待清理", body: "x" }), "prompt.create(待清理)");
+	expectOk(await call("prompt.delete", { id: asRecord(created.item, "item").id }), "prompt.delete(待清理)");
+	const trashBefore = expectOk(await call("trash.list", {}), "trash.list(清理前)");
+	assert(trashBefore.items.length >= 1, "清理前应存在回收站条目");
+	expectOk(await call("data.purge", { confirm: "DELETE" }), "data.purge");
+	const listed = expectOk(await call("prompt.list", { includeDeleted: true }), "prompt.list(清理后)");
+	assert(listed.items.length === 0, "data.purge 后不应残留提示词");
+	const trashAfter = expectOk(await call("trash.list", {}), "trash.list(清理后)");
+	assert(trashAfter.items.length === 0, "data.purge 后垃圾桶应为空");
+}
+
+// ---------------------------------------------------------------------------
+// 检查 16：请求参数校验（未知 op / 未知字段 / 非法 JSON）
+// ---------------------------------------------------------------------------
+
+async function checkRequestValidation(ctx) {
+	const { state } = ctx;
+	requireHost(ctx);
+	const call = (op, args) => postOp(state.origin, state.cookie, op, args);
+
+	const unknownOp = await call("no.such.op", {});
+	assertStatus(unknownOp, [404], "未知 op 必须 404");
+	assert(unknownOp.json?.ok === false, "未知 op 必须返回 ok:false");
+
+	const unknownField = await call("prompt.create", { name: "x", body: "y", admin: true });
+	expectBusinessError(unknownField, "未知字段必须被拒绝", "bad-request");
+
+	const badJson = await fetch(`${state.origin}/api/prompt-scope`, {
+		method: "POST",
+		headers: { "content-type": "application/json", cookie: state.cookie },
+		body: "{not json",
+	});
+	assert(badJson.status === 400, `非法 JSON 应 400，实际 ${badJson.status}`);
+}
+
+// ---------------------------------------------------------------------------
+// 检查 17：非法配置加载期报错（需求书 §7 第 7 条）
+// ---------------------------------------------------------------------------
+
+async function checkInvalidConfig(ctx) {
+	const { state, options } = ctx;
+	const invalidOverlay = await writeInvalidConfigOverlay(ctx.artifacts);
+	const handle = spawnWeb({
+		profile: options.profile,
+		patchFiles: [invalidOverlay],
+		agentsHome: join(ctx.artifacts, "agents-invalid"),
+		timeoutMs: options.timeoutMs,
+	});
+	try {
+		const outcome = await Promise.race([
+			handle.launchUrl.then((url) => ({ url })).catch(() => ({ url: undefined })),
+			handle.exit.then((result) => ({ exit: result })),
+		]);
+		const output = handle.output();
+		await writeArtifact(ctx.artifacts, "invalid-config.log", output);
+		assert(/storageDir.*绝对路径|绝对路径.*storageDir/u.test(output), `非法配置必须在加载期明确报错，输出：${truncate(output, 1200)}`);
+		assert(/did not activate|Error:/u.test(output), `非法配置必须打印加载失败诊断，输出：${truncate(output, 1200)}`);
+
+		if (outcome.url !== undefined) {
+			const exchange = await exchangeLaunchToken(outcome.url);
+			const ping = await postOp(new URL(outcome.url).origin, exchange.cookie, "ping");
+			assert(ping.status !== 200 || ping.json?.ok !== true, `非法配置下插件不得静默可用，ping 实际：${ping.status} ${truncate(ping.text)}`);
+		}
+		else if (outcome.exit !== undefined) {
+			assert(outcome.exit.code !== 0, "若宿主直接退出，退出码必须非零");
+		}
+	}
+	finally {
+		const stopped = await handle.stop();
+		assert(stopped.forced !== true, "非法配置实例未能正常退出");
+	}
+}
+
+// ---------------------------------------------------------------------------
+// 检查 18：停止实例 + 卸载（无残留、数据保留）
+// ---------------------------------------------------------------------------
+
+async function checkUninstall(ctx) {
+	const { state, options } = ctx;
+	if (state.server !== undefined) {
+		const handle = state.server;
+		state.server = undefined;
+		const stopped = await handle.stop();
+		await writeArtifact(ctx.artifacts, "server-final.log", handle.output());
+		assert(stopped.forced !== true, "SIGTERM 后 20s 内未退出，需要 SIGKILL");
+		assert(stopped.code === 0, `dsh web 应正常退出（SIGTERM→0），实际 code=${String(stopped.code)} signal=${String(stopped.signal)}`);
+	}
+
+	const removed = await removePlugin(options.profile);
+	assert(removed.code === 0, `dsh plugin remove 失败：${truncate(removed.stderr)}`);
+	const manifest = await readProfileManifest(options.profile);
+	assert(manifest?.dependencies?.[PLUGIN_PACKAGE] === undefined, "卸载后仍残留依赖声明");
+	assert(manifest?.dsh?.profile?.bundles?.includes(PLUGIN_PACKAGE) !== true, "卸载后仍残留 bundle 声明");
+	const dump = await dumpConfig(options.profile);
+	assert(dump.code === 0, `卸载后 --dump-config 失败：${truncate(dump.stderr)}`);
+	assert(!dump.stdout.includes(PLUGIN_PACKAGE) && !dump.stdout.includes("prompt-scope"), "卸载后 dump 仍包含本插件行");
+	assert(existsSync(state.storageDir), "卸载后插件数据目录应保留");
+}
+
+// ---------------------------------------------------------------------------
+// 检查 19：卸载后重新启动，无残留路由
+// ---------------------------------------------------------------------------
+
+async function checkNoResidual(ctx) {
+	const { state, options } = ctx;
+	const handle = spawnWeb({
+		profile: options.profile,
+		agentsHome: join(ctx.artifacts, "agents-residual"),
+		timeoutMs: options.timeoutMs,
+	});
+	state.server = handle;
+	try {
+		const launchUrl = await handle.launchUrl;
+		const exchange = await exchangeLaunchToken(launchUrl);
+		const ping = await postOp(new URL(launchUrl).origin, exchange.cookie, "ping");
+		assert(ping.status === 404 || ping.json?.ok !== true, `卸载后 /api/prompt-scope 不应仍可用：${ping.status} ${truncate(ping.text)}`);
+	}
+	finally {
+		const stopped = await handle.stop();
+		state.server = undefined;
+		assert(stopped.forced !== true, "卸载后实例未能正常退出");
+		assert(stopped.code === 0, `卸载后实例应正常退出（code=0），实际 code=${String(stopped.code)}`);
+	}
+}
+
+// ---------------------------------------------------------------------------
+// 检查 20：全程隔离（未碰 3080 / 用户数据 / ~/.agents / web profile）
+// ---------------------------------------------------------------------------
+
+async function checkIsolation(ctx) {
+	const { state } = ctx;
+	const userDataMtime = await pathMtimeMs(state.userDataDir);
+	if (state.userDataMtime !== undefined) {
+		assert(userDataMtime === state.userDataMtime, `用户插件数据目录被改动：${state.userDataDir}`);
+	}
+	const webProfileMtime = await pathMtimeMs(join(state.home, "profiles", "web", "package.json"));
+	if (state.webProfileManifestMtime !== undefined) {
+		assert(webProfileMtime === state.webProfileManifestMtime, "用户 web profile 的 package.json 被改动");
+	}
+	const agentsHomeMtime = await pathMtimeMs(join(homedir(), ".agents"));
+	if (state.agentsHomeMtime !== undefined) {
+		assert(agentsHomeMtime === state.agentsHomeMtime, "~/.agents 目录被改动（验收必须使用 DSH_AGENTS_HOME 隔离）");
+	}
+	if (state.mainInstanceStatus !== undefined) {
+		const status = await probeUrl(`http://127.0.0.1:${USER_INSTANCE_PORT}/`);
+		assert(status !== undefined, "用户主实例在验收期间不可达（脚本不应影响它）");
+	}
+
+	// 会话日志必须落在临时会话根目录：不能往用户的 $DSH_HOME/sessions 里写探针会话。
+	const probeKey = sessionProjectKey(state.probe.workDir);
+	assert(!existsSync(join(state.userSessionsDir, probeKey)), `用户会话目录出现验收会话：${join(state.userSessionsDir, probeKey)}`);
+	assert(existsSync(join(state.sessionsDir, probeKey)), `探针会话日志应写入临时会话根目录：${join(state.sessionsDir, probeKey)}`);
+	const leaked = (await listEntries(state.userSessionsDir)).filter((entry) => !state.userSessionsBefore.includes(entry) && entry === probeKey);
+	assert(leaked.length === 0, `用户会话目录在验收期间新增了验收会话：${leaked.join(", ")}`);
+}
+
+// ---------------------------------------------------------------------------
+// 检查 21：发布物不含开发机绝对路径
+// ---------------------------------------------------------------------------
+
+async function checkPublishedPaths(ctx) {
+	const manifest = await readProjectManifest();
+	const files = [];
+	for (const entry of manifest.files ?? []) {
+		const path = join(PROJECT_ROOT, entry);
+		if (entry === "lib") {
+			for (const name of readdirSync(path)) {
+				if (name.endsWith(".js") || name.endsWith(".mjs")) files.push(join(path, name));
+			}
+		}
+		else if (existsSync(path)) files.push(path);
+	}
+	assert(files.length > 0, "package.json files 白名单没有可检查的发布物");
+	const offenders = [];
+	for (const file of files) {
+		const text = await readFile(file, "utf8");
+		if (DEV_ABSOLUTE_PATH.test(text)) offenders.push(file.replace(`${PROJECT_ROOT}/`, ""));
+	}
+	assert(offenders.length === 0, `发布物含开发机绝对路径：${offenders.join(", ")}（改为占位符，如 <项目根>）`);
+}
+
+// ---------------------------------------------------------------------------
+// 检查 21b：独立装配专项脚本（可选，--with-assembly）
+// ---------------------------------------------------------------------------
+
+/** 以子进程运行 assembly-check.mjs，断言其 16 项装配断言全部通过。 */
+async function checkAssemblyScript(ctx) {
+	const { options } = ctx;
+	if (!options.withAssembly) skip("未指定 --with-assembly");
+	const script = join(PROJECT_ROOT, "scripts", "acceptance", "assembly-check.mjs");
+	assert(existsSync(script), `缺少装配专项脚本：${script}`);
+	const child = await new Promise((resolvePromise, rejectPromise) => {
+		const handle = spawn(process.execPath, [script], {
+			cwd: PROJECT_ROOT,
+			env: buildChildEnv(),
+			stdio: ["ignore", "pipe", "pipe"],
+		});
+		let stdout = "";
+		let stderr = "";
+		const timer = setTimeout(() => handle.kill("SIGKILL"), 240_000);
+		handle.stdout?.on("data", (chunk) => { stdout += String(chunk); });
+		handle.stderr?.on("data", (chunk) => { stderr += String(chunk); });
+		handle.once("error", rejectPromise);
+		handle.once("exit", (code, signal) => {
+			clearTimeout(timer);
+			resolvePromise({ code, signal, stdout, stderr });
+		});
+	});
+	await writeArtifact(ctx.artifacts, "assembly-check.log", `${child.stdout}\n${child.stderr}`);
+	assert(child.code === 0, `assembly-check 未通过（code=${String(child.code)}）：\n${truncate(child.stdout + child.stderr, 2000)}`);
+	const summary = /PASS (\d+) \/ FAIL (\d+)/u.exec(child.stdout);
+	assert(summary !== null, `assembly-check 缺少汇总行：\n${truncate(child.stdout, 1500)}`);
+	assert(summary[2] === "0", `assembly-check 存在失败项：\n${truncate(child.stdout, 1500)}`);
+	assert(Number(summary[1]) >= 16, `assembly-check 通过项少于 16：\n${truncate(child.stdout, 1500)}`);
+}
+
+// ---------------------------------------------------------------------------
+// 检查 22：清理
+// ---------------------------------------------------------------------------
+
+async function checkCleanup(ctx) {
+	const { options } = ctx;
+	if (!options.cleanup) skip("未指定 --cleanup");
+	const removed = await removeProfileDir(options.profile);
+	ctx.report.pass("cleanup-note", "清理临时 profile", removed ? `已删除 ${options.profile}` : "目录不存在");
+}
+
+// ---------------------------------------------------------------------------
+// 运行上下文与主流程
+// ---------------------------------------------------------------------------
+
+/** 全部检查，按执行顺序排列；API 检查自行判断前置条件。 */
+const CHECKS = [
+	{ id: "preflight", title: "环境预检与安全边界", fn: checkPreflight },
+	{ id: "profile", title: "临时 profile 创建/复用", fn: checkProfile },
+	{ id: "dump-baseline", title: "卸载后 dump-config 基线干净", fn: checkDumpBaseline },
+	{ id: "plugin-add", title: "dsh plugin add link 安装成功", fn: checkPluginAdd },
+	{ id: "dump-delta", title: "dump-config 只多出插件一行", fn: checkDumpDelta },
+	{ id: "boot", title: "独立端口启动 dsh web", fn: checkBoot },
+	{ id: "auth", title: "launch token 换浏览器 cookie", fn: checkAuth },
+	{ id: "gate", title: "/api 门禁（无 cookie / 伪造 Host）", fn: checkGate },
+	{ id: "ping", title: "ping 探针与数据目录隔离", fn: checkPing },
+	{ id: "real-assembly", title: "真实装配：提示词/隔离/技能 mask/MCP 过滤", fn: checkRealAssembly },
+	{ id: "real-session-api", title: "真实会话 API：state/preview 三模式/agents", fn: checkRealSessionApi },
+	{ id: "catalog", title: "能力目录 skills/mcp", fn: checkCatalog },
+	{ id: "settings-sources", title: "技能来源设置与热生效", fn: checkSettingsSources },
+	{ id: "client-bundle", title: "Client bundle 进入模块图并可服务", fn: checkClientBundle },
+	{ id: "overview", title: "overview 汇总接口", fn: checkOverview },
+	{ id: "prompt-crud", title: "提示词 CRUD 与回收站", fn: checkPromptCrud },
+	{ id: "plan-crud", title: "能力方案 CRUD", fn: checkPlanCrud },
+	{ id: "layer-scope", title: "作用域层与优先级来源", fn: checkLayerScope },
+	{ id: "session-isolation", title: "多会话并发切换不串扰", fn: checkSessionIsolation },
+	{ id: "preview-guard", title: "预览无活跃会话返回结构化错误", fn: checkPreviewGuard },
+	{ id: "preview-modes", title: "preview.prompt 三模式与参数校验", fn: checkPreviewModes },
+	{ id: "pending-selection", title: "对话前选择 session.prepare/pending", fn: checkPendingSelection },
+	{ id: "request-validation", title: "请求参数校验", fn: checkRequestValidation },
+	{ id: "data-purge", title: "数据清理 data.purge", fn: checkDataPurge },
+	{ id: "invalid-config", title: "非法配置加载期报错", fn: checkInvalidConfig },
+	{ id: "uninstall", title: "停止实例并卸载，数据保留", fn: checkUninstall },
+	{ id: "no-residual", title: "卸载后重启无残留路由", fn: checkNoResidual },
+	{ id: "isolation", title: "全程隔离（3080/用户数据/~/.agents）", fn: checkIsolation },
+	{ id: "published-paths", title: "发布物不含开发机绝对路径", fn: checkPublishedPaths },
+	{ id: "assembly-check", title: "独立装配专项脚本（--with-assembly）", fn: checkAssemblyScript },
+	{ id: "cleanup", title: "清理临时 profile", fn: checkCleanup },
+];
+
+/** 统一停止可能遗留的验收实例。 */
+async function stopServerQuietly(ctx) {
+	if (ctx.state.server === undefined) return;
+	const handle = ctx.state.server;
+	ctx.state.server = undefined;
+	try {
+		await handle.stop(10_000);
+	}
+	catch {
+		// 停止失败不覆盖原始错误；进程句柄已随 finally 记录到 artifacts。
+	}
+}
+
+/**
+ * 主流程。
+ *
+ * @param {string[]} argv - 命令行参数（不含 node 与脚本路径）。
+ * @returns {Promise<number>} 退出码。
+ */
+async function main(argv) {
+	let options;
+	let selectedIds;
+	try {
+		options = parseOptions(argv);
+		selectedIds = selectCheckIds(options.only);
+	}
+	catch (error) {
+		console.error(`参数错误：${error instanceof Error ? error.message : String(error)}`);
+		printUsage();
+		return 2;
+	}
+	if (options.help) {
+		printUsage();
+		return 0;
+	}
+	if (options.cleanupOnly) {
+		const removed = await removeProfileDir(options.profile);
+		console.log(removed ? `已删除临时 profile：${options.profile}` : `临时 profile 不存在：${options.profile}`);
+		return 0;
+	}
+
+	const artifacts = await createArtifactsDir();
+	const report = createReport();
+	const ctx = {
+		options,
+		artifacts,
+		report,
+		state: { home: resolveDshHome() },
+	};
+	console.log(`dsh-prompt-scope 真机验收\n  项目：${PROJECT_ROOT}\n  临时 profile：${options.profile}\n  artifacts：${artifacts}\n`);
+	ctx.state.options = options;
+	try {
+		if (options.serve) {
+			for (const check of CHECKS) {
+				if (!SERVE_CHECK_IDS.has(check.id)) continue;
+				await runCheck(report, check, ctx);
+			}
+			if (ctx.state.url === undefined) {
+				report.print();
+				await writeArtifact(artifacts, "report.json", JSON.stringify({ checks: report.checks }, undefined, 2));
+				console.log(`\n实例未能就绪，日志保留在：${artifacts}`);
+				return 1;
+			}
+			printServeInfo(ctx.state, report);
+			try {
+				await waitForInterrupt();
+			}
+			finally {
+				const handle = ctx.state.server;
+				ctx.state.server = undefined;
+				const stopped = await handle.stop();
+				await writeArtifact(artifacts, "report.json", JSON.stringify({ checks: report.checks }, undefined, 2));
+				if (!options.keepArtifacts) await rm(artifacts, { recursive: true, force: true });
+				const removed = options.cleanup ? await removeProfileDir(options.profile) : false;
+				console.log(`\n实例已停止（code=${String(stopped.code)}，forced=${String(stopped.forced)}）${removed ? "，临时 profile 已删除" : ""}`);
+				if (options.keepArtifacts) console.log(`artifacts 保留在：${artifacts}`);
+			}
+			return 0;
+		}
+		for (const check of CHECKS) {
+			if (selectedIds !== undefined && !selectedIds.has(check.id)) continue;
+			await runCheck(report, check, ctx);
+			const last = report.checks[report.checks.length - 1];
+			if (last !== undefined && last.id === check.id) {
+				const marker = last.status === "PASS" ? "PASS" : last.status === "SKIP" ? "SKIP" : "FAIL";
+				console.log(`[${marker}] ${check.id}: ${check.title}${last.detail === undefined ? "" : ` — ${truncate(last.detail, 300)}`}`);
+			}
+		}
+	}
+	finally {
+		await stopServerQuietly(ctx);
+	}
+	report.print();
+
+	const counts = report.counts();
+	const failed = counts.fail > 0;
+	if (ctx.state.hostReady !== true) {
+		console.log("\n提示：Host 管理路由未就绪（Host 半由 Lead 并行实现中）。安装/启动/门禁/卸载类检查仍有效，");
+		console.log("      依赖 op 的检查已记为 SKIP；Host 就绪后重跑即可。");
+	}
+	await writeArtifact(artifacts, "report.json", JSON.stringify({
+		generatedAt: new Date().toISOString(),
+		dshVersion: ctx.state.dshVersion,
+		profile: options.profile,
+		projectRoot: PROJECT_ROOT,
+		hostReady: ctx.state.hostReady === true,
+		counts,
+		checks: report.checks,
+	}, undefined, 2));
+	if (failed) {
+		console.log(`\n失败项：${report.checks.filter((check) => check.status === "FAIL").map((check) => check.id).join(", ")}`);
+		console.log(`日志保留在：${artifacts}`);
+	}
+	else if (!options.keepArtifacts) {
+		await rm(artifacts, { recursive: true, force: true });
+		console.log("\n全部通过；临时目录已清理（--keep-artifacts 可保留）。");
+	}
+	else {
+		console.log(`\nartifacts 保留在：${artifacts}`);
+	}
+	return failed ? 1 : 0;
+}
+
+const exitCode = await main(process.argv.slice(2));
+process.exit(exitCode);

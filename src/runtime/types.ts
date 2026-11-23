@@ -1,0 +1,190 @@
+/**
+ * 运行时数据契约。
+ *
+ * 这里用结构化接口描述 store，而不是 import `src/store/**` 的实现类型：
+ * 存储层与运行时由不同模块并行开发，运行时只依赖这些最小结构。
+ *
+ * @module dsh-prompt-scope/runtime/types
+ */
+
+/** 作用域名。 */
+export type ScopeName = "global" | "workspace" | "session";
+
+/** 提示词注入方式。 */
+export type PromptMode = "append" | "replace";
+
+/** 提示词档案。 */
+export interface PromptRecord {
+	id: string;
+	name: string;
+	description: string;
+	body: string;
+	mode: PromptMode;
+	tags: string[];
+	createdAt: string;
+	updatedAt: string;
+	deletedAt?: string;
+}
+
+/** 技能名单。 */
+export interface SkillSelection {
+	/** 非空 = 白名单（只启用这些）。 */
+	enabled: string[];
+	/** 黑名单，优先于 enabled。 */
+	disabled: string[];
+}
+
+/** MCP 名单。 */
+export interface McpSelection {
+	/** 非空 = 白名单（只启用这些 server）。 */
+	servers: string[];
+	/** server → 被隐藏的工具原始名。 */
+	disabledTools: Record<string, string[]>;
+	/** server → 已确认过的工具原始名（不在其中的新工具默认隐藏）。 */
+	knownTools?: Record<string, string[]>;
+}
+
+/** 一层对能力方案的局部覆盖。 */
+export interface OverridesRecord {
+	promptId?: string | null;
+	promptAppend?: string | null;
+	skills?: Partial<SkillSelection>;
+	mcp?: Partial<McpSelection>;
+}
+
+/** 能力方案组合。 */
+export interface PlanRecord {
+	id: string;
+	name: string;
+	description: string;
+	promptId: string | null;
+	skills: SkillSelection;
+	mcp: McpSelection;
+	createdAt: string;
+	updatedAt: string;
+	deletedAt?: string;
+}
+
+/** 作用域层。 */
+export interface LayerRecord {
+	scope: ScopeName;
+	key: string;
+	planId: string | null;
+	cwd?: string;
+	overrides: OverridesRecord;
+	updatedAt: string;
+}
+
+/** 合并后的会话生效配置。 */
+export interface EffectiveConfigRecord {
+	promptId: string | null;
+	promptAppend: string;
+	skills: SkillSelection;
+	mcp: McpSelection;
+	/** 生效来源。 */
+	sources: {
+		planId: string | null;
+		sessionLayer: boolean;
+		workspaceLayer: boolean;
+		globalLayer: boolean;
+	};
+}
+
+/** 写入作用域层的入参（时间戳由存储层生成）。 */
+export interface SetLayerInput {
+	scope: ScopeName;
+	key: string;
+	planId: string | null;
+	cwd?: string;
+	overrides: OverridesRecord;
+}
+
+/** store 的最小结构化接口（由 src/store 实现）。 */
+export interface StoreLike {
+	listPrompts(includeDeleted?: boolean): PromptRecord[];
+	getPrompt(id: string): PromptRecord | undefined;
+	getPlan(id: string): PlanRecord | undefined;
+	getLayer(scope: ScopeName, key: string): LayerRecord | null | undefined;
+	setLayer(layer: SetLayerInput): LayerRecord;
+	clearLayer(scope: ScopeName, key: string): void;
+	listLayers(): LayerRecord[];
+	getSkillSettings(): SkillSettingsRecord | null;
+	saveSkillSettings(input: unknown): SkillSettingsRecord;
+	purgeAll(): void;
+}
+
+/** 用户级技能来源设置（settings.json；由 store 持久化）。 */
+export interface SkillSettingsRecord {
+	skillRoots: string[];
+	disabledSkillSources: string[];
+	updatedAt: string;
+}
+
+/** 生效技能来源：部署配置 + 用户设置的合并结果。 */
+export interface EffectiveSkillSources {
+	/** 实际扫描的自定义根（部署配置 + 用户设置，去重后的绝对路径）。 */
+	extraRoots: string[];
+	/** 实际排除的来源标签。 */
+	disabledSkillSources: string[];
+}
+
+/** 会话前选择（pending）记录。 */
+export interface PendingSelection {
+	token: string;
+	cwd: string;
+	planId: string | null;
+	overrides: OverridesRecord;
+	createdAt: string;
+}
+
+/** 技能目录项（面向面板）。 */
+export interface SkillCatalogItem {
+	name: string;
+	description: string;
+	source: string;
+	provider: string;
+	path?: string;
+	whenToUse?: string;
+	modelInvocable: boolean;
+	userInvocable: boolean;
+	/** 本会话是否启用。 */
+	enabled: boolean;
+}
+
+/** MCP 工具目录项。 */
+export interface McpToolItem {
+	/** MCP 原始工具名。 */
+	name: string;
+	/** 模型可见 public 名。 */
+	publicName: string;
+	enabled: boolean;
+}
+
+/** MCP server 目录项。 */
+export interface McpServerItem {
+	name: string;
+	enabled: boolean;
+	/** 是否有可见工具或 instructions 段。 */
+	connected: boolean;
+	tools: McpToolItem[];
+}
+
+/** 预览段落。 */
+export interface PreviewSection {
+	name: string;
+	order: number;
+	source: string;
+	text: string;
+	chars: number;
+	tokens: number;
+	enabled: boolean;
+	readonly: boolean;
+}
+
+/** 预览结果。 */
+export interface PreviewResult {
+	sections: PreviewSection[];
+	rendered: string;
+	chars: number;
+	tokens: number;
+}

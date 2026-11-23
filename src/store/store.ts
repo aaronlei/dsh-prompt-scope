@@ -1,0 +1,781 @@
+/**
+ * 存储层：提示词/能力方案 CRUD、三层作用域、回收站、备份与原子写。
+ *
+ * 数据布局见 `docs/design.md` §3。所有写入都走 `storage.atomicWriteJson`（tmp+rename），
+ * 写前把旧文件快照到 `dataDir/backups/<path-hash>/<ts>.json`，最多保留 `config.maxBackups` 份。
+ * 删除是软删除：对象整体移入 `dataDir/trash/`，通过 `trashRestore` 恢复。
+ *
+ * @module dsh-prompt-scope/store
+ */
+import { existsSync, readdirSync, renameSync, rmdirSync, rmSync, unlinkSync } from "node:fs";
+import { resolve } from "node:path";
+import type { Config } from "../config.ts";
+import { atomicWriteJson, ensureDataDir, listJsonFiles, readJson } from "../storage.ts";
+import { cloneToolMap } from "./merge.ts";
+import type {
+	Plan,
+	PlanInput,
+	PromptInput,
+	PromptPatch,
+	PromptProfile,
+	Scope,
+	ScopeLayer,
+	ScopeLayerInput,
+	SkillSettings,
+	SkillSettingsInput,
+	TrashEntry,
+	TrashKind,
+	TrashRestoreResult,
+} from "./types.ts";
+import {
+	LIMITS,
+	assertSlug,
+	badRequest,
+	isPlainObject,
+	normalizeLayerKey,
+	parseTrashRef,
+	resolveWithin,
+	StoreError,
+	validateLayerSetInput,
+	validatePlanInput,
+	validatePromptInput,
+	validatePromptPatch,
+	validateScope,
+	validateSkillSettingsInput,
+} from "./validate.ts";
+
+/** 0.2.2 之前的历史数据目录名（仅迁移使用）。 */
+const LEGACY_PRESETS_DIR = "presets";
+
+/** 子目录名。 */
+const DIRS = {
+	prompts: "prompts",
+	plans: "plans",
+	layers: "layers",
+	trash: "trash",
+	backups: "backups",
+	sessions: "sessions",
+} as const;
+
+/** 层在列表中的排序权重。 */
+const SCOPE_ORDER: Record<Scope, number> = { global: 1, workspace: 2, session: 3 };
+
+/** 当前时间（ISO 8601）。 */
+function nowIso(): string {
+	return new Date().toISOString();
+}
+
+/** 把任意文本压成合法 slug；无法产出时返回空串。 */
+function slugify(value: string, max = LIMITS.id): string {
+	const slug = value
+		.normalize("NFKD")
+		.toLowerCase()
+		.replace(/[^a-z0-9]+/g, "-")
+		.replace(/^-+|-+$/g, "")
+		.slice(0, max)
+		.replace(/-+$/g, "");
+	return /^[a-z0-9]/.test(slug) ? slug : "";
+}
+
+/** 复制项的展示名：截断后追加 ` (copy)`。 */
+function withCopySuffix(name: string, max = LIMITS.name): string {
+	const suffix = " (copy)";
+	return `${name.slice(0, max - suffix.length).trimEnd()}${suffix}`;
+}
+
+function isStringArray(value: unknown): value is string[] {
+	return Array.isArray(value) && value.every((item) => typeof item === "string");
+}
+
+/** 校验 `server → 工具名[]` 映射（disabledTools/knownTools 共用）。 */
+function isToolMap(value: unknown): value is Record<string, string[]> {
+	return isPlainObject(value) && Object.values(value).every((tools) => isStringArray(tools));
+}
+
+function isPromptProfile(value: unknown): value is PromptProfile {
+	if (!isPlainObject(value)) return false;
+	return typeof value.id === "string"
+		&& typeof value.name === "string"
+		&& typeof value.description === "string"
+		&& typeof value.body === "string"
+		&& (value.mode === "append" || value.mode === "replace")
+		&& isStringArray(value.tags)
+		&& typeof value.createdAt === "string"
+		&& typeof value.updatedAt === "string"
+		&& (value.deletedAt === undefined || typeof value.deletedAt === "string");
+}
+
+function isPlan(value: unknown): value is Plan {
+	if (!isPlainObject(value)) return false;
+	const skills = value.skills;
+	const mcp = value.mcp;
+	return typeof value.id === "string"
+		&& typeof value.name === "string"
+		&& typeof value.description === "string"
+		&& (value.promptId === null || typeof value.promptId === "string")
+		&& typeof value.createdAt === "string"
+		&& typeof value.updatedAt === "string"
+		&& (value.deletedAt === undefined || typeof value.deletedAt === "string")
+		&& isPlainObject(skills) && isStringArray(skills.enabled) && isStringArray(skills.disabled)
+		&& isPlainObject(mcp) && isStringArray(mcp.servers) && isToolMap(mcp.disabledTools)
+		&& (mcp.knownTools === undefined || isToolMap(mcp.knownTools));
+}
+
+function isScopeLayer(value: unknown): value is ScopeLayer {
+	if (!isPlainObject(value)) return false;
+	return (value.scope === "global" || value.scope === "workspace" || value.scope === "session")
+		&& typeof value.key === "string"
+		&& (value.planId === null || typeof value.planId === "string")
+		&& (value.cwd === undefined || typeof value.cwd === "string")
+		&& isPlainObject(value.overrides)
+		&& typeof value.updatedAt === "string";
+}
+
+function isSkillSettings(value: unknown): value is SkillSettings {
+	if (!isPlainObject(value)) return false;
+	// `openaiSkills` 已废弃；旧文件里可能还有，存在时只做类型宽松校验。
+	if (value.openaiSkills !== undefined && typeof value.openaiSkills !== "boolean") return false;
+	return isStringArray(value.skillRoots)
+		&& isStringArray(value.disabledSkillSources)
+		&& typeof value.updatedAt === "string";
+}
+
+/** 列表排序：最近更新在前，同时间按 id。 */
+function sortByUpdatedDesc<T extends { id: string; updatedAt: string }>(items: T[]): T[] {
+	return items.sort((left, right) => right.updatedAt.localeCompare(left.updatedAt) || left.id.localeCompare(right.id));
+}
+
+/** 从层文件名解析作用域；非法名返回 undefined。 */
+function layerScopeOf(filename: string): Scope | undefined {
+	for (const scope of ["global", "workspace", "session"] as const) {
+		if (filename.startsWith(`${scope}-`)) return scope;
+	}
+	return undefined;
+}
+
+/** 构建能力方案的 MCP 名单：`knownTools` 无输入时省略该键（默认 {} 语义）。 */
+function toMcpSelection(
+	servers: readonly string[],
+	disabledTools: Record<string, string[]> | undefined,
+	knownTools: Record<string, string[]> | undefined,
+): Plan["mcp"] {
+	const mcp: Plan["mcp"] = { servers: [...servers], disabledTools: cloneToolMap(disabledTools) };
+	if (knownTools !== undefined) mcp.knownTools = cloneToolMap(knownTools);
+	return mcp;
+}
+
+/** 提示词/能力方案存储。实例无可变缓存，文件是唯一权威状态。 */
+export class PromptScopeStore {
+	/** 数据目录的绝对路径（只读）。 */
+	readonly dataDir: string;
+	private readonly config: Config;
+
+	constructor(dataDir: string, config: Config) {
+		this.dataDir = resolve(dataDir);
+		this.config = config;
+		ensureDataDir(this.dataDir);
+		this.migrateLegacyLayout();
+	}
+
+	/**
+	 * 迁移 0.2.2 之前的历史命名：`presets/` 目录、层里的 `presetId`、回收站 `preset-*` 引用。
+	 *
+	 * 迁移在构造期完成，之后运行时只认 `plans/`、`planId`、`plan-*`。已是新布局的数据
+	 * 不受影响；单个文件迁移失败时保留原文件并告警，由正常读取路径继续暴露问题。
+	 */
+	private migrateLegacyLayout(): void {
+		const legacyDir = this.dirOf(LEGACY_PRESETS_DIR);
+		const plansDir = this.dirOf(DIRS.plans);
+		if (existsSync(legacyDir)) {
+			for (const entry of readdirSync(legacyDir, { withFileTypes: true })) {
+				if (!entry.isFile() || !entry.name.endsWith(".json")) continue;
+				const source = resolveWithin(legacyDir, entry.name);
+				const target = resolveWithin(plansDir, entry.name);
+				if (existsSync(target)) continue;
+				try {
+					renameSync(source, target);
+				}
+				catch {
+					this.warnCorrupt(source);
+				}
+			}
+			try {
+				rmdirSync(legacyDir);
+			}
+			catch {
+				/* 仍有冲突或非 JSON 文件，保留原目录。 */
+			}
+		}
+
+		for (const file of listJsonFiles(this.dirOf(DIRS.layers))) {
+			const raw = readJson<unknown>(file, undefined);
+			if (!isPlainObject(raw) || !("presetId" in raw)) continue;
+			const next: Record<string, unknown> = { ...raw };
+			if (!("planId" in next)) next.planId = next.presetId;
+			delete next.presetId;
+			try {
+				atomicWriteJson(file, next, this.config.maxBackups, { backupRoot: this.dirOf(DIRS.backups) });
+			}
+			catch {
+				this.warnCorrupt(file);
+			}
+		}
+
+		const trashDir = this.dirOf(DIRS.trash);
+		for (const entry of readdirSync(trashDir, { withFileTypes: true })) {
+			if (!entry.isFile() || !entry.name.startsWith("preset-") || !entry.name.endsWith(".json")) continue;
+			const source = resolveWithin(trashDir, entry.name);
+			const target = resolveWithin(trashDir, `plan-${entry.name.slice("preset-".length)}`);
+			if (existsSync(target)) continue;
+			try {
+				renameSync(source, target);
+			}
+			catch {
+				this.warnCorrupt(source);
+			}
+		}
+	}
+
+	// ---------------------------------------------------------------- 提示词
+
+	/**
+	 * 列出提示词档案。
+	 *
+	 * @param includeDeleted - 为 true 时把回收站中的提示词也并入结果（带 deletedAt）。
+	 */
+	listPrompts(includeDeleted = false): PromptProfile[] {
+		const items = this.readRecords(DIRS.prompts, isPromptProfile).filter((item) => includeDeleted || item.deletedAt === undefined);
+		if (includeDeleted) {
+			const active = new Set(items.map((item) => item.id));
+			for (const entry of this.readTrashEntries()) {
+				if (entry.kind !== "prompt" || active.has(entry.id)) continue;
+				items.push(entry.item as PromptProfile);
+			}
+		}
+		return sortByUpdatedDesc(items);
+	}
+
+	/** 按 ID 读取提示词档案；不存在（或已在回收站）抛 not-found。 */
+	getPrompt(id: string): PromptProfile {
+		const item = this.getRecord(DIRS.prompts, assertSlug(id, "id"), isPromptProfile, "提示词");
+		if (item.deletedAt !== undefined) throw new StoreError("not-found", `提示词已在回收站：${id}`);
+		return item;
+	}
+
+	/** 新建提示词档案；ID 由名称生成并保证唯一。 */
+	createPrompt(input: PromptInput): PromptProfile {
+		this.assertWritable();
+		const clean = validatePromptInput(input);
+		const id = this.allocateId(DIRS.prompts, clean.name, "prompt");
+		const timestamp = nowIso();
+		const item: PromptProfile = {
+			id,
+			name: clean.name,
+			description: clean.description ?? "",
+			body: clean.body,
+			mode: clean.mode ?? "append",
+			tags: clean.tags !== undefined ? [...clean.tags] : [],
+			createdAt: timestamp,
+			updatedAt: timestamp,
+		};
+		this.writeJson(this.recordFile(DIRS.prompts, id), item);
+		return item;
+	}
+
+	/** 部分更新提示词档案；未提供的字段保持不变。 */
+	updatePrompt(id: string, patch: PromptPatch): PromptProfile {
+		this.assertWritable();
+		const current = this.getPrompt(id);
+		const clean = validatePromptPatch(patch);
+		const item: PromptProfile = {
+			id: current.id,
+			name: clean.name ?? current.name,
+			description: clean.description ?? current.description,
+			body: clean.body ?? current.body,
+			mode: clean.mode ?? current.mode,
+			tags: clean.tags !== undefined ? [...clean.tags] : [...current.tags],
+			createdAt: current.createdAt,
+			updatedAt: nowIso(),
+		};
+		this.writeJson(this.recordFile(DIRS.prompts, current.id), item);
+		return item;
+	}
+
+	/** 复制提示词档案（名称追加 ` (copy)`，ID 重新分配）。 */
+	duplicatePrompt(id: string): PromptProfile {
+		this.assertWritable();
+		const source = this.getPrompt(id);
+		const timestamp = nowIso();
+		const item: PromptProfile = {
+			id: this.allocateId(DIRS.prompts, `${source.id}-copy`, "prompt"),
+			name: withCopySuffix(source.name),
+			description: source.description,
+			body: source.body,
+			mode: source.mode,
+			tags: [...source.tags],
+			createdAt: timestamp,
+			updatedAt: timestamp,
+		};
+		this.writeJson(this.recordFile(DIRS.prompts, item.id), item);
+		return item;
+	}
+
+	/** 软删除提示词：移入回收站，返回带 deletedAt 的快照。 */
+	deletePrompt(id: string): PromptProfile {
+		this.assertWritable();
+		const item = this.getPrompt(id);
+		return this.moveToTrash("prompt", this.recordFile(DIRS.prompts, item.id), item);
+	}
+
+	// ---------------------------------------------------------------- 能力方案
+
+	/** 列出能力方案（不含回收站）。 */
+	listPlans(): Plan[] {
+		return sortByUpdatedDesc(this.readRecords(DIRS.plans, isPlan).filter((item) => item.deletedAt === undefined));
+	}
+
+	/** 按 ID 读取能力方案；不存在抛 not-found。 */
+	getPlan(id: string): Plan {
+		const item = this.getRecord(DIRS.plans, assertSlug(id, "id"), isPlan, "能力方案");
+		if (item.deletedAt !== undefined) throw new StoreError("not-found", `能力方案已在回收站：${id}`);
+		return item;
+	}
+
+	/**
+	 * 保存能力方案：无 id=新建；有 id=整份替换（未提供的可选字段回落到默认值）。
+	 */
+	savePlan(input: PlanInput): Plan {
+		this.assertWritable();
+		const clean = validatePlanInput(input);
+		const timestamp = nowIso();
+		const skills = {
+			enabled: [...(clean.skills?.enabled ?? [])],
+			disabled: [...(clean.skills?.disabled ?? [])],
+		};
+		const mcp = toMcpSelection(clean.mcp?.servers ?? [], clean.mcp?.disabledTools, clean.mcp?.knownTools);
+		if (clean.id !== undefined) {
+			const existing = this.getPlan(clean.id);
+			const item: Plan = {
+				id: existing.id,
+				name: clean.name,
+				description: clean.description ?? "",
+				promptId: clean.promptId ?? null,
+				skills,
+				mcp,
+				createdAt: existing.createdAt,
+				updatedAt: timestamp,
+			};
+			this.writeJson(this.recordFile(DIRS.plans, item.id), item);
+			return item;
+		}
+		const item: Plan = {
+			id: this.allocateId(DIRS.plans, clean.name, "plan"),
+			name: clean.name,
+			description: clean.description ?? "",
+			promptId: clean.promptId ?? null,
+			skills,
+			mcp,
+			createdAt: timestamp,
+			updatedAt: timestamp,
+		};
+		this.writeJson(this.recordFile(DIRS.plans, item.id), item);
+		return item;
+	}
+
+	/** 复制能力方案（名称追加 ` (copy)`，ID 重新分配）。 */
+	duplicatePlan(id: string): Plan {
+		this.assertWritable();
+		const source = this.getPlan(id);
+		const timestamp = nowIso();
+		const item: Plan = {
+			id: this.allocateId(DIRS.plans, `${source.id}-copy`, "plan"),
+			name: withCopySuffix(source.name),
+			description: source.description,
+			promptId: source.promptId,
+			skills: { enabled: [...source.skills.enabled], disabled: [...source.skills.disabled] },
+			mcp: {
+				servers: [...source.mcp.servers],
+				disabledTools: cloneToolMap(source.mcp.disabledTools),
+				...(source.mcp.knownTools !== undefined ? { knownTools: cloneToolMap(source.mcp.knownTools) } : {}),
+			},
+			createdAt: timestamp,
+			updatedAt: timestamp,
+		};
+		this.writeJson(this.recordFile(DIRS.plans, item.id), item);
+		return item;
+	}
+
+	/** 软删除能力方案：移入回收站，返回带 deletedAt 的快照。 */
+	deletePlan(id: string): Plan {
+		this.assertWritable();
+		const item = this.getPlan(id);
+		return this.moveToTrash("plan", this.recordFile(DIRS.plans, item.id), item);
+	}
+
+	// ---------------------------------------------------------------- 作用域层
+
+	/** 读取某一层；不存在返回 null。 */
+	getLayer(scopeInput: Scope, keyInput: string): ScopeLayer | null {
+		const scope = validateScope(scopeInput);
+		const { key } = normalizeLayerKey(scope, keyInput);
+		const file = this.layerFile(scope, key);
+		const raw = this.readJsonFile(file);
+		if (raw === undefined) return null;
+		if (!isScopeLayer(raw)) {
+			this.warnCorrupt(file);
+			return null;
+		}
+		return raw;
+	}
+
+	/**
+	 * 写入/替换一层；`updatedAt` 由存储层生成。
+	 *
+	 * @throws StoreError not-found：`planId` 非 null 但能力方案不存在。
+	 */
+	setLayer(input: ScopeLayerInput): ScopeLayer {
+		this.assertWritable();
+		const clean = validateLayerSetInput(input);
+		if (clean.planId !== null && !existsSync(this.recordFile(DIRS.plans, clean.planId))) {
+			throw new StoreError("not-found", `能力方案不存在：${clean.planId}`);
+		}
+		const layer: ScopeLayer = {
+			scope: clean.scope,
+			key: clean.key,
+			planId: clean.planId,
+			...(clean.cwd !== undefined ? { cwd: clean.cwd } : {}),
+			overrides: clean.overrides ?? {},
+			updatedAt: nowIso(),
+		};
+		this.writeJson(this.layerFile(layer.scope, layer.key), layer);
+		return layer;
+	}
+
+	/** 删除一层；返回是否真的删除了文件。 */
+	clearLayer(scopeInput: Scope, keyInput: string): boolean {
+		const scope = validateScope(scopeInput);
+		const { key } = normalizeLayerKey(scope, keyInput);
+		this.assertWritable();
+		const file = this.layerFile(scope, key);
+		if (!existsSync(file)) return false;
+		unlinkSync(file);
+		return true;
+	}
+
+	/** 列出全部作用域层，按 global→workspace→session、同层按 key 排序。 */
+	listLayers(): ScopeLayer[] {
+		const dir = this.dirOf(DIRS.layers);
+		if (!existsSync(dir)) return [];
+		const layers: ScopeLayer[] = [];
+		for (const entry of readdirSync(dir, { withFileTypes: true })) {
+			if (!entry.isFile() || !entry.name.endsWith(".json")) continue;
+			const base = entry.name.slice(0, -".json".length);
+			const scope = layerScopeOf(base);
+			if (scope === undefined) {
+				this.warnCorrupt(resolveWithin(dir, entry.name));
+				continue;
+			}
+			const key = base.slice(scope.length + 1);
+			try {
+				const normalized = normalizeLayerKey(scope, key);
+				if (normalized.key !== key) throw badRequest("层文件名与 key 不一致");
+			}
+			catch {
+				this.warnCorrupt(resolveWithin(dir, entry.name));
+				continue;
+			}
+			const raw = this.readJsonFile(resolveWithin(dir, entry.name));
+			if (!isScopeLayer(raw) || raw.scope !== scope || raw.key !== key) {
+				this.warnCorrupt(resolveWithin(dir, entry.name));
+				continue;
+			}
+			layers.push(raw);
+		}
+		return layers.sort((left, right) => SCOPE_ORDER[left.scope] - SCOPE_ORDER[right.scope] || left.key.localeCompare(right.key));
+	}
+
+	// ---------------------------------------------------------------- 回收站
+
+	/** 列出回收站条目，最近删除在前。 */
+	trashList(): TrashEntry[] {
+		return this.readTrashEntries()
+			.map((entry) => ({
+				ref: entry.ref,
+				kind: entry.kind,
+				id: entry.id,
+				name: entry.item.name,
+				deletedAt: entry.item.deletedAt ?? new Date(entry.stamp).toISOString(),
+			}))
+			.sort((left, right) => right.deletedAt.localeCompare(left.deletedAt) || left.ref.localeCompare(right.ref));
+	}
+
+	/**
+	 * 从回收站恢复对象。
+	 *
+	 * @throws StoreError not-found：快照不存在；conflict：同 ID 活动对象已存在；bad-request：快照损坏。
+	 */
+	trashRestore(ref: string): TrashRestoreResult {
+		const parsed = parseTrashRef(ref);
+		// 只读模式下先拒绝，再判断快照是否存在（锁语义优先于业务 not-found）。
+		this.assertWritable();
+		const file = this.trashFile(parsed.ref);
+		const raw = this.readJsonFile(file);
+		if (raw === undefined) throw new StoreError("not-found", `回收站条目不存在：${parsed.ref}`);
+		if (parsed.kind === "prompt") return this.restorePrompt(parsed.id, file, raw);
+		return this.restorePlan(parsed.id, file, raw);
+	}
+
+	/** 清空回收站；返回删除的条目数。 */
+	trashClear(): number {
+		this.assertWritable();
+		const dir = this.dirOf(DIRS.trash);
+		if (!existsSync(dir)) return 0;
+		let removed = 0;
+		for (const entry of readdirSync(dir, { withFileTypes: true })) {
+			if (!entry.isFile() || !entry.name.endsWith(".json")) continue;
+			unlinkSync(resolveWithin(dir, entry.name));
+			removed += 1;
+		}
+		return removed;
+	}
+
+	// ---------------------------------------------------------------- 技能来源设置
+
+	/** 读取用户级技能来源设置；无文件或文件损坏时返回 null。 */
+	getSkillSettings(): SkillSettings | null {
+		const file = this.settingsFile();
+		const raw = this.readJsonFile(file);
+		if (raw === undefined) return null;
+		if (!isSkillSettings(raw)) {
+			this.warnCorrupt(file);
+			return null;
+		}
+		return raw;
+	}
+
+	/**
+	 * 保存技能来源设置（整份替换）。
+	 *
+	 * @param input - op 原始入参；由 `validateSkillSettingsInput` 做类型、路径与来源标签校验。
+	 */
+	saveSkillSettings(input: unknown): SkillSettings {
+		this.assertWritable();
+		const clean: SkillSettingsInput = validateSkillSettingsInput(input);
+		const item: SkillSettings = { ...clean, updatedAt: nowIso() };
+		this.writeJson(this.settingsFile(), item);
+		return item;
+	}
+
+	// ---------------------------------------------------------------- 数据清理
+
+	/** 清空全部插件数据（保留数据目录与子目录本身）；返回删除的条目数。 */
+	purgeAll(): number {
+		this.assertWritable();
+		let removed = 0;
+		for (const name of [DIRS.prompts, DIRS.plans, LEGACY_PRESETS_DIR, DIRS.layers, DIRS.trash, DIRS.backups, DIRS.sessions]) {
+			const dir = this.dirOf(name);
+			if (!existsSync(dir)) continue;
+			for (const entry of readdirSync(dir, { withFileTypes: true })) {
+				rmSync(resolveWithin(dir, entry.name), { recursive: true, force: true });
+				removed += 1;
+			}
+		}
+		for (const filename of ["state.json", "settings.json"]) {
+			const file = resolveWithin(this.dataDir, filename);
+			if (!existsSync(file)) continue;
+			unlinkSync(file);
+			removed += 1;
+		}
+		return removed;
+	}
+
+	// ---------------------------------------------------------------- 内部实现
+
+	private dirOf(name: string): string {
+		return resolveWithin(this.dataDir, name);
+	}
+
+	private recordFile(dirName: typeof DIRS.prompts | typeof DIRS.plans, id: string): string {
+		return resolveWithin(this.dirOf(dirName), `${id}.json`);
+	}
+
+	private layerFile(scope: Scope, key: string): string {
+		return resolveWithin(this.dirOf(DIRS.layers), `${scope}-${key}.json`);
+	}
+
+	private settingsFile(): string {
+		return resolveWithin(this.dataDir, "settings.json");
+	}
+
+	private trashFile(ref: string): string {
+		return resolveWithin(this.dirOf(DIRS.trash), ref);
+	}
+
+	private assertWritable(): void {
+		if (this.config.locked) {
+			throw new StoreError("locked", "插件处于只读模式（config.locked=true），写操作被拒绝");
+		}
+	}
+
+	/** 读取 JSON；文件存在但损坏时记录警告并返回 undefined。 */
+	private readJsonFile(file: string): unknown {
+		const value = readJson<unknown>(file, undefined);
+		if (value === undefined && existsSync(file)) this.warnCorrupt(file);
+		return value;
+	}
+
+	private warnCorrupt(file: string): void {
+		console.warn(`[prompt-scope] 数据文件损坏，已忽略：${file}`);
+	}
+
+	private readRecords<T extends { id: string }>(dirName: string, guard: (value: unknown) => value is T): T[] {
+		const dir = this.dirOf(dirName);
+		if (!existsSync(dir)) return [];
+		const items: T[] = [];
+		for (const entry of readdirSync(dir, { withFileTypes: true })) {
+			if (!entry.isFile() || !entry.name.endsWith(".json")) continue;
+			const filenameId = entry.name.slice(0, -".json".length);
+			if (!/^[a-z0-9][a-z0-9-]{0,63}$/.test(filenameId)) continue;
+			const raw = this.readJsonFile(resolveWithin(dir, entry.name));
+			if (!guard(raw)) {
+				if (raw !== undefined) this.warnCorrupt(resolveWithin(dir, entry.name));
+				continue;
+			}
+			items.push({ ...raw, id: filenameId });
+		}
+		return items;
+	}
+
+	private getRecord<T>(dirName: string, id: string, guard: (value: unknown) => value is T, label: string): T {
+		const file = this.recordFile(dirName as typeof DIRS.prompts | typeof DIRS.plans, id);
+		const raw = this.readJsonFile(file);
+		if (!guard(raw)) throw new StoreError("not-found", `${label}不存在或已损坏：${id}`);
+		return raw;
+	}
+
+	/** 分配唯一 ID：优先用名称 slug，冲突时追加 -2/-3…，中文名用时间戳兜底。 */
+	private allocateId(dirName: typeof DIRS.prompts | typeof DIRS.plans, preferred: string, prefix: string): string {
+		const isTaken = (id: string): boolean => existsSync(this.recordFile(dirName, id));
+		const fallback = `${prefix}-${Date.now().toString(36)}`;
+		const base = slugify(preferred) || fallback;
+		if (!isTaken(base)) return base;
+		for (let index = 2; index <= 100; index += 1) {
+			const suffix = `-${index}`;
+			const candidate = `${base.slice(0, LIMITS.id - suffix.length).replace(/-+$/g, "")}${suffix}`;
+			if (!isTaken(candidate)) return candidate;
+		}
+		for (let attempt = 0; attempt < 10; attempt += 1) {
+			const candidate = `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+			if (!isTaken(candidate)) return candidate;
+		}
+		throw new StoreError("conflict", "无法分配唯一 ID");
+	}
+
+	/**
+	 * 写 JSON：原子写入（tmp+rename），写前由 `storage.atomicWriteJson` 备份到
+	 * `dataDir/backups/<path-hash>/` 并保留最近 `config.maxBackups` 份。
+	 */
+	private writeJson(file: string, value: unknown): void {
+		this.assertWritable();
+		atomicWriteJson(file, value, this.config.maxBackups, { backupRoot: this.dirOf(DIRS.backups) });
+	}
+
+	/** 读取回收站快照。 */
+	private readTrashEntries(): Array<{ ref: string; kind: TrashKind; id: string; stamp: number; item: PromptProfile | Plan }> {
+		const dir = this.dirOf(DIRS.trash);
+		if (!existsSync(dir)) return [];
+		const entries: Array<{ ref: string; kind: TrashKind; id: string; stamp: number; item: PromptProfile | Plan }> = [];
+		for (const entry of readdirSync(dir, { withFileTypes: true })) {
+			if (!entry.isFile() || !entry.name.endsWith(".json")) continue;
+			let parsed: ReturnType<typeof parseTrashRef>;
+			try {
+				parsed = parseTrashRef(entry.name);
+			}
+			catch {
+				this.warnCorrupt(resolveWithin(dir, entry.name));
+				continue;
+			}
+			const raw = this.readJsonFile(resolveWithin(dir, entry.name));
+			const item = parsed.kind === "prompt"
+				? (isPromptProfile(raw) ? raw : undefined)
+				: (isPlan(raw) ? raw : undefined);
+			if (item === undefined || item.id !== parsed.id) {
+				if (raw !== undefined) this.warnCorrupt(resolveWithin(dir, entry.name));
+				continue;
+			}
+			entries.push({ ref: parsed.ref, kind: parsed.kind, id: parsed.id, stamp: parsed.stamp, item });
+		}
+		return entries;
+	}
+
+	/** 生成回收站文件名（同毫秒冲突时递增时间戳）。 */
+	private allocateTrashRef(kind: TrashKind, id: string): string {
+		let stamp = Date.now();
+		for (;;) {
+			const ref = `${kind}-${id}-${stamp}.json`;
+			if (!existsSync(this.trashFile(ref))) return ref;
+			stamp += 1;
+		}
+	}
+
+	/** 软删除：写回收站快照后删除活动文件。 */
+	private moveToTrash<T extends PromptProfile | Plan>(kind: TrashKind, file: string, item: T): T {
+		this.assertWritable();
+		const snapshot = { ...item, deletedAt: nowIso() } as T;
+		this.writeJson(this.trashFile(this.allocateTrashRef(kind, item.id)), snapshot);
+		unlinkSync(file);
+		return snapshot;
+	}
+
+	private restorePrompt(id: string, trashFile: string, raw: unknown): TrashRestoreResult {
+		if (!isPromptProfile(raw) || raw.id !== id) throw badRequest("回收站提示词快照已损坏");
+		const target = this.recordFile(DIRS.prompts, id);
+		if (existsSync(target)) throw new StoreError("conflict", `同 ID 的提示词仍在数据目录中：${id}`);
+		const clean = validatePromptInput({
+			name: raw.name,
+			description: raw.description,
+			body: raw.body,
+			mode: raw.mode,
+			tags: raw.tags,
+		});
+		const item: PromptProfile = {
+			id,
+			name: clean.name,
+			description: clean.description ?? "",
+			body: clean.body,
+			mode: clean.mode ?? "append",
+			tags: clean.tags !== undefined ? [...clean.tags] : [],
+			createdAt: raw.createdAt,
+			updatedAt: nowIso(),
+		};
+		this.writeJson(target, item);
+		unlinkSync(trashFile);
+		return { kind: "prompt", item };
+	}
+
+	private restorePlan(id: string, trashFile: string, raw: unknown): TrashRestoreResult {
+		if (!isPlan(raw) || raw.id !== id) throw badRequest("回收站能力方案快照已损坏");
+		const target = this.recordFile(DIRS.plans, id);
+		if (existsSync(target)) throw new StoreError("conflict", `同 ID 的能力方案仍在数据目录中：${id}`);
+		const clean = validatePlanInput({
+			name: raw.name,
+			description: raw.description,
+			promptId: raw.promptId,
+			skills: raw.skills,
+			mcp: raw.mcp,
+		});
+		const item: Plan = {
+			id,
+			name: clean.name,
+			description: clean.description ?? "",
+			promptId: clean.promptId ?? null,
+			skills: { enabled: [...(clean.skills?.enabled ?? [])], disabled: [...(clean.skills?.disabled ?? [])] },
+			mcp: toMcpSelection(clean.mcp?.servers ?? [], clean.mcp?.disabledTools, clean.mcp?.knownTools),
+			createdAt: raw.createdAt,
+			updatedAt: nowIso(),
+		};
+		this.writeJson(target, item);
+		unlinkSync(trashFile);
+		return { kind: "plan", item };
+	}
+}

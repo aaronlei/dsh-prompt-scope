@@ -1,155 +1,167 @@
 /**
- * 本地 HTTP 路由骨架。
+ * 本地 HTTP 路由。
  *
- * 门禁不是可选项：
- *   1. `x-dsh-plugin` 固定 header，挡住普通网页的跨站请求；
- *   2. 宿主 `connection.admit（req）`：Host 必须是回环地址（防 DNS rebinding）
- *      且请求携带浏览器会话 cookie。
+ * 走宿主的 `connection.fetch` 精确 Fetch 路由：请求已经过 `/api` 共享通道的
+ * Host/Origin 校验与浏览器 cookie 认证，只有 owner principal 能到达这里。
+ * 因此本插件不再重复实现门禁；请求体与 op 参数仍需自行校验。
  *
- * 门禁通过后按 `op` 分发；未知 op 返回 404，入参错误返回 400，内部错误返回 500。
+ * 协议：`POST /api/prompt-scope`，body `{ op, args? }`，响应
+ * `{ ok: true, ... }` / `{ ok: false, code, error }`。
  *
  * @module dsh-prompt-scope/http
  */
-import type { Context } from "@deepseek-ai/cordis";
-import type { Config } from "./config.ts";
+import { errorMessage } from "./runtime/util.ts";
 
-/** 插件 id，同时作为路由的 header 门禁值。 */
+/** 插件 id，同时用于诊断与路由归属。 */
 export const PLUGIN_ID = "dsh-prompt-scope";
 
 /** 路由路径。 */
 export const ROUTE = "/api/prompt-scope";
 
-/** 请求体大小上限：管理面板的 JSON 不会超过它。 */
+/** 请求体上限：管理面板的 JSON 不会超过它。 */
 const MAX_BODY_BYTES = 1024 * 1024;
 
-/** 宿主 webServer 的最小形状（只声明本插件用到的部分）。 */
-export interface WebServerLike {
-	register(options: {
-		kind: "exact";
-		path: string;
-		handler: (req: IncomingRequest, res: ServerResponseLike) => void | Promise<void>;
-	}): () => void;
+/** 单个 op 的处理函数。 */
+export type OpHandler = (args: Record<string, unknown>) => unknown | Promise<unknown>;
+
+/** op 注册表：Host 各模块在自己的作用域里登记 op。 */
+export interface OpRegistry {
+	/** 注册一个 op；名字非法或重复注册抛错。 */
+	register(op: string, handler: OpHandler): void;
+	/** 取一个 op；未注册返回 undefined。 */
+	get(op: string): OpHandler | undefined;
+	/** 已注册 op 列表（排序后）。 */
+	list(): string[];
 }
 
-/** 最小请求形状。 */
-export interface IncomingRequest {
-	method?: string;
-	headers?: Record<string, string | string[] | undefined>;
-	on(event: "data" | "end" | "error", listener: (chunk?: unknown) => void): void;
-	destroy?: () => void;
+/** 业务错误：`code` 原样返回给 Client，HTTP 状态仍为 200。 */
+export class OpError extends Error {
+	/** 稳定的业务错误码。 */
+	readonly code: string;
+
+	constructor(code: string, message: string) {
+		super(message);
+		this.name = "OpError";
+		this.code = code;
+	}
 }
 
-/** 最小响应形状。 */
-export interface ServerResponseLike {
-	writeHead(status: number, headers: Record<string, string>): void;
-	end(body?: string): void;
+/** 建一个空的 op 注册表。 */
+export function createOpRegistry(): OpRegistry {
+	const handlers = new Map<string, OpHandler>();
+	return {
+		register(op, handler) {
+			if (!/^[a-z][a-z0-9]*(?:\.[a-z][a-z0-9-]*)*$/.test(op)) {
+				throw new Error(`[prompt-scope] 非法 op 名：${op}`);
+			}
+			if (handlers.has(op)) throw new Error(`[prompt-scope] op 重复注册：${op}`);
+			handlers.set(op, handler);
+		},
+		get: (op) => handlers.get(op),
+		list: () => [...handlers.keys()].sort(),
+	};
+}
+
+/** 宿主 Fetch 路由的最小形状。 */
+interface FetchRouteLike {
+	path: string;
+	methods: readonly string[];
+	requestBody: "buffered" | "streaming";
+	fetch: (request: Request) => Promise<Response>;
+}
+
+/** 宿主 `connection` 服务的最小形状。 */
+export interface ConnectionLike {
+	fetch: {
+		register(route: FetchRouteLike): (() => Promise<void> | void) | Promise<() => Promise<void> | void>;
+	};
 }
 
 /** 路由依赖。 */
 export interface RouteDeps {
-	/** 数据目录的只读信息（ping 回显用）。 */
-	dataDir: string;
-	/** 插件配置。 */
-	config: Config;
-	/** 宿主连接门禁；未提供时退化为仅校验 header。 */
-	admit?: (req: IncomingRequest) => Promise<{ ok?: boolean; error?: string } | undefined> | { ok?: boolean; error?: string } | undefined;
+	/** 宿主 connection 服务（门禁由共享 /api 通道承担）。 */
+	connection: ConnectionLike;
+	/** 全部 op。 */
+	ops: OpRegistry;
+	/** 插件 logger。 */
+	logger: { warn(message: string): void };
+	/** 附加到 ping 响应的诊断信息。 */
+	info?: () => Record<string, unknown>;
 }
 
-/** 路由 op 处理表；后续按需求书逐个补充。 */
-type OpHandler = (args: Record<string, unknown>) => unknown | Promise<unknown>;
-
-/** 读取请求体并解析 JSON。 */
-function readBody(req: IncomingRequest): Promise<Record<string, unknown>> {
-	return new Promise((resolve, reject) => {
-		const chunks: Buffer[] = [];
-		let size = 0;
-		req.on("data", (chunk) => {
-			const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk));
-			size += buffer.length;
-			if (size > MAX_BODY_BYTES) {
-				reject(new Error("请求体过大"));
-				return;
-			}
-			chunks.push(buffer);
-		});
-		req.on("end", () => {
-			const text = Buffer.concat(chunks).toString("utf8").trim();
-			if (text === "") return resolve({});
-			try {
-				resolve(JSON.parse(text) as Record<string, unknown>);
-			}
-			catch (error) {
-				reject(new Error(`请求体不是合法 JSON：${String((error as Error).message)}`));
-			}
-		});
-		req.on("error", (error) => reject(error instanceof Error ? error : new Error(String(error))));
+/** 构造 JSON 响应。 */
+function jsonResponse(status: number, payload: unknown): Response {
+	return new Response(JSON.stringify(payload), {
+		status,
+		headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" },
 	});
+}
+
+/** 从错误对象取业务码。 */
+function errorCode(error: unknown): string | undefined {
+	const code = (error as { code?: unknown } | null)?.code;
+	return typeof code === "string" ? code : undefined;
 }
 
 /**
  * 注册路由。
  *
- * @param ctx - 提供 `webServer` 的上下文。
- * @param deps - 数据目录、配置与门禁。
+ * @param deps - connection 服务、op 表与诊断信息。
  * @returns 路由的 disposer。
  */
-export function registerRoute(ctx: Context, deps: RouteDeps): () => void {
-	const ops: Record<string, OpHandler> = {
-		/** 连通性与版本探针。 */
-		ping: () => ({
-			ok: true,
-			plugin: PLUGIN_ID,
-			dataDir: deps.dataDir,
-			promptMode: deps.config.promptMode,
-		}),
-	};
-	const webServer = (ctx as unknown as { webServer: WebServerLike }).webServer;
-	return webServer.register({
-		kind: "exact",
+export function registerRoute(deps: RouteDeps): () => void {
+	const route: FetchRouteLike = {
 		path: ROUTE,
-		handler: async (req, res) => {
-			const send = (status: number, payload: unknown): void => {
-				res.writeHead(status, { "content-type": "application/json" });
-				res.end(JSON.stringify(payload));
-			};
-			const header = (name: string): string => {
-				const value = req.headers?.[name];
-				return Array.isArray(value) ? (value[0] ?? "") : (value ?? "");
-			};
-			if (String(req.method ?? "POST").toUpperCase() !== "POST") {
-				return send(405, { ok: false, error: "method not allowed" });
+		methods: ["POST"],
+		requestBody: "buffered",
+		fetch: async (request) => {
+			const text = await request.text();
+			if (text.length > MAX_BODY_BYTES) {
+				return jsonResponse(413, { ok: false, code: "body-too-large", error: "请求体过大" });
 			}
-			if (header("x-dsh-plugin") !== PLUGIN_ID) {
-				return send(403, { ok: false, error: "missing plugin gate header" });
-			}
-			if (deps.admit !== undefined) {
-				const verdict = await deps.admit(req);
-				if (verdict?.ok === false) {
-					return send(403, { ok: false, error: verdict.error ?? "调用方不是本机所有者身份" });
-				}
-			}
-			let payload: Record<string, unknown>;
+			let payload: unknown;
 			try {
-				payload = await readBody(req);
+				payload = text.trim() === "" ? {} : JSON.parse(text);
 			}
 			catch (error) {
-				return send(400, { ok: false, error: String((error as Error).message) });
+				return jsonResponse(400, { ok: false, code: "bad-json", error: `请求体不是合法 JSON：${errorMessage(error)}` });
 			}
-			const op = String(payload.op ?? "");
-			const handler = ops[op];
-			if (handler === undefined) {
-				return send(404, { ok: false, error: `unknown op: ${op}` });
+			if (payload === null || typeof payload !== "object" || Array.isArray(payload)) {
+				return jsonResponse(400, { ok: false, code: "bad-request", error: "请求体必须是对象" });
 			}
-			const args = (payload.args !== null && typeof payload.args === "object" && !Array.isArray(payload.args))
-				? payload.args as Record<string, unknown>
+			const body = payload as { op?: unknown; args?: unknown };
+			const op = typeof body.op === "string" ? body.op : "";
+			if (op === "") {
+				return jsonResponse(400, { ok: false, code: "bad-request", error: "缺少 op" });
+			}
+			const args = body.args !== null && typeof body.args === "object" && !Array.isArray(body.args)
+				? body.args as Record<string, unknown>
 				: {};
+			if (op === "ping") {
+				return jsonResponse(200, { ok: true, plugin: PLUGIN_ID, ...(deps.info?.() ?? {}) });
+			}
+			const handler = deps.ops.get(op);
+			if (handler === undefined) {
+				return jsonResponse(404, { ok: false, code: "unknown-op", error: `未知 op：${op}` });
+			}
 			try {
 				const result = await handler(args);
-				return send(200, { ok: true, ...(result as Record<string, unknown> | undefined) });
+				return jsonResponse(200, { ok: true, ...(result as Record<string, unknown> | undefined) });
 			}
 			catch (error) {
-				return send(500, { ok: false, error: String((error as Error).message ?? error) });
+				const code = errorCode(error);
+				if (code !== undefined) {
+					return jsonResponse(200, { ok: false, code, error: errorMessage(error) });
+				}
+				deps.logger.warn(`[prompt-scope] op ${op} 失败：${errorMessage(error)}`);
+				return jsonResponse(500, { ok: false, code: "internal", error: errorMessage(error) });
 			}
 		},
-	});
+	};
+	const dispose = deps.connection.fetch.register(route);
+	return () => {
+		void Promise.resolve(dispose)
+			.then((release) => release())
+			.catch((error: unknown) => deps.logger.warn(`[prompt-scope] 路由卸载失败：${errorMessage(error)}`));
+	};
 }

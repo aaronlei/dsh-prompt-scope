@@ -28,6 +28,10 @@ export default defineConfig([
 		dts: false,
 		clean: false,
 		sourcemap: false,
+		// 宿主提供的 @deepseek-ai/* 服务包必须保持 external：由安装它的 profile/宿主解析。
+		deps: {
+			neverBundle: [/^@deepseek-ai\//],
+		},
 		outputOptions: {
 			entryFileNames: "index.js"
 		}

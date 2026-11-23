@@ -1,15 +1,19 @@
 /**
- * lib/client.js 产物契约校验（stub 环境，无需真实 dsh web）。
+ * lib/client.js 产物契约校验（stub 环境，无需真实 dsh web / 完整 React 运行时）。
  *
  * 覆盖：
- *   1. bundle 以 `window.__ModuleLoader__.load` 交接，id 等于包名；
- *   2. 导出 `apply` 与 `inject`；
- *   3. `apply` 注册 locale 字典与 `plugins.bundle.config` 槽位，key 等于包名；
- *   4. summary 视图返回文案，page 视图返回可渲染节点。
+ *   1. bundle 以 `window.__ModuleLoader__.load` 交接，id 等于包名，只 require baseline；
+ *   2. 导出 `apply` / `inject`，模块体无副作用（加载时不注入样式、不注册槽位）；
+ *   3. `apply` 注册 locale 字典与三个槽位（plugins.bundle.config、conversation.input.left、
+ *      shell.overlay），注册键与包名一致；
+ *   4. zh/en 字典 key 集合完全一致；
+ *   5. summary 视图返回文案，page / 设置页 / 输入框按钮返回可渲染节点；
+ *   6. `src/client/**` 不含开发机绝对路径、不 import 非 baseline 的客户端模块。
  *
  * 运行：pnpm run test:client（先 tsdown 构建）。
  */
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
+import { join } from "node:path";
 
 // --- fake react / jsx-runtime -------------------------------------------------
 const fakeReact = {
@@ -22,20 +26,25 @@ const fakeReact = {
 const fakeJsx = (type, props, key) => ({ $$type: "jsx", type, props, key });
 const fakeJsxs = fakeJsx;
 
+/** loader 加载前不应发生的 DOM 副作用计数。 */
+let styleAppended = 0;
 globalThis.window = {};
 globalThis.document = {
-	createElement: () => ({ dataset: {}, textContent: "" }),
-	head: { appendChild: () => {} },
+	createElement: () => ({ dataset: {}, textContent: "", parentNode: null }),
+	head: { appendChild: () => { styleAppended += 1; } },
 	querySelector: () => null,
 };
 
 // --- load the bundle ----------------------------------------------------------
-const packageJson = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
-const source = readFileSync(new URL("../lib/client.js", import.meta.url), "utf8");
+const root = new URL("..", import.meta.url).pathname;
+const packageJson = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
+const source = readFileSync(join(root, "lib", "client.js"), "utf8");
 let captured = null;
+const requiredModules = new Set();
 globalThis.window.__ModuleLoader__ = {
 	load({ id, factory }) {
 		const require = (spec) => {
+			requiredModules.add(spec);
 			if (spec === "react") return fakeReact;
 			if (spec === "react/jsx-runtime") return { jsx: fakeJsx, jsxs: fakeJsxs };
 			throw new Error(`unexpected require: ${spec}`);
@@ -45,52 +54,138 @@ globalThis.window.__ModuleLoader__ = {
 };
 new Function(source)();
 
+if (captured === null) throw new Error("bundle did not call window.__ModuleLoader__.load");
+if (styleAppended !== 0) throw new Error("模块体存在样式注入副作用（应在 apply() 内注入）");
+
 // --- assertions ---------------------------------------------------------------
 const { id, exports } = captured;
+const name = packageJson.name;
 console.log(`module id: ${id}`);
-if (id !== packageJson.name) throw new Error(`loader id ${id} !== package name ${packageJson.name}`);
+if (id !== name) throw new Error(`loader id ${id} !== package name ${name}`);
 if (typeof exports.apply !== "function") throw new Error("apply export missing");
 if (!Array.isArray(exports.inject)) throw new Error("inject export missing");
+for (const service of ["slots", "locale"]) {
+	if (!exports.inject.includes(service)) throw new Error(`inject missing service: ${service}`);
+}
+const baseline = new Set(["react", "react/jsx-runtime"]);
+for (const spec of requiredModules) {
+	if (!baseline.has(spec)) throw new Error(`bundle requires non-baseline module: ${spec}`);
+}
 
 const effects = [];
-let dictionaries = null;
-let registered = null;
+const disposers = [];
+const dictionaries = {};
+const waiting = [];
+const registrations = [];
 const ctx = {
 	effect(fn, label) {
 		effects.push(label);
-		fn();
+		const dispose = fn();
+		if (typeof dispose === "function") disposers.push(dispose);
 	},
 	locale: {
 		register(ns, dicts) {
-			dictionaries = { ns, dicts };
+			dictionaries[ns] = dicts;
+		},
+		bind(ns) {
+			return (key, params) => {
+				const template = dictionaries[ns]?.zh?.[key] ?? key;
+				if (params === undefined) return template;
+				return String(template).replace(/\{(\w+)\}/g, (match, field) => (field in params ? String(params[field]) : match));
+			};
 		},
 	},
 	slots: {
-		inject(name, fn) {
-			if (name !== "plugins.bundle.config") throw new Error(`inject waits on wrong slot: ${name}`);
+		inject(slotName, fn) {
+			if (!waiting.includes(slotName)) waiting.push(slotName);
 			fn();
 		},
 		register(options, component) {
-			registered = { options, component };
+			registrations.push({ options, component });
+			return () => {};
 		},
 	},
 };
 exports.apply(ctx);
 
-if (registered === null) throw new Error("plugins.bundle.config entry was not registered");
-if (registered.options.name !== "plugins.bundle.config") throw new Error(`wrong slot: ${registered.options.name}`);
-if (registered.options.key !== packageJson.name) throw new Error(`wrong slot key: ${registered.options.key}`);
-if (dictionaries === null || dictionaries.ns !== "dshPromptScope") throw new Error("locale namespace not registered");
+// locale：命名空间、双语言、key 集合一致
+const namespace = "dshPromptScope";
+const dicts = dictionaries[namespace];
+if (dicts === undefined) throw new Error(`locale namespace not registered: ${namespace}`);
 for (const language of ["zh", "en"]) {
-	if (dictionaries.dicts[language] === undefined) throw new Error(`missing locale: ${language}`);
+	if (dicts[language] === undefined) throw new Error(`missing locale: ${language}`);
+	for (const [key, value] of Object.entries(dicts[language])) {
+		if (typeof value !== "string" || value.trim() === "") throw new Error(`locale ${language}.${key} is empty`);
+	}
+}
+const zhKeys = Object.keys(dicts.zh).sort();
+const enKeys = Object.keys(dicts.en).sort();
+if (zhKeys.length === 0) throw new Error("zh dictionary is empty");
+if (JSON.stringify(zhKeys) !== JSON.stringify(enKeys)) {
+	const onlyZh = zhKeys.filter((key) => !enKeys.includes(key));
+	const onlyEn = enKeys.filter((key) => !zhKeys.includes(key));
+	throw new Error(`locale keys mismatch; zh-only=${onlyZh.join(",")} en-only=${onlyEn.join(",")}`);
 }
 
-const t = (key) => dictionaries.dicts.zh[key] ?? dictionaries.dicts.en[key] ?? key;
-const summary = registered.component({ t, view: "summary" });
+// 槽位注册：名称、注册键、locale 命名空间
+const requiredSlots = ["conversation.input.left", "shell.overlay", "plugins.bundle.config"];
+const bySlot = new Map(registrations.map((entry) => [entry.options.name, entry]));
+for (const slotName of requiredSlots) {
+	if (!bySlot.has(slotName)) throw new Error(`slot not registered: ${slotName}`);
+}
+for (const [slotName, entry] of bySlot) {
+	if (entry.options.locale !== namespace) throw new Error(`slot ${slotName} locale mismatch`);
+}
+const idSlots = ["conversation.input.left", "shell.overlay"];
+for (const slotName of idSlots) {
+	const entry = bySlot.get(slotName);
+	if (entry.options.id !== name) throw new Error(`slot ${slotName} id=${String(entry.options.id)} !== ${name}`);
+}
+const cardEntry = bySlot.get("plugins.bundle.config");
+if (cardEntry.options.key !== name) throw new Error(`plugins.bundle.config key=${String(cardEntry.options.key)} !== ${name}`);
+for (const slotName of requiredSlots) {
+	if (!waiting.includes(slotName)) throw new Error(`slots.inject not waiting on: ${slotName}`);
+}
+
+// 样式注入发生在 apply() 内
+if (styleAppended !== 1) throw new Error(`expected exactly one style injection, got ${styleAppended}`);
+if (effects.length === 0) throw new Error("no effects registered");
+
+// 组件可渲染性
+const t = (key, params) => {
+	const template = dicts.zh[key] ?? dicts.en[key] ?? key;
+	if (params === undefined) return template;
+	return String(template).replace(/\{(\w+)\}/g, (match, field) => (field in params ? String(params[field]) : match));
+};
+const summary = cardEntry.component({ t, view: "summary" });
 if (typeof summary !== "string" || summary.length === 0) throw new Error("summary view must return text");
-const page = registered.component({ t, view: "page" });
-if (page.$$type !== "jsx") throw new Error("page view must return a renderable node");
+const cardPage = cardEntry.component({ t, view: "page" });
+if (cardPage.$$type !== "jsx") throw new Error("card page view must return a renderable node");
+const trigger = bySlot.get("conversation.input.left").component({ t, sessionId: "session-1" });
+if (trigger.$$type !== "jsx") throw new Error("conversation.input.left must return a renderable node");
+const overlayClosed = bySlot.get("shell.overlay").component({ t });
+if (overlayClosed !== null) throw new Error("shell.overlay must render null while no session panel is open");
+
+// 源码约束：无开发机绝对路径、不 import 非 baseline 客户端模块
+const sourceFiles = [];
+const walk = (dir) => {
+	for (const entry of readdirSync(dir, { withFileTypes: true })) {
+		const full = join(dir, entry.name);
+		if (entry.isDirectory()) walk(full);
+		else if (/\.(?:ts|tsx)$/.test(entry.name)) sourceFiles.push(full);
+	}
+};
+walk(join(root, "src", "client"));
+for (const file of sourceFiles) {
+	const text = readFileSync(file, "utf8");
+	if (/\/(?:root|home|Users)\//.test(text)) throw new Error(`${file} 含开发机绝对路径`);
+	if (/complete:\s*true/.test(text)) throw new Error(`${file} 不应默认使用 complete: true`);
+	if (/from\s+["']react-dom/.test(text)) throw new Error(`${file} 不允许 import react-dom`);
+	if (/from\s+["']@deepseek-ai\//.test(text)) throw new Error(`${file} 不允许 import @deepseek-ai/* 客户端包`);
+}
 
 console.log(`effects: ${effects.join(" | ")}`);
+console.log(`slots: ${requiredSlots.join(", ")}`);
+console.log(`locale keys: ${zhKeys.length}`);
 console.log("summary:", summary);
 console.log("ALL CHECKS PASSED");

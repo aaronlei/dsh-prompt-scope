@@ -1,0 +1,6 @@
+{
+  "name": "dsh-prompt-scope-acceptance-fixtures",
+  "private": true,
+  "type": "module",
+  "description": "仅用于 scripts/acceptance 的真机验收夹具，不属于发布包；独立 package.json 用于阻断 client-modules 把夹具行归到 dsh-prompt-scope 包。"
+}

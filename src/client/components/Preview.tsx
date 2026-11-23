@@ -1,0 +1,168 @@
+/**
+ * 最终提示词预览。
+ *
+ * 数据来自 Host 的真实装配结果（`preview.prompt`），UI 不做本地推断：按装配顺序展示
+ * 段落名、order、来源、字数与 token 估算，并给出渲染全文与一键复制。既可用于会话面板
+ * （`sessionId`），也可用于提示词库（`promptId` / `append`）。
+ *
+ * @module dsh-prompt-scope/client/components/Preview
+ */
+import { useCallback } from "react";
+import type { ReactNode } from "react";
+import { previewPrompt } from "../api.ts";
+import type { PreviewResult, Translate } from "../types.ts";
+import { Button, Loading, Modal, copyText, failureText, useAsync, useToast } from "./shared.tsx";
+
+/** 预览弹窗 props。 */
+export interface PreviewProps {
+	/** 取文案。 */
+	t: Translate;
+	/** 弹窗开关。 */
+	open: boolean;
+	/** 关闭回调。 */
+	onClose: () => void;
+	/** 按会话预览（与 `promptId` 二选一）。 */
+	sessionId?: string;
+	/** 按提示词档案预览。 */
+	promptId?: string;
+	/** 额外追加的预览文本。 */
+	append?: string;
+	/** 标题里的对象名，便于区分。 */
+	subject?: string;
+}
+
+/** 单段落来源徽标：本插件注入的段落标注可编辑来源。 */
+function sourceLabel(t: Translate, source: string, readOnly: boolean | undefined): string {
+	return readOnly === true ? source : `${source} · ${t("preview.pluginSection")}`;
+}
+
+/** 段落表：名称/顺序/来源/字数/token。 */
+function SectionTable(props: { t: Translate; sections: PreviewResult["sections"] }): ReactNode {
+	const { t, sections } = props;
+	if (sections.length === 0) return <div className="dps-muted">{t("preview.emptySections")}</div>;
+	return (
+		<div className="dps-tableWrap">
+			<table className="dps-table">
+				<thead>
+					<tr>
+						<th>{t("preview.order")}</th>
+						<th>{t("preview.section")}</th>
+						<th>{t("preview.source")}</th>
+						<th>{t("preview.chars")}</th>
+						<th>{t("preview.tokens")}</th>
+					</tr>
+				</thead>
+				<tbody>
+					{sections.map((section, index) => (
+						<tr key={`${index}-${section.name}`}>
+							<td className="dps-mono">{String(section.order)}</td>
+							<td>
+								<span className="dps-sectionName">{section.name}</span>
+								{section.enabled === false ? <span className="dps-faint"> · {t("preview.disabled")}</span> : null}
+							</td>
+							<td>{sourceLabel(t, section.source, section.readonly)}</td>
+							<td className="dps-mono">{String(section.chars)}</td>
+							<td className="dps-mono">{String(section.tokens)}</td>
+						</tr>
+					))}
+				</tbody>
+			</table>
+		</div>
+	);
+}
+
+/** 段落文本明细（Host 返回 text 时才展示，最多逐段显示）。 */
+function SectionTexts(props: { t: Translate; sections: PreviewResult["sections"] }): ReactNode {
+	const withText = props.sections.filter((section) => section.text !== undefined);
+	if (withText.length === 0) return null;
+	return (
+		<div className="dps-sectionList">
+			{withText.map((section, index) => (
+				<div
+					key={`${index}-${section.name}`}
+					className={section.enabled === false ? "dps-sectionRow dps-sectionRowOff" : "dps-sectionRow"}
+				>
+					<div className="dps-sectionHead">
+						<span className="dps-sectionName">{section.name}</span>
+						<span className="dps-sectionMeta">
+							<span>#{String(section.order)}</span>
+							<span>{section.source}</span>
+							<span>{props.t("preview.chars")}: {String(section.chars)}</span>
+						</span>
+					</div>
+					<pre className="dps-sectionText">{section.text}</pre>
+				</div>
+			))}
+		</div>
+	);
+}
+
+/** 预览弹窗。 */
+export function Preview(props: PreviewProps): ReactNode {
+	const { t, open, onClose, sessionId, promptId, append } = props;
+	const [toast, showToast] = useToast();
+	const load = useCallback(async (): Promise<PreviewResult | undefined> => {
+		if (!open) return undefined;
+		const result = await previewPrompt({
+			...(sessionId === undefined ? {} : { sessionId }),
+			...(promptId === undefined ? {} : { promptId }),
+			...(append === undefined ? {} : { append }),
+		});
+		if (!result.ok) throw new Error(failureText(result, t));
+		return result;
+	}, [open, sessionId, promptId, append, t]);
+	const state = useAsync(load, [load]);
+	const title = props.subject === undefined ? t("preview.title") : `${t("preview.title")} — ${props.subject}`;
+
+	const copyRendered = (): void => {
+		const rendered = state.data?.rendered;
+		if (rendered === undefined) return;
+		copyText(rendered).then(
+			() => showToast(t("copied")),
+			() => showToast(t("copyFailed")),
+		);
+	};
+
+	return (
+		<Modal
+			open={open}
+			title={title}
+			onClose={onClose}
+			footer={(
+				<>
+					<Button onClick={state.reload} disabled={state.loading}>{t("preview.refresh")}</Button>
+					<Button variant="primary" onClick={copyRendered} disabled={state.data === undefined}>
+						{t("preview.copyRendered")}
+					</Button>
+					<Button onClick={onClose}>{t("close")}</Button>
+				</>
+			)}
+		>
+			<div className="dps-root">
+				{state.loading ? <Loading t={t} /> : null}
+				{state.error === undefined ? null : <div className="dps-error" role="alert">{state.error}</div>}
+				{state.data === undefined ? null : (
+					<div className="dps-stack">
+						<div className="dps-previewMeta">
+							<span>{t("preview.summary", { count: state.data.sections.length, tokens: state.data.tokens })}</span>
+							<span>{t("preview.totalTokens", { tokens: state.data.tokens })}</span>
+							<span>{t("preview.totalChars", { chars: state.data.chars ?? state.data.totalChars ?? 0 })}</span>
+						</div>
+						<SectionTable t={t} sections={state.data.sections} />
+						<div>
+							<h4 className="dps-subTitle">{t("preview.rendered")}</h4>
+							<pre className="dps-code">{state.data.rendered === "" ? t("preview.noText") : state.data.rendered}</pre>
+						</div>
+						<details className="dps-details">
+							<summary className="dps-summary">{t("preview.section")}</summary>
+							<div className="dps-detailsBody">
+								<SectionTexts t={t} sections={state.data.sections} />
+							</div>
+						</details>
+					</div>
+				)}
+				{toast === undefined ? null : <div className="dps-toast">{toast}</div>}
+			</div>
+		</Modal>
+	);
+}

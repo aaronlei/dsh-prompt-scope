@@ -1,0 +1,439 @@
+/**
+ * 外部入参校验、错误类型与路径安全。
+ *
+ * 所有来自 HTTP op 的入参都在这里显式校验：未知字段拒绝、长度/数组上限、
+ * ID slug 与路径穿越拒绝。非法输入一律抛 `StoreError`，由路由层映射为可读响应。
+ *
+ * @module dsh-prompt-scope/store/validate
+ */
+import { existsSync, statSync } from "node:fs";
+import { isAbsolute, resolve, sep } from "node:path";
+import type { PromptMode } from "../config.ts";
+import { workspaceKey } from "./merge.ts";
+import type { Overrides, PlanInput, PromptInput, PromptPatch, Scope, ScopeLayerInput, SkillSettingsInput, TrashKind } from "./types.ts";
+
+/** 错误码：路由层据此决定 HTTP 状态与响应体。 */
+export type StoreErrorCode = "bad-request" | "not-found" | "conflict" | "locked";
+
+/** 带业务错误码的统一错误类型。 */
+export class StoreError extends Error {
+	readonly code: StoreErrorCode;
+
+	constructor(code: StoreErrorCode, message: string) {
+		super(message);
+		this.name = "StoreError";
+		this.code = code;
+	}
+}
+
+/** 判断是否为存储层业务错误。 */
+export function isStoreError(error: unknown): error is StoreError {
+	return error instanceof StoreError;
+}
+
+/** 构造 bad-request 错误。 */
+export function badRequest(message: string): StoreError {
+	return new StoreError("bad-request", message);
+}
+
+/** 字段长度与数组上限（`docs/design.md` §2）。 */
+export const LIMITS = {
+	/** ID 最大长度（slug 正则已含上限）。 */
+	id: 64,
+	/** 名称最大长度。 */
+	name: 80,
+	/** 说明最大长度。 */
+	description: 500,
+	/** 提示词正文最大长度。 */
+	body: 200_000,
+	/** 标签个数上限。 */
+	tags: 10,
+	/** 单个标签长度上限。 */
+	tag: 32,
+	/** 临时追加文本长度上限。 */
+	promptAppend: 200_000,
+	/** 名单数组长度上限。 */
+	listItems: 500,
+	/** 名单单项长度上限。 */
+	listItem: 200,
+	/** 回收站引用长度上限。 */
+	trashRef: 256,
+} as const;
+
+/** 合法 ID：kebab-case slug。 */
+const ID_PATTERN = /^[a-z0-9][a-z0-9-]{0,63}$/;
+
+/** workspace 层 key：sha1(cwd) 前 16 位。 */
+const WORKSPACE_KEY_PATTERN = /^[0-9a-f]{16}$/;
+
+/** session 层 key 禁止的字符：路径分隔符、NUL 与其余控制字符。 */
+const SESSION_KEY_FORBIDDEN = /[/\\\u0000-\u001f]/;
+
+/** 回收站文件名（ref）：`<kind>-<id>-<ts>.json`。 */
+const TRASH_REF_PATTERN = /^(prompt|plan)-([a-z0-9][a-z0-9-]{0,63})-(\d{1,20})\.json$/;
+
+/** 是否为普通对象（排除 null 与数组）。 */
+export function isPlainObject(value: unknown): value is Record<string, unknown> {
+	return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/** 断言入参是普通对象。 */
+export function assertRecord(value: unknown, label: string): Record<string, unknown> {
+	if (!isPlainObject(value)) throw badRequest(`${label} 必须是对象`);
+	return value;
+}
+
+/** 拒绝未知字段（`additionalProperties: false`）。 */
+export function assertKnownKeys(record: Record<string, unknown>, allowed: readonly string[], label: string): void {
+	for (const key of Object.keys(record)) {
+		if (!allowed.includes(key)) throw badRequest(`${label} 含未知字段：${key}`);
+	}
+}
+
+/** 断言文本字段，返回原值。 */
+export function assertText(value: unknown, label: string, options: { max: number; min?: number }): string {
+	if (typeof value !== "string") throw badRequest(`${label} 必须是字符串`);
+	const min = options.min ?? 0;
+	if (value.length < min) throw badRequest(`${label} 长度不能小于 ${min}`);
+	if (value.length > options.max) throw badRequest(`${label} 长度不能超过 ${options.max}`);
+	return value;
+}
+
+/** 断言名字字段：去首尾空白后 1..max，返回去空白后的值。 */
+export function assertName(value: unknown, label: string, max: number = LIMITS.name): string {
+	if (typeof value !== "string") throw badRequest(`${label} 必须是字符串`);
+	const name = value.trim();
+	if (name.length === 0) throw badRequest(`${label} 不能为空`);
+	if (name.length > max) throw badRequest(`${label} 长度不能超过 ${max}`);
+	return name;
+}
+
+/** 断言 ID slug。 */
+export function assertSlug(value: unknown, label: string): string {
+	if (typeof value !== "string" || !ID_PATTERN.test(value)) {
+		throw badRequest(`${label} 必须是 kebab-case slug（^[a-z0-9][a-z0-9-]{0,63}$）`);
+	}
+	return value;
+}
+
+/** 断言布尔值。 */
+export function assertBoolean(value: unknown, label: string): boolean {
+	if (typeof value !== "boolean") throw badRequest(`${label} 必须是布尔值`);
+	return value;
+}
+
+/** 断言枚举值。 */
+export function assertEnum<T extends string>(value: unknown, allowed: readonly T[], label: string): T {
+	if (typeof value !== "string" || !(allowed as readonly string[]).includes(value)) {
+		throw badRequest(`${label} 必须是 ${allowed.join("/")} 之一`);
+	}
+	return value as T;
+}
+
+/** 提示词注入方式。 */
+export function assertPromptMode(value: unknown): PromptMode {
+	return assertEnum(value, ["append", "replace"] as const, "mode");
+}
+
+/** 校验技能名/MCP server 名/工具名：非空、无控制字符、长度受限。 */
+export function assertToken(value: unknown, label: string, max: number = LIMITS.listItem): string {
+	if (typeof value !== "string") throw badRequest(`${label} 必须是字符串`);
+	if (value.length === 0) throw badRequest(`${label} 不能为空`);
+	if (value.length > max) throw badRequest(`${label} 长度不能超过 ${max}`);
+	if (/[\u0000-\u001f]/.test(value)) throw badRequest(`${label} 不能包含控制字符`);
+	return value;
+}
+
+/**
+ * 归一化字符串名单：去重、逐项校验、长度上限。
+ *
+ * @param value - 原始数组。
+ * @param label - 错误信息中的字段名。
+ * @param options.max - 数组长度上限。
+ * @param options.itemMax - 单项长度上限。
+ */
+export function normalizeStringList(value: unknown, label: string, options: { max?: number; itemMax?: number } = {}): string[] {
+	if (!Array.isArray(value)) throw badRequest(`${label} 必须是字符串数组`);
+	const max = options.max ?? LIMITS.listItems;
+	const itemMax = options.itemMax ?? LIMITS.listItem;
+	if (value.length > max) throw badRequest(`${label} 最多 ${max} 项`);
+	const result: string[] = [];
+	const seen = new Set<string>();
+	for (const item of value) {
+		const token = assertToken(item, label, itemMax);
+		if (seen.has(token)) continue;
+		seen.add(token);
+		result.push(token);
+	}
+	return result;
+}
+
+/** 校验作用域。 */
+export function validateScope(value: unknown): Scope {
+	return assertEnum(value, ["global", "workspace", "session"] as const, "scope");
+}
+
+/**
+ * 归一化作用域层的 key。
+ *
+ * - global：固定 "global"；
+ * - workspace：优先由 cwd 推导 sha1 前 16 位，也接受显式 key，两者不一致则拒绝；
+ * - session：sessionId 原样使用，拒绝路径分隔符与 ".."。
+ *
+ * @param scope - 已校验的作用域。
+ * @param keyInput - 原始 key。
+ * @param cwdInput - 原始 cwd（可选）。
+ */
+export function normalizeLayerKey(scope: Scope, keyInput: unknown, cwdInput?: unknown): { key: string; cwd?: string } {
+	// 空串等价于未提供：global/workspace 可以只靠 cwd 推导 key。
+	const providedKey = keyInput === undefined || keyInput === null || keyInput === "" ? undefined : keyInput;
+	if (scope === "global") {
+		if (providedKey !== undefined && providedKey !== "global") {
+			throw badRequest("global 层的 key 必须是 \"global\"");
+		}
+		return { key: "global" };
+	}
+	const cwd = cwdInput === undefined || cwdInput === null || cwdInput === ""
+		? undefined
+		: assertText(cwdInput, "cwd", { max: 4096, min: 1 });
+	if (scope === "workspace") {
+		if (cwd !== undefined) {
+			const derived = workspaceKey(cwd);
+			if (providedKey !== undefined) {
+				const provided = assertText(providedKey, "key", { max: LIMITS.id, min: 1 });
+				if (provided !== derived) throw badRequest("workspace key 与 cwd 推导结果不一致");
+			}
+			return { key: derived, cwd };
+		}
+		const key = assertText(providedKey, "key", { max: LIMITS.id, min: 1 });
+		if (!WORKSPACE_KEY_PATTERN.test(key)) {
+			throw badRequest("workspace key 必须是 sha1(cwd) 的前 16 位小写十六进制");
+		}
+		return { key };
+	}
+	const key = assertText(providedKey, "key", { max: 128, min: 1 });
+	if (key.includes("..") || SESSION_KEY_FORBIDDEN.test(key)) {
+		throw badRequest("session key 必须是合法 sessionId（不含路径分隔符/控制字符/..）");
+	}
+	return { key };
+}
+
+/** 校验技能名单覆盖对象；未提供的子字段保持 undefined。 */
+export function validateSkillOverride(value: unknown, label: string): { enabled?: string[]; disabled?: string[] } {
+	const record = assertRecord(value, label);
+	assertKnownKeys(record, ["enabled", "disabled"], label);
+	const result: { enabled?: string[]; disabled?: string[] } = {};
+	if (record.enabled !== undefined) result.enabled = normalizeStringList(record.enabled, `${label}.enabled`);
+	if (record.disabled !== undefined) result.disabled = normalizeStringList(record.disabled, `${label}.disabled`);
+	return result;
+}
+
+/** 校验 MCP 名单覆盖对象。 */
+export function validateMcpOverride(value: unknown, label: string): { servers?: string[]; disabledTools?: Record<string, string[]>; knownTools?: Record<string, string[]> } {
+	const record = assertRecord(value, label);
+	assertKnownKeys(record, ["servers", "disabledTools", "knownTools"], label);
+	const result: { servers?: string[]; disabledTools?: Record<string, string[]>; knownTools?: Record<string, string[]> } = {};
+	if (record.servers !== undefined) result.servers = normalizeStringList(record.servers, `${label}.servers`, { max: 200 });
+	if (record.disabledTools !== undefined) result.disabledTools = validateToolMap(record.disabledTools, `${label}.disabledTools`);
+	if (record.knownTools !== undefined) result.knownTools = validateToolMap(record.knownTools, `${label}.knownTools`);
+	return result;
+}
+
+/** 校验 `server → 工具名[]` 映射（disabledTools 与 knownTools 规则相同）。 */
+export function validateToolMap(value: unknown, label: string): Record<string, string[]> {
+	const source = assertRecord(value, label);
+	const servers = Object.keys(source);
+	if (servers.length > 200) throw badRequest(`${label} 最多 200 个 server`);
+	const result: Record<string, string[]> = {};
+	for (const server of servers) {
+		assertToken(server, `${label} 的 server 名`);
+		result[server] = normalizeStringList(source[server], `${label}.${server}`);
+	}
+	return result;
+}
+
+/** 校验逐字段覆盖对象。 */
+export function validateOverrides(value: unknown): Overrides {
+	if (value === undefined || value === null) return {};
+	const record = assertRecord(value, "overrides");
+	assertKnownKeys(record, ["promptId", "promptAppend", "skills", "mcp"], "overrides");
+	const result: Overrides = {};
+	if (record.promptId !== undefined) {
+		result.promptId = record.promptId === null ? null : assertSlug(record.promptId, "overrides.promptId");
+	}
+	if (record.promptAppend !== undefined) {
+		result.promptAppend = record.promptAppend === null
+			? null
+			: assertText(record.promptAppend, "overrides.promptAppend", { max: LIMITS.promptAppend });
+	}
+	if (record.skills !== undefined) result.skills = validateSkillOverride(record.skills, "overrides.skills");
+	if (record.mcp !== undefined) result.mcp = validateMcpOverride(record.mcp, "overrides.mcp");
+	return result;
+}
+
+/** 校验 layer.set 入参。 */
+export function validateLayerSetInput(value: unknown): ScopeLayerInput {
+	const record = assertRecord(value, "layer");
+	assertKnownKeys(record, ["scope", "key", "planId", "overrides", "cwd"], "layer");
+	const scope = validateScope(record.scope);
+	const normalized = normalizeLayerKey(scope, record.key, record.cwd);
+	// session 层也允许记录 cwd（运行时用于恢复会话上下文）；workspace 的 cwd 参与 key 推导。
+	const cwd = normalized.cwd
+		?? (record.cwd === undefined || record.cwd === null || record.cwd === ""
+			? undefined
+			: assertText(record.cwd, "cwd", { max: 4096, min: 1 }));
+	if (record.planId === undefined) throw badRequest("layer.planId 必须显式提供（可为 null）");
+	const planId = record.planId === null ? null : assertSlug(record.planId, "layer.planId");
+	return {
+		scope,
+		key: normalized.key,
+		planId,
+		...(cwd !== undefined ? { cwd } : {}),
+		overrides: validateOverrides(record.overrides),
+	};
+}
+
+/** 校验新建提示词档案的入参。 */
+export function validatePromptInput(value: unknown): PromptInput {
+	const record = assertRecord(value, "prompt");
+	assertKnownKeys(record, ["name", "description", "body", "mode", "tags"], "prompt");
+	const result: PromptInput = {
+		name: assertName(record.name, "prompt.name"),
+		body: assertText(record.body, "prompt.body", { max: LIMITS.body }),
+	};
+	if (record.description !== undefined) {
+		result.description = assertText(record.description, "prompt.description", { max: LIMITS.description });
+	}
+	if (record.mode !== undefined) result.mode = assertPromptMode(record.mode);
+	if (record.tags !== undefined) {
+		result.tags = normalizeStringList(record.tags, "prompt.tags", { max: LIMITS.tags, itemMax: LIMITS.tag });
+	}
+	return result;
+}
+
+/** 校验提示词更新补丁；空补丁拒绝。 */
+export function validatePromptPatch(value: unknown): PromptPatch {
+	const record = assertRecord(value, "patch");
+	assertKnownKeys(record, ["name", "description", "body", "mode", "tags"], "patch");
+	if (Object.keys(record).length === 0) throw badRequest("patch 不能为空");
+	const result: PromptPatch = {};
+	if (record.name !== undefined) result.name = assertName(record.name, "patch.name");
+	if (record.description !== undefined) {
+		result.description = assertText(record.description, "patch.description", { max: LIMITS.description });
+	}
+	if (record.body !== undefined) result.body = assertText(record.body, "patch.body", { max: LIMITS.body });
+	if (record.mode !== undefined) result.mode = assertPromptMode(record.mode);
+	if (record.tags !== undefined) {
+		result.tags = normalizeStringList(record.tags, "patch.tags", { max: LIMITS.tags, itemMax: LIMITS.tag });
+	}
+	return result;
+}
+
+/** 技能来源标签：小写字母开头，允许数字与连字符。 */
+const SKILL_SOURCE_LABEL = /^[a-z][a-z0-9-]{0,63}$/;
+
+/** 技能来源设置的数量上限。 */
+const SKILL_SETTINGS_LIMITS = {
+	/** 自定义根个数。 */
+	roots: 32,
+	/** 单个根路径长度。 */
+	rootLength: 4096,
+	/** 排除来源个数。 */
+	sources: 64,
+} as const;
+
+/**
+ * 校验技能来源设置（`settings.save` 入参）。
+ *
+ * `skillRoots` 必须是绝对路径且指向已存在的目录；保存前校验而不是扫描时才发现，
+ * 避免用户保存一个永远不生效的根。重复路径按解析后的值去重。
+ */
+export function validateSkillSettingsInput(value: unknown): SkillSettingsInput {
+	const record = assertRecord(value, "技能来源设置");
+	// `openaiSkills` 是已废弃字段：旧客户端仍可能传，接受但忽略，不参与生效计算。
+	assertKnownKeys(record, ["openaiSkills", "skillRoots", "disabledSkillSources"], "技能来源设置");
+	if (record.openaiSkills !== undefined && typeof record.openaiSkills !== "boolean") {
+		throw badRequest("openaiSkills 必须是布尔值");
+	}
+
+	const rawRoots = record.skillRoots === undefined ? [] : record.skillRoots;
+	if (!Array.isArray(rawRoots)) throw badRequest("skillRoots 必须是字符串数组");
+	if (rawRoots.length > SKILL_SETTINGS_LIMITS.roots) throw badRequest(`skillRoots 最多 ${String(SKILL_SETTINGS_LIMITS.roots)} 项`);
+	const roots: string[] = [];
+	const seenRoots = new Set<string>();
+	for (const item of rawRoots) {
+		if (typeof item !== "string" || item.trim() === "") throw badRequest("skillRoots 含非法条目");
+		if (item.length > SKILL_SETTINGS_LIMITS.rootLength) throw badRequest("skillRoots 路径过长");
+		if (!isAbsolute(item)) throw badRequest(`技能根必须是绝对路径：${item}`);
+		const resolved = resolve(item);
+		if (seenRoots.has(resolved)) continue;
+		if (!existsSync(resolved)) throw badRequest(`技能根不存在：${resolved}`);
+		let stat;
+		try {
+			stat = statSync(resolved);
+		}
+		catch {
+			throw badRequest(`技能根不可访问：${resolved}`);
+		}
+		if (!stat.isDirectory()) throw badRequest(`技能根不是目录：${resolved}`);
+		seenRoots.add(resolved);
+		roots.push(resolved);
+	}
+
+	const rawSources = record.disabledSkillSources === undefined ? [] : record.disabledSkillSources;
+	if (!Array.isArray(rawSources)) throw badRequest("disabledSkillSources 必须是字符串数组");
+	if (rawSources.length > SKILL_SETTINGS_LIMITS.sources) throw badRequest(`disabledSkillSources 最多 ${String(SKILL_SETTINGS_LIMITS.sources)} 项`);
+	const sources: string[] = [];
+	const seenSources = new Set<string>();
+	for (const item of rawSources) {
+		if (typeof item !== "string" || !SKILL_SOURCE_LABEL.test(item)) {
+			throw badRequest(`disabledSkillSources 含非法来源标签：${String(item)}`);
+		}
+		if (seenSources.has(item)) continue;
+		seenSources.add(item);
+		sources.push(item);
+	}
+	return { skillRoots: roots, disabledSkillSources: sources };
+}
+
+/** 校验能力方案保存入参。 */
+export function validatePlanInput(value: unknown): PlanInput {
+	const record = assertRecord(value, "plan");
+	assertKnownKeys(record, ["id", "name", "description", "promptId", "skills", "mcp"], "plan");
+	const result: PlanInput = { name: assertName(record.name, "plan.name") };
+	if (record.id !== undefined) result.id = assertSlug(record.id, "plan.id");
+	if (record.description !== undefined) {
+		result.description = assertText(record.description, "plan.description", { max: LIMITS.description });
+	}
+	if (record.promptId !== undefined) {
+		result.promptId = record.promptId === null ? null : assertSlug(record.promptId, "plan.promptId");
+	}
+	if (record.skills !== undefined) result.skills = validateSkillOverride(record.skills, "plan.skills");
+	if (record.mcp !== undefined) result.mcp = validateMcpOverride(record.mcp, "plan.mcp");
+	return result;
+}
+
+/** 解析并校验回收站引用，返回结构化信息。 */
+export function parseTrashRef(value: unknown): { ref: string; kind: TrashKind; id: string; stamp: number } {
+	const ref = assertText(value, "ref", { max: LIMITS.trashRef, min: 1 });
+	const match = TRASH_REF_PATTERN.exec(ref);
+	if (match === null) throw badRequest(`非法的回收站引用：${ref}`);
+	const [, kind, id, stamp] = match;
+	assertSlug(id, "ref.id");
+	return { ref, kind: kind as TrashKind, id, stamp: Number(stamp) };
+}
+
+/**
+ * 拼接并校验路径：结果必须仍位于 `rootDir` 内，防路径穿越。
+ *
+ * @param rootDir - 根目录（绝对路径）。
+ * @param segments - 相对片段。
+ */
+export function resolveWithin(rootDir: string, ...segments: string[]): string {
+	const root = resolve(rootDir);
+	const target = resolve(root, ...segments);
+	if (target !== root && !target.startsWith(`${root}${sep}`)) {
+		throw badRequest(`路径越界：${segments.join("/")}`);
+	}
+	return target;
+}

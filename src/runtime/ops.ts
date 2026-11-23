@@ -1,0 +1,362 @@
+/**
+ * 运行时 op：会话状态、能力目录、提示词预览、数据清理。
+ *
+ * 与 store 的 CRUD op（`src/ops/**`）互补；两边都注册到同一个 op 表。
+ *
+ * @module dsh-prompt-scope/runtime/ops
+ */
+import type { Config } from "../config.ts";
+import { OpError, type OpRegistry } from "../http.ts";
+import { mcpCatalog, previewPrompt, skillsCatalog } from "./inspect.ts";
+import { SessionRuntime } from "./session-runtime.ts";
+import { mergeSkillSourceLabels } from "./settings.ts";
+import type { EffectiveConfigRecord, LayerRecord, OverridesRecord, StoreLike } from "./types.ts";
+import { estimateTokens, isRecord, renderTemplate, workspaceKey } from "./util.ts";
+import { isAbsolute } from "node:path";
+
+/** 运行时 op 依赖。 */
+export interface RuntimeOpDeps {
+	/** 会话运行时。 */
+	runtime: SessionRuntime;
+	/** 插件配置。 */
+	config: Config;
+	/** 存储层。 */
+	store: StoreLike;
+	/** 数据目录（诊断用）。 */
+	dataDir: string;
+}
+
+/** 字符串参数校验。 */
+function readString(args: Record<string, unknown>, key: string, options: { required?: boolean; max?: number; allowAbsolutePath?: boolean } = {}): string | undefined {
+	const value = args[key];
+	if (value === undefined || value === null) {
+		if (options.required === true) throw new OpError("bad-request", `缺少参数 ${key}`);
+		return undefined;
+	}
+	if (typeof value !== "string") throw new OpError("bad-request", `参数 ${key} 必须是字符串`);
+	if (value.length > (options.max ?? 4096)) throw new OpError("bad-request", `参数 ${key} 过长`);
+	if (options.allowAbsolutePath === true && !isAbsolute(value)) throw new OpError("bad-request", `参数 ${key} 必须是绝对路径`);
+	return value;
+}
+
+/** 会话 id 参数。 */
+function readSessionId(args: Record<string, unknown>): string {
+	const value = readString(args, "sessionId", { required: true, max: 200 });
+	return value!;
+}
+
+/** 字符串数组校验。 */
+function readStringArray(value: unknown, field: string, maxItems = 500, maxLength = 200): string[] {
+	if (value === undefined) return [];
+	if (!Array.isArray(value)) throw new OpError("bad-request", `${field} 必须是字符串数组`);
+	if (value.length > maxItems) throw new OpError("bad-request", `${field} 条目过多`);
+	return value.map((item) => {
+		if (typeof item !== "string" || item.length === 0 || item.length > maxLength) {
+			throw new OpError("bad-request", `${field} 含非法条目`);
+		}
+		return item;
+	});
+}
+
+/** 字符串映射校验。 */
+function readStringMap(value: unknown, field: string): Record<string, string[]> {
+	if (value === undefined) return {};
+	if (!isRecord(value)) throw new OpError("bad-request", `${field} 必须是对象`);
+	const output: Record<string, string[]> = {};
+	for (const [key, items] of Object.entries(value)) {
+		output[key] = readStringArray(items, `${field}.${key}`);
+	}
+	return output;
+}
+
+/** overrides 入参校验。 */
+function readOverrides(value: unknown): OverridesRecord {
+	if (value === undefined) return {};
+	if (!isRecord(value)) throw new OpError("bad-request", "overrides 必须是对象");
+	const output: OverridesRecord = {};
+	if (value.promptId !== undefined) {
+		if (value.promptId === null) output.promptId = null;
+		else if (typeof value.promptId === "string" && value.promptId.length <= 100) output.promptId = value.promptId;
+		else throw new OpError("bad-request", "overrides.promptId 非法");
+	}
+	if (value.promptAppend !== undefined) {
+		if (value.promptAppend === null) output.promptAppend = null;
+		else if (typeof value.promptAppend === "string" && value.promptAppend.length <= 200_000) output.promptAppend = value.promptAppend;
+		else throw new OpError("bad-request", "overrides.promptAppend 非法");
+	}
+	if (value.skills !== undefined) {
+		if (!isRecord(value.skills)) throw new OpError("bad-request", "overrides.skills 必须是对象");
+		output.skills = {
+			...(value.skills.enabled !== undefined ? { enabled: readStringArray(value.skills.enabled, "overrides.skills.enabled") } : {}),
+			...(value.skills.disabled !== undefined ? { disabled: readStringArray(value.skills.disabled, "overrides.skills.disabled") } : {}),
+		};
+	}
+	if (value.mcp !== undefined) {
+		if (!isRecord(value.mcp)) throw new OpError("bad-request", "overrides.mcp 必须是对象");
+		output.mcp = {
+			...(value.mcp.servers !== undefined ? { servers: readStringArray(value.mcp.servers, "overrides.mcp.servers") } : {}),
+			...(value.mcp.disabledTools !== undefined
+				? { disabledTools: readStringMap(value.mcp.disabledTools, "overrides.mcp.disabledTools") }
+				: {}),
+			...(value.mcp.knownTools !== undefined
+				? { knownTools: readStringMap(value.mcp.knownTools, "overrides.mcp.knownTools") }
+				: {}),
+		};
+	}
+	return output;
+}
+
+/** 列出会话相关层。 */
+function layersOfSession(store: StoreLike, sessionId: string, cwd: string | undefined): { session?: LayerRecord; workspace?: LayerRecord; global?: LayerRecord } {
+	const globalLayer = store.getLayer("global", "global");
+	const workspace = cwd === undefined ? undefined : store.getLayer("workspace", workspaceKey(cwd));
+	const session = store.getLayer("session", sessionId);
+	return {
+		...(session !== null && session !== undefined ? { session } : {}),
+		...(workspace !== null && workspace !== undefined ? { workspace } : {}),
+		...(globalLayer !== null && globalLayer !== undefined ? { global: globalLayer } : {}),
+	};
+}
+
+/** 注册运行时 op。 */
+export function registerRuntimeOps(registry: OpRegistry, deps: RuntimeOpDeps): void {
+	const { runtime, store, config } = deps;
+	const assertWritable = (): void => {
+		if (config.locked) throw new OpError("locked", "插件处于只读模式（locked=true），写操作被拒绝");
+	};
+
+	registry.register("overview", () => ({
+		plugin: "dsh-prompt-scope",
+		dataDir: deps.dataDir,
+		locked: config.locked,
+		promptMode: config.promptMode,
+		agents: runtime.agents().map((agent) => ({
+			sessionId: String(agent.id),
+			cwd: runtime.cwdOf(agent),
+		})),
+		layers: store.listLayers(),
+	}));
+
+	registry.register("session.agents", () => ({
+		items: runtime.agents().map((agent) => {
+			const effective = runtime.effective(agent);
+			return {
+				sessionId: String(agent.id),
+				cwd: effective.cwd,
+				planId: effective.config.sources.planId,
+			};
+		}),
+	}));
+
+	registry.register("session.state", (args) => {
+		const sessionId = readSessionId(args);
+		const agent = runtime.agentOf(sessionId);
+		if (agent === undefined) {
+			const cwd = readString(args, "cwd", { max: 4096 });
+			return {
+				active: false,
+				layers: layersOfSession(store, sessionId, cwd),
+			};
+		}
+		const effective = runtime.effective(agent);
+		return {
+			active: true,
+			sessionId,
+			cwd: effective.cwd,
+			prompt: effective.prompt ?? null,
+			effective: effective.config,
+			layers: layersOfSession(store, sessionId, effective.cwd),
+		};
+	});
+
+	registry.register("session.set", (args) => {
+		assertWritable();
+		const sessionId = readSessionId(args);
+		// null = 显式不使用能力方案；undefined = 本次不改动（同样落到 null）。
+		const planId = args.planId === null || args.planId === undefined
+			? null
+			: readString(args, "planId", { required: true, max: 100 })!;
+		const overrides = readOverrides(args.overrides);
+		if (planId !== null && store.getPlan(planId) === undefined) {
+			throw new OpError("not-found", `能力方案不存在：${planId}`);
+		}
+		const agent = runtime.agentOf(sessionId);
+		if (agent !== undefined) {
+			const layer = runtime.setSessionLayer(agent, planId, overrides);
+			runtime.refreshSession(sessionId);
+			const effective = runtime.effective(agent).config;
+			// 浏览器端按会话缓存技能目录；保存后主动失效，避免 `/` 菜单继续展示旧名单。
+			runtime.notifyClientSkillCatalog(sessionId, effective.sources.planId);
+			return { layer, effective };
+		}
+		const cwd = readString(args, "cwd", { max: 4096 });
+		const layer = store.setLayer({
+			scope: "session",
+			key: sessionId,
+			planId,
+			...(cwd !== undefined ? { cwd } : {}),
+			overrides,
+		});
+		runtime.notifyClientSkillCatalog(sessionId, planId);
+		return { layer };
+	});
+
+	registry.register("session.reset", (args) => {
+		assertWritable();
+		const sessionId = readSessionId(args);
+		store.clearLayer("session", sessionId);
+		runtime.refreshSession(sessionId);
+		runtime.notifyClientSkillCatalog(sessionId, null);
+		return { ok: true };
+	});
+
+	registry.register("session.prepare", (args) => {
+		assertWritable();
+		const cwd = readString(args, "cwd", { required: true, max: 4096, allowAbsolutePath: true })!;
+		const planId = args.planId === null || args.planId === undefined
+			? null
+			: readString(args, "planId", { max: 100 })!;
+		const overrides = readOverrides(args.overrides);
+		if (planId !== null && store.getPlan(planId) === undefined) {
+			throw new OpError("not-found", `能力方案不存在：${planId}`);
+		}
+		const token = `pending-${String(Date.now())}-${Math.random().toString(36).slice(2, 10)}`;
+		const record = runtime.prepareSelection({ cwd, planId, overrides, token });
+		return { item: record };
+	});
+
+	registry.register("session.pending", () => ({ items: runtime.pendingSelections() }));
+
+	registry.register("settings.get", () => {
+		const effective = runtime.skillSources();
+		const stored = store.getSkillSettings();
+		return {
+			deployment: {
+				extraSkillRoots: [...config.extraSkillRoots],
+				disabledSkillSources: [...config.disabledSkillSources],
+			},
+			settings: stored,
+			effective,
+			// DSH 自身提供的技能根：插件不重复扫描，通过父 scope 读取。
+			hostRoots: [
+				{ path: "~/.agents/skills", source: "user-agents" },
+				{ path: "$DSH_HOME/skills", source: "user-dsh" },
+				{ path: "<Agent 预设>/customSkillDirs", source: "custom" },
+				{ path: "$DSH_BUNDLED_SKILL_DIR", source: "bundled" },
+			],
+			// 项目级 `.agents/skills` 随会话 cwd 动态解析，不在此枚举；客户端显示说明文字。
+			knownSources: mergeSkillSourceLabels([]),
+		};
+	});
+
+	registry.register("settings.save", (args) => {
+		assertWritable();
+		const item = store.saveSkillSettings(args);
+		runtime.refreshAllSkillCatalogs();
+		return { settings: item, effective: runtime.skillSources() };
+	});
+
+	registry.register("catalog.skills", async (args) => {
+		const sessionId = readString(args, "sessionId", { max: 200 });
+		const agent = sessionId === undefined ? undefined : runtime.agentOf(sessionId);
+		if (sessionId !== undefined && agent === undefined) {
+			throw new OpError("not-found", `会话不在运行中：${sessionId}`);
+		}
+		const cwd = agent !== undefined
+			? runtime.cwdOf(agent)
+			: (readString(args, "cwd", { max: 4096, allowAbsolutePath: true }) ?? process.cwd());
+		const items = await skillsCatalog(runtime, agent, cwd);
+		return { items, cwd };
+	});
+
+	registry.register("catalog.mcp", async (args) => {
+		const sessionId = readString(args, "sessionId", { max: 200 });
+		const agent = sessionId === undefined ? undefined : runtime.agentOf(sessionId);
+		if (sessionId !== undefined && agent === undefined) {
+			throw new OpError("not-found", `会话不在运行中：${sessionId}`);
+		}
+		const servers = await mcpCatalog(runtime, agent);
+		return { servers };
+	});
+
+	registry.register("preview.prompt", async (args) => {
+		// 两种模式：sessionId（真实装配）或 promptId（档案预演，供编辑器预览）。
+		const sessionId = readString(args, "sessionId", { max: 200 });
+		const promptId = args.promptId === undefined || args.promptId === null
+			? undefined
+			: readString(args, "promptId", { max: 100 });
+		const append = args.append === undefined || args.append === null
+			? undefined
+			: readString(args, "append", { max: 200_000 });
+		if (sessionId === undefined) {
+			if (promptId === undefined) throw new OpError("bad-request", "预览需要 sessionId 或 promptId");
+			const prompt = store.getPrompt(promptId);
+			if (prompt === undefined || prompt.deletedAt !== undefined) {
+				throw new OpError("not-found", `提示词档案不存在或已删除：${promptId}`);
+			}
+			const vars = {
+				cwd: readString(args, "cwd", { max: 4096, allowAbsolutePath: true }) ?? process.cwd(),
+				model: "",
+				provider: "",
+				session: "",
+				workspace: "",
+				date: new Date().toISOString().slice(0, 10),
+			};
+			const text = [renderTemplate(prompt.body, vars), append === undefined ? "" : renderTemplate(append, vars)]
+				.filter((part) => part.trim() !== "")
+				.join("\n\n");
+			return {
+				mode: "prompt-only",
+				sections: [{
+					name: "prompt-scope:profile",
+					order: 0,
+					source: "prompt-scope",
+					text,
+					chars: text.length,
+					tokens: estimateTokens(text),
+					enabled: true,
+					readonly: false,
+				}],
+				rendered: text,
+				chars: text.length,
+				tokens: estimateTokens(text),
+				effective: null,
+			};
+		}
+		const agent = runtime.agentOf(sessionId);
+		if (agent === undefined) {
+			throw new OpError("not-active", "预览需要该会话正在运行（真实装配依赖活跃 Agent）");
+		}
+		const effective = runtime.effective(agent);
+		let overrideText: string | undefined;
+		if (promptId !== undefined || append !== undefined) {
+			const selected = promptId === undefined ? undefined : store.getPrompt(promptId);
+			if (promptId !== undefined && (selected === undefined || selected.deletedAt !== undefined)) {
+				throw new OpError("not-found", `提示词档案不存在或已删除：${promptId}`);
+			}
+			const body = selected === undefined ? (effective.prompt?.body ?? "") : selected.body;
+			const tail = append !== undefined ? append : effective.config.promptAppend;
+			const vars = runtime.templateVars(agent, effective.cwd);
+			overrideText = [renderTemplate(body, vars), tail.trim() === "" ? "" : renderTemplate(tail, vars)]
+				.filter((part) => part.trim() !== "")
+				.join("\n\n");
+		}
+		const result = await previewPrompt(
+			runtime,
+			agent,
+			config.ignoreAgentsMd,
+			overrideText === undefined ? {} : { profileText: overrideText },
+		);
+		const effectiveConfig: EffectiveConfigRecord = effective.config;
+		return { ...result, mode: "session", effective: effectiveConfig };
+	});
+
+	registry.register("data.purge", (args) => {
+		assertWritable();
+		if (args.confirm !== "DELETE") throw new OpError("bad-request", "清理数据需要 confirm: 'DELETE'");
+		store.purgeAll();
+		// 设置与技能数据一起清空后，重置扫描缓存并让所有活跃会话重新发现。
+		runtime.refreshAllSkillCatalogs();
+		return { ok: true };
+	});
+}

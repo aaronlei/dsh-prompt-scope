@@ -1,0 +1,188 @@
+/**
+ * 存储层数据模型。
+ *
+ * 与 `docs/design.md` §2 保持一致：时间字段为 ISO 8601 字符串，ID 为 kebab-case slug。
+ * 本模块只提供类型，不产生运行时代码。
+ *
+ * @module dsh-prompt-scope/store/types
+ */
+import type { PromptMode } from "../config.ts";
+
+/** 作用域层级；优先级 session > workspace > global。 */
+export type Scope = "global" | "workspace" | "session";
+
+/** 提示词档案。 */
+export interface PromptProfile {
+	/** kebab-case slug，文件名与路由参数都用它。 */
+	id: string;
+	/** 展示名，1..80。 */
+	name: string;
+	/** 说明，0..500，默认空串。 */
+	description: string;
+	/** Markdown 正文，0..200_000。 */
+	body: string;
+	/** append=叠加在宿主提示词后；replace=替换宿主人设段。 */
+	mode: PromptMode;
+	/** 标签，最多 10 个，每个 1..32。 */
+	tags: string[];
+	createdAt: string;
+	updatedAt: string;
+	/** 仅回收站快照携带：软删除时间。 */
+	deletedAt?: string;
+}
+
+/** 技能名单：`enabled` 非空=白名单，空=全部启用；`disabled` 优先。 */
+export interface SkillSelection {
+	enabled: string[];
+	disabled: string[];
+}
+
+/** MCP 名单：`servers` 非空=白名单；`disabledTools` 按 server 隐藏原始工具名。 */
+export interface McpSelection {
+	servers: string[];
+	disabledTools: Record<string, string[]>;
+	/** server → 已确认过的工具名；不在其中的新工具默认隐藏（FR-2）。默认省略。 */
+	knownTools?: Record<string, string[]>;
+}
+
+/** 能力方案组合。 */
+export interface Plan {
+	id: string;
+	/** 1..80。 */
+	name: string;
+	/** 0..500，默认空串。 */
+	description: string;
+	/** null = 不添加提示词。 */
+	promptId: string | null;
+	skills: SkillSelection;
+	mcp: McpSelection;
+	createdAt: string;
+	updatedAt: string;
+	/** 仅回收站快照携带：软删除时间。 */
+	deletedAt?: string;
+}
+
+/** 逐字段覆盖：undefined=不覆盖（继承能力方案/上一层），null=显式清空。 */
+export interface Overrides {
+	promptId?: string | null;
+	/** 临时追加文本，追加在最终提示词末尾。 */
+	promptAppend?: string | null;
+	skills?: {
+		enabled?: string[];
+		disabled?: string[];
+	};
+	mcp?: {
+		servers?: string[];
+		disabledTools?: Record<string, string[]>;
+		knownTools?: Record<string, string[]>;
+	};
+}
+
+/** 作用域层。key：global 固定 "global"；workspace=sha1(cwd) 前 16 位；session=sessionId。 */
+export interface ScopeLayer {
+	scope: Scope;
+	key: string;
+	/** null = 该层显式不使用能力方案；未提供的字段向更宽层继承。 */
+	planId: string | null;
+	/** 仅 workspace 层记录原始 cwd。 */
+	cwd?: string;
+	overrides: Overrides;
+	updatedAt: string;
+}
+
+/** 写入作用域层的入参；`updatedAt` 由存储层生成，调用方传入会被忽略。 */
+export interface ScopeLayerInput {
+	scope: Scope;
+	/** global 可省略（固定 "global"）；workspace 可由 cwd 推导；session 必须显式提供。 */
+	key: string;
+	planId: string | null;
+	cwd?: string;
+	overrides?: Overrides;
+	updatedAt?: string;
+}
+
+/** 合并结果（会话实际生效配置）。 */
+export interface EffectiveConfig {
+	promptId: string | null;
+	/** 来自档案；无档案时取插件配置 `config.promptMode`。 */
+	promptMode: PromptMode;
+	promptAppend: string;
+	skills: SkillSelection;
+	/** `disabledTools`/`knownTools` 按 server 合并；无任何记录时省略 `knownTools`。 */
+	mcp: McpSelection;
+	source: {
+		planId: string | null;
+		sessionLayer: boolean;
+		workspaceLayer: boolean;
+		globalLayer: boolean;
+	};
+}
+
+/** 新建提示词档案的入参（已经过 `validate.ts` 归一化）。 */
+export interface PromptInput {
+	name: string;
+	description?: string;
+	body: string;
+	mode?: PromptMode;
+	tags?: string[];
+}
+
+/** 更新提示词档案的补丁；未提供的字段保持不变。 */
+export interface PromptPatch {
+	name?: string;
+	description?: string;
+	body?: string;
+	mode?: PromptMode;
+	tags?: string[];
+}
+
+/** 保存能力方案的入参：无 id=新建；有 id=整份替换（未提供的可选字段回落到默认值）。 */
+export interface PlanInput {
+	id?: string;
+	name: string;
+	description?: string;
+	promptId?: string | null;
+	skills?: {
+		enabled?: string[];
+		disabled?: string[];
+	};
+	mcp?: {
+		servers?: string[];
+		disabledTools?: Record<string, string[]>;
+		knownTools?: Record<string, string[]>;
+	};
+}
+
+/** 用户级技能来源设置（覆盖/追加部署配置）。 */
+export interface SkillSettings {
+	/** 用户追加的技能根（绝对路径、保存时校验为存在的目录）。 */
+	skillRoots: string[];
+	/** 从目录与模型可见技能中排除的来源标签。 */
+	disabledSkillSources: string[];
+	updatedAt: string;
+}
+
+/** 保存技能来源设置的入参（完整替换，`updatedAt` 由存储层生成）。 */
+/** 技能来源保存入参。 */
+export interface SkillSettingsInput {
+	skillRoots: string[];
+	disabledSkillSources: string[];
+}
+
+/** 回收站对象种类。 */
+export type TrashKind = "prompt" | "plan";
+
+/** 回收站条目；`ref` 是 restore 用的不透明文件名。 */
+export interface TrashEntry {
+	ref: string;
+	kind: TrashKind;
+	id: string;
+	name: string;
+	deletedAt: string;
+}
+
+/** 回收站恢复结果。 */
+export interface TrashRestoreResult {
+	kind: TrashKind;
+	item: PromptProfile | Plan;
+}

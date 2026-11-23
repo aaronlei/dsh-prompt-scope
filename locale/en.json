@@ -1,0 +1,6 @@
+{
+	"meta": {
+		"title": "Prompt & capability scope",
+		"description": "Give each conversation its own system prompt, skills and MCP servers. Manage prompts, capability plans and scopes in the plugin card."
+	}
+}

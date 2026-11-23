@@ -6,6 +6,7 @@
  *
  * @module dsh-prompt-scope/config
  */
+import { isAbsolute } from "node:path";
 import Schema from "@deepseek-ai/schemastery";
 
 /** 提示词注入方式：叠加在宿主既有提示词之后，或替换人设段。 */
@@ -18,7 +19,7 @@ export interface Config {
 	 * 必须是绝对路径；相对路径在加载期报错。
 	 */
 	storageDir: string;
-	/** 提示词注入方式。 */
+	/** 提示词注入方式（无提示词档案时作为默认）。 */
 	promptMode: PromptMode;
 	/** 是否向模型暴露 `pscope_*` 管理工具（默认关闭，写操作需审批）。 */
 	exposeTools: boolean;
@@ -28,6 +29,14 @@ export interface Config {
 	locked: boolean;
 	/** 预览时是否忽略宿主读取的 `AGENTS.md` 段落。 */
 	ignoreAgentsMd: boolean;
+	/** 会话状态缓存条数上限（LRU）。 */
+	sessionCacheMax: number;
+	/** 从技能目录中排除的来源（如 user-agents）。 */
+	disabledSkillSources: string[];
+	/** 新建会话时最多等待多少毫秒的会话前选择（pending 记录过期时间）。 */
+	pendingSelectionTtlMs: number;
+	/** 追加的用户技能目录（绝对路径；按自定义来源 openai-custom 处理）。 */
+	extraSkillRoots: string[];
 }
 
 /** Schemastery schema：Cordis 在加载期用它校验配置并填充默认值。 */
@@ -35,7 +44,29 @@ export const Config: Schema<Config> = Schema.object({
 	storageDir: Schema.string().default(""),
 	promptMode: Schema.union(["append", "replace"]).default("append"),
 	exposeTools: Schema.boolean().default(false),
-	maxBackups: Schema.number().default(5),
+	maxBackups: Schema.natural().default(5),
 	locked: Schema.boolean().default(false),
 	ignoreAgentsMd: Schema.boolean().default(true),
+	sessionCacheMax: Schema.natural().default(200),
+	disabledSkillSources: Schema.array(String).default([]),
+	pendingSelectionTtlMs: Schema.natural().default(120_000),
+	extraSkillRoots: Schema.array(String).default([]),
 });
+
+/** 校验配置边界；非法值在加载期抛错。 */
+export function assertConfig(config: Config): void {
+	if (!Number.isInteger(config.maxBackups) || config.maxBackups < 0 || config.maxBackups > 100) {
+		throw new Error(`[prompt-scope] maxBackups 必须是 0..100 的整数，收到：${String(config.maxBackups)}`);
+	}
+	if (!Number.isInteger(config.sessionCacheMax) || config.sessionCacheMax < 1) {
+		throw new Error(`[prompt-scope] sessionCacheMax 必须是正整数，收到：${String(config.sessionCacheMax)}`);
+	}
+	if (!Number.isInteger(config.pendingSelectionTtlMs) || config.pendingSelectionTtlMs < 0) {
+		throw new Error(`[prompt-scope] pendingSelectionTtlMs 必须是非负整数，收到：${String(config.pendingSelectionTtlMs)}`);
+	}
+	for (const root of config.extraSkillRoots) {
+		if (!isAbsolute(root)) {
+			throw new Error(`[prompt-scope] extraSkillRoots 必须是绝对路径，收到：${root}`);
+		}
+	}
+}

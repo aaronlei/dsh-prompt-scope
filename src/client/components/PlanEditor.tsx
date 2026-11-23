@@ -1,0 +1,469 @@
+/**
+ * 能力方案管理（设置页「能力方案」页签）。
+ *
+ * 一套能力方案 = 提示词档案 + 技能名单 + MCP server/工具名单（需求 FR-4）。editor 内的
+ * 技能是"默认 / 启用（白名单）/ 禁用（黑名单）"三态，MCP 是 server 勾选 + 工具勾选；
+ * 保存只发 `plan.save`，不在本地拼装生效结果。
+ *
+ * @module dsh-prompt-scope/client/components/PlanEditor
+ */
+import { useCallback, useMemo, useState } from "react";
+import type { ReactNode } from "react";
+import { catalog, plans, prompts } from "../api.ts";
+import type {
+	McpServerInfo,
+	Plan,
+	PlanMcp,
+	PlanSaveInput,
+	PromptProfile,
+	SkillSummary,
+	Translate,
+} from "../types.ts";
+import {
+	Button,
+	Checkbox,
+	ConfirmDialog,
+	EmptyState,
+	ErrorNotice,
+	Field,
+	Loading,
+	Select,
+	TextArea,
+	TextInput,
+	callApi,
+	failureText,
+	formatTime,
+	useAsync,
+	useLocked,
+	useToast,
+} from "./shared.tsx";
+
+/** 技能的三种编辑态。 */
+type SkillState = "default" | "enabled" | "disabled";
+
+/** 编辑中的能力方案草稿。 */
+interface PlanDraft {
+	id?: string;
+	name: string;
+	description: string;
+	/** 空串表示不绑定提示词（提交为 null）。 */
+	promptId: string;
+	skillStates: Record<string, SkillState>;
+	/** server 勾选态：true = 在名单内（全部勾选时提交为空数组=全部启用）。 */
+	serverChecks: Record<string, boolean>;
+	/** 工具勾选态：false = 显式禁用（隐藏）。 */
+	toolChecks: Record<string, Record<string, boolean>>;
+	/** 原样保留的 MCP 配置；目录不可用时保存不丢已有配置。 */
+	rawMcp: PlanMcp;
+}
+
+/** 能力方案加载结果。 */
+interface PlanData {
+	plans: Plan[];
+	prompts: PromptProfile[];
+	skills: SkillSummary[];
+	servers: McpServerInfo[];
+	skillsError?: string;
+	mcpError?: string;
+}
+
+/** 由能力方案与技能目录推导出三态映射。 */
+function skillStatesOf(plan: Plan | undefined, skills: SkillSummary[]): Record<string, SkillState> {
+	const enabled = new Set(plan?.skills.enabled ?? []);
+	const disabled = new Set(plan?.skills.disabled ?? []);
+	const states: Record<string, SkillState> = {};
+	for (const skill of skills) {
+		states[skill.name] = disabled.has(skill.name)
+			? "disabled"
+			: enabled.has(skill.name)
+				? "enabled"
+				: "default";
+	}
+	return states;
+}
+
+/** 由能力方案与 MCP 目录推导 server 勾选态。 */
+function serverChecksOf(plan: Plan | undefined, servers: McpServerInfo[]): Record<string, boolean> {
+	const whitelist = plan?.mcp.servers ?? [];
+	const checks: Record<string, boolean> = {};
+	for (const server of servers) checks[server.name] = whitelist.length === 0 || whitelist.includes(server.name);
+	return checks;
+}
+
+/** 由能力方案与 MCP 目录推导工具勾选态。 */
+function toolChecksOf(plan: Plan | undefined, servers: McpServerInfo[]): Record<string, Record<string, boolean>> {
+	const checks: Record<string, Record<string, boolean>> = {};
+	for (const server of servers) {
+		const disabled = new Set(plan?.mcp.disabledTools[server.name] ?? []);
+		const perTool: Record<string, boolean> = {};
+		for (const tool of server.tools) perTool[tool.name] = !disabled.has(tool.name);
+		checks[server.name] = perTool;
+	}
+	return checks;
+}
+
+/** 新建能力方案的空白草稿。 */
+function emptyDraft(): PlanDraft {
+	return {
+		name: "",
+		description: "",
+		promptId: "",
+		skillStates: {},
+		serverChecks: {},
+		toolChecks: {},
+		rawMcp: { servers: [], disabledTools: {} },
+	};
+}
+
+/** 打开已有能力方案的编辑草稿。 */
+function draftOf(plan: Plan, skills: SkillSummary[], servers: McpServerInfo[]): PlanDraft {
+	return {
+		id: plan.id,
+		name: plan.name,
+		description: plan.description,
+		promptId: plan.promptId ?? "",
+		skillStates: skillStatesOf(plan, skills),
+		serverChecks: serverChecksOf(plan, servers),
+		toolChecks: toolChecksOf(plan, servers),
+		rawMcp: { servers: [...plan.mcp.servers], disabledTools: { ...plan.mcp.disabledTools } },
+	};
+}
+
+/** 从草稿计算 `plan.save` 的入参。 */
+function saveInputOf(draft: PlanDraft, skills: SkillSummary[], servers: McpServerInfo[]): PlanSaveInput {
+	const enabled: string[] = [];
+	const disabled: string[] = [];
+	for (const skill of skills) {
+		const state = draft.skillStates[skill.name] ?? "default";
+		if (state === "enabled") enabled.push(skill.name);
+		if (state === "disabled") disabled.push(skill.name);
+	}
+
+	const checkedServers = servers.filter((server) => draft.serverChecks[server.name] !== false).map((server) => server.name);
+	const allChecked = servers.length > 0 && checkedServers.length === servers.length;
+	const disabledTools: Record<string, string[]> = {};
+	for (const server of servers) {
+		const hidden = server.tools.filter((tool) => draft.toolChecks[server.name]?.[tool.name] === false).map((tool) => tool.name);
+		if (hidden.length > 0) disabledTools[server.name] = hidden;
+	}
+	// 目录不可用（servers 为空）或 server 已不在目录中：保留原配置，避免误清空。
+	if (servers.length === 0) return withSkills(draft, enabled, disabled);
+	for (const [serverName, tools] of Object.entries(draft.rawMcp.disabledTools)) {
+		if (!servers.some((server) => server.name === serverName)) disabledTools[serverName] = tools;
+	}
+	return {
+		...(draft.id === undefined ? {} : { id: draft.id }),
+		name: draft.name.trim(),
+		description: draft.description,
+		promptId: draft.promptId === "" ? null : draft.promptId,
+		skills: { enabled, disabled },
+		mcp: { servers: allChecked ? [] : checkedServers, disabledTools },
+	};
+}
+
+/** 技能目录为空时保留原 MCP，只更新技能名单。 */
+function withSkills(draft: PlanDraft, enabled: string[], disabled: string[]): PlanSaveInput {
+	return {
+		...(draft.id === undefined ? {} : { id: draft.id }),
+		name: draft.name.trim(),
+		description: draft.description,
+		promptId: draft.promptId === "" ? null : draft.promptId,
+		skills: { enabled, disabled },
+		mcp: { servers: [...draft.rawMcp.servers], disabledTools: { ...draft.rawMcp.disabledTools } },
+	};
+}
+
+/** 能力方案页签。 */
+export function PlanEditor(props: { t: Translate }): ReactNode {
+	const { t } = props;
+	const locked = useLocked();
+	const [draft, setDraft] = useState<PlanDraft | null>(null);
+	const [saving, setSaving] = useState(false);
+	const [actionError, setActionError] = useState<string | undefined>(undefined);
+	const [confirm, setConfirm] = useState<{ id: string; name: string } | undefined>(undefined);
+	const [busy, setBusy] = useState(false);
+	const [toast, showToast] = useToast();
+
+	const load = useCallback(async (): Promise<PlanData> => {
+		const [planResult, promptResult, skillResult, mcpResult] = await Promise.all([
+			plans.list(),
+			prompts.list(),
+			catalog.skills(),
+			catalog.mcp(),
+		]);
+		if (!planResult.ok) throw new Error(failureText(planResult, t));
+		if (!promptResult.ok) throw new Error(failureText(promptResult, t));
+		return {
+			plans: planResult.items,
+			prompts: promptResult.items,
+			skills: skillResult.ok ? skillResult.items : [],
+			servers: mcpResult.ok ? mcpResult.servers : [],
+			...(skillResult.ok ? {} : { skillsError: failureText(skillResult, t) }),
+			...(mcpResult.ok ? {} : { mcpError: failureText(mcpResult, t) }),
+		};
+	}, [t]);
+	const state = useAsync(load, [load]);
+
+	const data = state.data;
+	const promptNames = useMemo(() => {
+		const names = new Map<string, string>();
+		for (const prompt of data?.prompts ?? []) names.set(prompt.id, prompt.name);
+		return names;
+	}, [data?.prompts]);
+
+	/** 保存草稿（新建或更新）。 */
+	const saveDraft = async (): Promise<void> => {
+		if (draft === null) return;
+		if (draft.name.trim() === "") {
+			setActionError(t("plan.nameRequired"));
+			return;
+		}
+		const skills = data?.skills ?? [];
+		const servers = data?.servers ?? [];
+		setSaving(true);
+		setActionError(undefined);
+		const result = await callApi(
+			plans.save(saveInputOf(draft, skills, servers)),
+			(failure) => setActionError(failureText(failure, t)),
+		);
+		setSaving(false);
+		if (result === undefined) return;
+		setDraft(null);
+		state.reload();
+		showToast(t("save"));
+	};
+
+	/** 复制能力方案。 */
+	const duplicatePlan = async (id: string): Promise<void> => {
+		const result = await callApi(plans.duplicate(id), (failure) => setActionError(failureText(failure, t)));
+		if (result === undefined) return;
+		state.reload();
+		showToast(t("plan.duplicated"));
+	};
+
+	/** 删除能力方案（进回收站）。 */
+	const deletePlan = async (id: string): Promise<void> => {
+		setBusy(true);
+		const result = await callApi(plans.delete(id), (failure) => setActionError(failureText(failure, t)));
+		setBusy(false);
+		setConfirm(undefined);
+		if (result === undefined) return;
+		state.reload();
+		showToast(t("deleted"));
+	};
+
+	const items = data?.plans ?? [];
+
+	return (
+		<div className="dps-root dps-stack">
+			<div className="dps-rowWrap">
+				<span className="dps-muted dps-grow">{t("plan.count", { count: items.length })}</span>
+				<Button
+					variant="primary"
+					disabled={locked}
+					title={locked ? t("session.locked") : undefined}
+					onClick={() => {
+						setActionError(undefined);
+						setDraft(emptyDraft());
+					}}
+				>
+					{t("plan.new")}
+				</Button>
+			</div>
+
+			{locked ? <div className="dps-notice dps-noticeWarn">{t("session.locked")}</div> : null}
+			{actionError === undefined ? null : <ErrorNotice message={actionError} />}
+			{state.error === undefined ? null : (
+				<>
+					<ErrorNotice message={t("plan.loadFailed", { error: state.error })} />
+					<Button onClick={state.reload}>{t("retry")}</Button>
+				</>
+			)}
+
+			{draft === null ? null : (
+				<div className="dps-card">
+					<div className="dps-cardHead">
+						<h3 className="dps-cardTitle">{draft.id === undefined ? t("plan.createTitle") : t("plan.editTitle")}</h3>
+						<div className="dps-cardActions">
+							<Button onClick={() => setDraft(null)} disabled={saving}>{t("cancel")}</Button>
+							<Button variant="primary" onClick={() => void saveDraft()} disabled={saving || locked}>
+								{saving ? t("saving") : t("save")}
+							</Button>
+						</div>
+					</div>
+					<div className="dps-cardBody dps-stack">
+						<div className="dps-fieldRow">
+							<Field label={t("plan.name")}>
+								<TextInput value={draft.name} onChange={(name) => setDraft({ ...draft, name })} />
+							</Field>
+							<Field label={t("plan.prompt")}>
+								<Select value={draft.promptId} onChange={(promptId) => setDraft({ ...draft, promptId })}>
+									<option value="">{t("plan.promptNone")}</option>
+									{(data?.prompts ?? []).map((prompt) => (
+										<option key={prompt.id} value={prompt.id}>{prompt.name}</option>
+									))}
+								</Select>
+							</Field>
+						</div>
+						<Field label={t("plan.description")}>
+							<TextArea
+								value={draft.description}
+								onChange={(description) => setDraft({ ...draft, description })}
+								rows={2}
+							/>
+						</Field>
+
+						<div className="dps-subsection">
+							<h4 className="dps-subTitle">{t("plan.skills")}</h4>
+							<div className="dps-hint">{t("plan.skillsHint")}</div>
+							{data?.skillsError === undefined ? null : <ErrorNotice message={data.skillsError} />}
+							<div className="dps-stack">
+								{(data?.skills ?? []).map((skill) => (
+									<div key={skill.name} className="dps-inline">
+										<span className="dps-label dps-mono">{skill.name}</span>
+										{skill.source === undefined ? null : <span className="dps-faint">{skill.source}</span>}
+										<Select
+											value={draft.skillStates[skill.name] ?? "default"}
+											onChange={(next) => setDraft({
+												...draft,
+												skillStates: {
+													...draft.skillStates,
+													[skill.name]: next === "enabled" || next === "disabled" ? next : "default",
+												},
+											})}
+										>
+											<option value="default">{t("stateDefault")}</option>
+											<option value="enabled">{t("enabled")}</option>
+											<option value="disabled">{t("disabled")}</option>
+										</Select>
+									</div>
+								))}
+								{(data?.skills ?? []).length === 0 ? <div className="dps-muted">{t("empty")}</div> : null}
+							</div>
+						</div>
+
+						<div className="dps-subsection">
+							<h4 className="dps-subTitle">{t("plan.mcp")}</h4>
+							<div className="dps-hint">{t("plan.mcpHint")}</div>
+							{data?.mcpError === undefined ? null : <ErrorNotice message={data.mcpError} />}
+							{(data?.servers ?? []).length === 0 ? <div className="dps-muted">{t("plan.mcpEmpty")}</div> : null}
+							<div className="dps-stack">
+								{(data?.servers ?? []).map((server) => {
+									const serverChecked = draft.serverChecks[server.name] !== false;
+									return (
+										<div key={server.name} className="dps-card">
+											<div className="dps-cardBody dps-stack">
+												<Checkbox
+													checked={serverChecked}
+													label={<span className="dps-label dps-mono">{server.name}</span>}
+													onChange={(checked) => setDraft({
+														...draft,
+														serverChecks: { ...draft.serverChecks, [server.name]: checked },
+													})}
+													title={t("plan.serverEnable")}
+												/>
+												{server.tools.length === 0 ? (
+													<div className="dps-faint">{t("plan.noTools")}</div>
+												) : (
+													<div className="dps-checkGrid">
+														{server.tools.map((tool) => (
+															<Checkbox
+																key={tool.name}
+																checked={draft.toolChecks[server.name]?.[tool.name] !== false}
+																disabled={!serverChecked}
+																label={<span className="dps-mono">{tool.name}</span>}
+																title={t("plan.toolEnable", { name: tool.name })}
+																onChange={(checked) => setDraft({
+																	...draft,
+																	toolChecks: {
+																		...draft.toolChecks,
+																		[server.name]: { ...(draft.toolChecks[server.name] ?? {}), [tool.name]: checked },
+																	},
+																})}
+															/>
+														))}
+													</div>
+												)}
+											</div>
+										</div>
+									);
+								})}
+							</div>
+						</div>
+					</div>
+				</div>
+			)}
+
+			{state.loading ? <Loading t={t} /> : null}
+			{!state.loading && items.length === 0 ? (
+				<EmptyState title={t("plan.empty")} hint={t("plan.emptyHint")} />
+			) : null}
+			<ul className="dps-list">
+				{items.map((plan) => {
+					const promptName = plan.promptId === null ? t("plan.promptNone") : promptNames.get(plan.promptId) ?? plan.promptId;
+					const skillCount = plan.skills.enabled.length > 0
+						? t("enabled") + ": " + String(plan.skills.enabled.length)
+						: plan.skills.disabled.length > 0
+							? t("disabled") + ": " + String(plan.skills.disabled.length)
+							: t("stateDefault");
+					const mcpCount = plan.mcp.servers.length === 0 ? t("stateDefault") : String(plan.mcp.servers.length);
+					return (
+						<li key={plan.id} className="dps-listItem">
+							<div className="dps-listMain">
+								<span className="dps-listName">{plan.name}</span>
+								{plan.description === "" ? null : <span className="dps-listDesc">{plan.description}</span>}
+								<span className="dps-listMeta">
+									<span>{t("plan.prompt")}: {promptName}</span>
+									<span>{t("plan.skills")}: {skillCount}</span>
+									<span>{t("plan.mcp")}: {mcpCount}</span>
+									<span>{t("updatedAt")} {formatTime(plan.updatedAt, t)}</span>
+								</span>
+							</div>
+							<div className="dps-listActions">
+								<Button
+									size="small"
+									onClick={() => {
+										setActionError(undefined);
+										setDraft(draftOf(plan, data?.skills ?? [], data?.servers ?? []));
+									}}
+								>
+									{t("edit")}
+								</Button>
+								<Button
+									size="small"
+									disabled={locked}
+									onClick={() => void duplicatePlan(plan.id)}
+								>
+									{t("duplicate")}
+								</Button>
+								<Button
+									size="small"
+									variant="danger"
+									disabled={locked}
+									onClick={() => setConfirm({ id: plan.id, name: plan.name })}
+								>
+									{t("delete")}
+								</Button>
+							</div>
+						</li>
+					);
+				})}
+			</ul>
+
+			<ConfirmDialog
+				open={confirm !== undefined}
+				title={t("confirmDelete")}
+				message={confirm === undefined ? "" : t("plan.deleteConfirm", { name: confirm.name })}
+				confirmLabel={t("delete")}
+				cancelLabel={t("cancel")}
+				danger
+				busy={busy}
+				onCancel={() => setConfirm(undefined)}
+				onConfirm={() => {
+					if (confirm !== undefined) void deletePlan(confirm.id);
+				}}
+			/>
+			{toast === undefined ? null : <div className="dps-toast">{toast}</div>}
+		</div>
+	);
+}
