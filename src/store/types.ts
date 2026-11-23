@@ -56,6 +56,8 @@ export interface Plan {
 	promptId: string | null;
 	skills: SkillSelection;
 	mcp: McpSelection;
+	/** 能力方案级的指令文件禁用；缺省视为不禁用。 */
+	agentsMd?: AgentsMdSelection;
 	createdAt: string;
 	updatedAt: string;
 	/** 仅回收站快照携带：软删除时间。 */
@@ -76,6 +78,14 @@ export interface Overrides {
 		disabledTools?: Record<string, string[]>;
 		knownTools?: Record<string, string[]>;
 	};
+	/** AGENTS.md 等指令文件的会话级禁用（按 displayPath）。 */
+	agentsMd?: AgentsMdSelection;
+}
+
+/** 指令文件选择：只有禁用名单（默认全部启用）。 */
+export interface AgentsMdSelection {
+	/** 被禁用的指令文件 displayPath。 */
+	disabled: string[];
 }
 
 /** 作用域层。key：global 固定 "global"；workspace=sha1(cwd) 前 16 位；session=sessionId。 */
@@ -110,6 +120,8 @@ export interface EffectiveConfig {
 	skills: SkillSelection;
 	/** `disabledTools`/`knownTools` 按 server 合并；无任何记录时省略 `knownTools`。 */
 	mcp: McpSelection;
+	/** AGENTS.md 等指令文件的会话级禁用。 */
+	agentsMd: AgentsMdSelection;
 	source: {
 		planId: string | null;
 		sessionLayer: boolean;

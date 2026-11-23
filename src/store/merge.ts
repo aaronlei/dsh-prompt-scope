@@ -15,6 +15,7 @@
 import { createHash } from "node:crypto";
 import type { PromptMode } from "../config.ts";
 import type {
+	AgentsMdSelection,
 	EffectiveConfig,
 	McpSelection,
 	Overrides,
@@ -93,6 +94,9 @@ export function normalizeOverrides(raw: Overrides | undefined): Overrides {
 		if (raw.mcp.knownTools !== undefined) mcp.knownTools = cloneToolMap(raw.mcp.knownTools);
 		result.mcp = mcp;
 	}
+	if (raw.agentsMd !== undefined && raw.agentsMd !== null && raw.agentsMd.disabled !== undefined) {
+		result.agentsMd = { disabled: [...raw.agentsMd.disabled] };
+	}
 	return result;
 }
 
@@ -126,6 +130,9 @@ function applyOverrides(target: Overrides, next: Overrides): void {
 	if (next.promptAppend !== undefined) target.promptAppend = next.promptAppend;
 	if (next.skills !== undefined && next.skills !== null) {
 		target.skills = { ...target.skills, ...next.skills };
+	}
+	if (next.agentsMd !== undefined && next.agentsMd !== null) {
+		target.agentsMd = { disabled: [...next.agentsMd.disabled] };
 	}
 	if (next.mcp === undefined || next.mcp === null) return;
 	const hasDisabledTools = target.mcp?.disabledTools !== undefined || next.mcp.disabledTools !== undefined;
@@ -180,6 +187,11 @@ export function mergeEffective(input: MergeInput): EffectiveConfig {
 			: {}),
 	};
 
+	const baseAgentsMd: AgentsMdSelection = plan?.agentsMd ?? { disabled: [] };
+	const agentsMd: AgentsMdSelection = {
+		disabled: [...(overrides.agentsMd?.disabled ?? baseAgentsMd.disabled)],
+	};
+
 	const scopes = new Set(chain.map((layer) => layer.scope));
 	return {
 		promptId,
@@ -187,6 +199,7 @@ export function mergeEffective(input: MergeInput): EffectiveConfig {
 		promptAppend,
 		skills,
 		mcp,
+		agentsMd,
 		source: {
 			planId,
 			sessionLayer: scopes.has("session"),

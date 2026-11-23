@@ -50,6 +50,14 @@ export interface OverridesRecord {
 	promptAppend?: string | null;
 	skills?: Partial<SkillSelection>;
 	mcp?: Partial<McpSelection>;
+	/** AGENTS.md 等指令文件的会话级禁用（按 displayPath 记录）。 */
+	agentsMd?: AgentsMdSelection;
+}
+
+/** 指令文件选择：只有禁用名单（默认全部启用）。 */
+export interface AgentsMdSelection {
+	/** 被禁用的指令文件 displayPath。 */
+	disabled: string[];
 }
 
 /** 能力方案组合。 */
@@ -60,6 +68,7 @@ export interface PlanRecord {
 	promptId: string | null;
 	skills: SkillSelection;
 	mcp: McpSelection;
+	agentsMd?: AgentsMdSelection;
 	createdAt: string;
 	updatedAt: string;
 	deletedAt?: string;
@@ -81,6 +90,7 @@ export interface EffectiveConfigRecord {
 	promptAppend: string;
 	skills: SkillSelection;
 	mcp: McpSelection;
+	agentsMd: AgentsMdSelection;
 	/** 生效来源。 */
 	sources: {
 		planId: string | null;

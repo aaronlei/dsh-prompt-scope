@@ -6,6 +6,7 @@
  * @module dsh-prompt-scope/runtime/merge
  */
 import type {
+	AgentsMdSelection,
 	EffectiveConfigRecord,
 	LayerRecord,
 	McpSelection,
@@ -20,6 +21,9 @@ const EMPTY_SKILLS: SkillSelection = { enabled: [], disabled: [] };
 
 /** 空 MCP 名单。 */
 const EMPTY_MCP: McpSelection = { servers: [], disabledTools: {} };
+
+/** 空指令文件禁用名单。 */
+const EMPTY_AGENTS_MD: AgentsMdSelection = { disabled: [] };
 
 /** 合并上下文：层与能力方案查询。 */
 export interface MergeInput {
@@ -61,11 +65,15 @@ export function mergeEffective(input: MergeInput): EffectiveConfigRecord {
 	}
 	const baseSkills = plan?.skills ?? EMPTY_SKILLS;
 	const baseMcp = plan?.mcp ?? EMPTY_MCP;
+	const baseAgentsMd = plan?.agentsMd ?? EMPTY_AGENTS_MD;
 	return {
 		promptId: overrides.promptId !== undefined ? overrides.promptId : (plan?.promptId ?? null),
 		promptAppend: overrides.promptAppend ?? "",
 		skills: mergeSkills(baseSkills, overrides.skills),
 		mcp: mergeMcp(baseMcp, overrides.mcp),
+		agentsMd: {
+			disabled: [...(overrides.agentsMd?.disabled ?? baseAgentsMd.disabled)],
+		},
 		sources: {
 			planId: hasPlan ? planId : null,
 			sessionLayer: input.session !== undefined,
@@ -81,6 +89,7 @@ function applyOverrides(target: OverridesRecord, next: OverridesRecord | undefin
 	if (next.promptId !== undefined) target.promptId = next.promptId;
 	if (next.promptAppend !== undefined) target.promptAppend = next.promptAppend;
 	if (next.skills !== undefined) target.skills = { ...target.skills, ...next.skills };
+	if (next.agentsMd !== undefined) target.agentsMd = { disabled: [...next.agentsMd.disabled] };
 	if (next.mcp !== undefined) {
 		target.mcp = {
 			...target.mcp,

@@ -377,3 +377,58 @@ import { discoverBaselineInstructionFiles } from '@deepseek-ai/dsh-agent-instruc
 | 来源标签 | 修完 scope 后 `~/.agents/skills` 从 `openai-user` 变回 `user-agents`，属预期 |
 | 顺序依赖 | 4.2 必须晚于 4.1，否则 `~/.agents/skills` 会出现无人可读的空窗 |
 | 破坏性 | 默认不再读 Codex 目录，会让部分用户技能变少，需 CHANGELOG 与迁移说明 |
+
+---
+
+## 附：实施进度（供续接）
+
+### 已完成并提交（commit `700f4d7`）：阶段 1
+
+- skills 读取改 `scopeParentOf(agent)`，全部调用点同步
+- 默认技能根对齐 DSH：移除 `~/.agents/skills`、`~/.codex/skills`、`/etc/codex/skills`，
+  只留 cwd 逐层 `openai-project` + 用户自定义根
+- 移除 `openaiSkills`（配置/设置/UI），保留旧字段兼容读取
+- 修 `mcp:<server>:tools` 段名解析（`mcpSectionServer()`），新增 `test/mcp-section.test.mjs`
+- `mcpCatalog` / `disabledMcpToolNames` 改 agent 视图
+- 定位改为「默认减法 + 可选增量」，README/requirements/CHANGELOG 同步
+- 真机验收：面板 6 技能与宿主 `skill-catalog` 6 技能逐条对齐，`source` 全一致
+- 94 项单测通过
+
+验收脚本（均隔离临时 `DSH_HOME`/`DSH_AGENTS_HOME`）：
+- `scripts/acceptance/verify-alignment.mjs`：面板 vs 宿主对齐
+- `scripts/acceptance/verify-scope.mjs`：父 scope 可见性
+- `scripts/acceptance/verify-mcp-scope.mjs`：MCP 按会话挂载隔离
+
+### 进行中：阶段 2（AGENTS.md）
+
+已完成：
+- `package.json` 加 `@deepseek-ai/dsh-agent-instructions`（peer + dev，0.2.2-rc.3）并 `pnpm install`
+- `Overrides` / `Plan` / `EffectiveConfig` 三处类型都加了 `agentsMd: { disabled: string[] }`
+- `src/store/merge.ts` 与 `src/runtime/merge.ts` **两套**合并逻辑都已支持 `agentsMd`（数组整体替换）
+- `tsc --noEmit` 通过
+
+待做：
+1. `SessionRuntime` 增加 `agentsFiles(agent)`：调宿主 `discoverBaselineInstructionFiles`
+2. 新增 op `catalog.agents`（Host：`src/runtime/ops.ts` + `inspect.ts`；Client：类型与组件）
+3. agent scope 注册 `ctx.on("agent/pre-step", ...)`：按 P-4 记录的文本切分规则做减法
+   - 只在命中 `Instructions from: <被禁用 displayPath>` 时切到下一个同前缀
+   - 先用 `source.changes[].path` 确认文件确在本次消息里
+   - **不改 `source` 字段**，保住宿主 baseline 对账
+4. 面板 UI：AGENTS.md 列表 + 勾选禁用
+5. 真机验收：禁用某份后确认模型请求里不再出现该段
+
+### 待做：阶段 3+4（同批交付，避免半成品）
+
+- skills 多根 UI（`SkillSources.tsx` 已支持多条，复用）
+- `extraAgentsRoots: string[]`（每项一个目录，读其中 `AGENTS.md`/`CLAUDE.md`，不递归）
+- `extraMcpDirs: string[]`（每项一个 YAML/JSON，形如 `servers: { <name>: <条目> }`）
+- MCP 按会话挂载：`agent.ctx.plugin(McpClient, ...)`，`serverName` 加 `ps-` 前缀，
+  `failOnStartupError: false`，连接状态透到面板（验证脚本 `verify-mcp-scope.mjs` 已证明可行）
+- 一致性对拍脚本并入 `pnpm run accept`
+
+### 关键约束（勿忘）
+
+- 技能读取**必须**走 `scopeParentOf(agent)`；传 `scope: agent` 会读到自己递归（已实测）
+- tools/systemPrompt 读取应传 `scope: agent`（插件零 `tools.register`，安全）
+- 阶段 4 必须晚于当前阶段 2，否则 `~/.agents/skills` 出现无人可读的空窗
+- `mcp-client` 在同一 scope 内 `serverName` 重名会抛错

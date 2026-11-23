@@ -69,6 +69,7 @@ test("merge: 无任何层时返回默认值", () => {
 		promptAppend: "",
 		skills: { enabled: [], disabled: [] },
 		mcp: { servers: [], disabledTools: {} },
+		agentsMd: { disabled: [] },
 		source: { planId: null, sessionLayer: false, workspaceLayer: false, globalLayer: false },
 	});
 	assert.equal(result.mcp.knownTools, undefined);
