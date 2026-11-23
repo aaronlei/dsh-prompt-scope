@@ -314,7 +314,7 @@ export function PromptLibrary(props: { t: Translate }): ReactNode {
 									placeholder={t("prompt.name")}
 								/>
 							</Field>
-							<Field label={t("prompt.mode")}>
+							<Field label={t("prompt.mode")} hint={t("prompt.modeHint")}>
 								<Select
 									value={draft.mode}
 									onChange={(mode) => setDraft({ ...draft, mode: mode === "replace" ? "replace" : "append" })}
