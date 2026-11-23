@@ -134,7 +134,7 @@ $DSH_HOME/prompt-scope/          # config.storageDir 可覆盖，必须绝对路
   layers/<scope>-<key>.json      # global-global.json / workspace-<hash>.json / session-<id>.json
   trash/<kind>-<id>-<ts>.json    # 软删除对象快照
   backups/<path-hash>/<ts>.json  # 每文件最近 maxBackups 份
-  settings.json                  # 技能来源设置（openaiSkills / skillRoots / disabledSkillSources）
+  settings.json                  # 来源设置（skillRoots / agentsRoots / mcpFiles / disabledSkillSources）
   state.json                     # 插件级元数据（version、lastCleanup）
 ```
 
@@ -143,6 +143,26 @@ $DSH_HOME/prompt-scope/          # config.storageDir 可覆盖，必须绝对路
 `presetId` 改写为 `planId`，`trash/preset-*` 重命名为 `trash/plan-*`；冲突或损坏的原文件保留并告警。
 迁移属于数据格式升级，不受 `config.locked` 只读开关影响。
 路径安全：所有 id 先校验 slug，`..`/`/`/`\\`/NUL 一律拒绝；读文件前 `resolve` 后必须仍在数据目录内。
+
+`settings.json` 的三个路径列表都是「提供才更新」：技能来源页提交 `skillRoots` / `agentsRoots`，
+MCP 页签只提交 `mcpFiles`，另一个页签保存时不会清空对方。旧文件缺少后加字段时按空列表读取。
+
+## 3.1 追加的 MCP server
+
+`extraMcpFiles` 里的 server 由本插件按会话挂载，与宿主的 server 是两条独立通道：
+
+| | 宿主 server | 追加 server |
+|---|---|---|
+| 定义来源 | profile 配置 | 配置文件（`servers: { <name>: <条目> }`） |
+| 挂载位置 | 宿主 global / 预设层 | `agent.ctx.plugin(McpClient, ...)`（agent scope） |
+| 默认启用 | 白名单为空 = 全部启用 | **一律不启用**，需在该会话显式勾选 |
+| 工具名 | `mcp__<name>__<tool>` | `mcp__ps-<name>__<tool>` |
+
+默认值刻意相反：追加项是用户自己加的，若照搬"空白名单=全开"，加一个配置文件就会
+悄悄挂到所有会话上。挂载用 `failOnStartupError: false`，连不上只影响该 server。
+
+`sync()` 串行执行——`refresh()` 会被连续触发，并发挂载同名 server 会让 `mcp-client`
+抛「已在用」。`settings.save` 与 `session.set` 会等待挂载同步完成再返回。
 
 ## 4. Host scoped 运行时机制（核心）
 
