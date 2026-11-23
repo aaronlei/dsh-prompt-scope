@@ -561,3 +561,29 @@ test("ops: deps 未传 store 时内部自建实例", (t) => {
 	assert.equal(created.item.id, "solo");
 	assert.equal(JSON.parse(readFileSync(join(dataDir, "prompts", "solo.json"), "utf8")).name, "Solo");
 });
+
+test("store: setLayer 接受 agentsMd 覆盖项并持久化", (t) => {
+	const { store } = setup(t);
+	const layer = store.setLayer({
+		scope: "session",
+		key: "session-agents-md",
+		planId: null,
+		overrides: { agentsMd: { disabled: ["AGENTS.md", "src/AGENTS.md"] } },
+	});
+	assert.deepEqual(layer.overrides.agentsMd, { disabled: ["AGENTS.md", "src/AGENTS.md"] });
+	const read = store.getLayer("session", "session-agents-md");
+	assert.deepEqual(read?.overrides.agentsMd, { disabled: ["AGENTS.md", "src/AGENTS.md"] });
+});
+
+test("store: agentsMd 只允许 disabled 字段", (t) => {
+	const { store } = setup(t);
+	assert.throws(
+		() => store.setLayer({
+			scope: "session",
+			key: "session-bad",
+			planId: null,
+			overrides: { agentsMd: { enabled: ["x"] } },
+		}),
+		(error) => error instanceof StoreError && error.code === "bad-request",
+	);
+});

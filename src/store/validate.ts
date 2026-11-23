@@ -275,7 +275,7 @@ export function validateToolMap(value: unknown, label: string): Record<string, s
 export function validateOverrides(value: unknown): Overrides {
 	if (value === undefined || value === null) return {};
 	const record = assertRecord(value, "overrides");
-	assertKnownKeys(record, ["promptId", "promptAppend", "skills", "mcp"], "overrides");
+	assertKnownKeys(record, ["promptId", "promptAppend", "skills", "mcp", "agentsMd"], "overrides");
 	const result: Overrides = {};
 	if (record.promptId !== undefined) {
 		result.promptId = record.promptId === null ? null : assertSlug(record.promptId, "overrides.promptId");

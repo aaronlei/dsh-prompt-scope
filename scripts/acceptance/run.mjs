@@ -797,6 +797,21 @@ async function checkCatalog(ctx) {
 	const mcp = expectOk(await postOp(state.origin, state.cookie, "catalog.mcp", {}), "catalog.mcp");
 	assert(Array.isArray(mcp.servers), "catalog.mcp 必须返回 servers 数组");
 	state.skillCount = items.length;
+
+	// AGENTS.md 清单：需要活跃会话才能解析 cwd；探针建过会话，取其中一个。
+	const sessionId = state.probeResult?.sessionA;
+	if (typeof sessionId === "string") {
+		const agents = expectOk(await postOp(state.origin, state.cookie, "catalog.agents", { sessionId }), "catalog.agents");
+		assert(Array.isArray(agents.items), "catalog.agents 必须返回 items 数组");
+		for (const item of agents.items) {
+			assert(typeof item.displayPath === "string" && item.displayPath.length > 0, "指令文件条目必须有 displayPath");
+			assert(typeof item.absolutePath === "string", "指令文件条目必须有 absolutePath");
+			assert(typeof item.enabled === "boolean", "指令文件条目必须有 enabled");
+		}
+	}
+	// 无 sessionId 时不应报错（返回空清单）
+	const noSession = expectOk(await postOp(state.origin, state.cookie, "catalog.agents", {}), "catalog.agents(no session)");
+	assert(Array.isArray(noSession.items), "catalog.agents 无会话时应返回空数组");
 }
 
 // ---------------------------------------------------------------------------
@@ -810,9 +825,9 @@ async function checkSettingsSources(ctx) {
 
 	const before = expectOk(await call("settings.get", {}), "settings.get");
 	const effective = asRecord(before.effective, "settings.get effective");
-	assert(typeof effective.openaiSkills === "boolean", "settings.get effective.openaiSkills 缺失");
+	assert(!("openaiSkills" in effective), "settings.get effective 不应再有 openaiSkills（该开关已移除）");
 	assert(Array.isArray(effective.extraRoots), "settings.get effective.extraRoots 必须是数组");
-	assert(Array.isArray(before.builtinRoots), "settings.get builtinRoots 必须是数组");
+	assert(Array.isArray(before.hostRoots), "settings.get hostRoots 必须是数组（DSH 提供的技能根）");
 	assert(Array.isArray(before.knownSources), "settings.get knownSources 必须是数组");
 
 	const root = mkdtempSync(join(tmpdir(), "pscope-skills-"));
@@ -821,7 +836,7 @@ async function checkSettingsSources(ctx) {
 		mkdirSync(skillDir);
 		writeFileSync(join(skillDir, "SKILL.md"), "---\nname: settings-probe-skill\ndescription: acceptance probe\n---\n# Probe\n", "utf8");
 		const saved = expectOk(
-			await call("settings.save", { openaiSkills: true, skillRoots: [root], disabledSkillSources: [] }),
+			await call("settings.save", { skillRoots: [root], disabledSkillSources: [] }),
 			"settings.save",
 		);
 		const savedSettings = asRecord(saved.settings, "settings.save settings");
@@ -834,7 +849,7 @@ async function checkSettingsSources(ctx) {
 			"保存自定义技能根后 catalog.skills 未发现新技能",
 		);
 		expectOk(
-			await call("settings.save", { openaiSkills: true, skillRoots: [root], disabledSkillSources: ["openai-custom"] }),
+			await call("settings.save", { skillRoots: [root], disabledSkillSources: ["openai-custom"] }),
 			"settings.save(exclude source)",
 		);
 		const filtered = expectOk(await call("catalog.skills", { cwd: PROJECT_ROOT }), "catalog.skills(exclude source)");
@@ -842,18 +857,62 @@ async function checkSettingsSources(ctx) {
 			!filtered.items.some((item) => item?.name === "settings-probe-skill"),
 			"排除 openai-custom 来源后 catalog.skills 仍返回该技能",
 		);
-		const bad = await call("settings.save", { openaiSkills: true, skillRoots: ["./relative"], disabledSkillSources: [] });
+		// 旧客户端仍可能带 openaiSkills：接受但忽略，不落盘。
+		const legacy = expectOk(
+			await call("settings.save", { openaiSkills: true, skillRoots: [root], disabledSkillSources: [] }),
+			"settings.save(legacy openaiSkills)",
+		);
+		assert(
+			!("openaiSkills" in asRecord(legacy.settings, "settings.save settings")),
+			"废弃的 openaiSkills 不应写回 settings.json",
+		);
+		const bad = await call("settings.save", { skillRoots: ["./relative"], disabledSkillSources: [] });
 		assert(bad.status === 200 && bad.json?.ok === false && bad.json.code === "bad-request", "相对路径技能根必须返回 bad-request");
 	}
 	finally {
 		try {
-			await call("settings.save", { openaiSkills: true, skillRoots: [], disabledSkillSources: [] });
+			await call("settings.save", { skillRoots: [], disabledSkillSources: [] });
 		}
 		catch {
 			/* 清理失败不覆盖原始断言结果；临时根随后删除。 */
 		}
 		rmSync(root, { recursive: true, force: true });
 	}
+}
+
+// ---------------------------------------------------------------------------
+// 检查 10c：AGENTS.md 会话级禁用（catalog.agents + session.set）
+// ---------------------------------------------------------------------------
+
+async function checkAgentsMd(ctx) {
+	const { state } = ctx;
+	requireHost(ctx);
+	const sessionId = state.probeResult?.sessionA;
+	assert(typeof sessionId === "string", "需要探针创建的会话来验证 AGENTS.md");
+	const call = (op, args) => postOp(state.origin, state.cookie, op, args);
+
+	const before = expectOk(await call("catalog.agents", { sessionId }), "catalog.agents(before)");
+	assert(Array.isArray(before.items), "catalog.agents items 必须是数组");
+	// 所有条目默认启用；把其中一份写进会话层禁用名单。
+	const first = before.items[0];
+	if (first === undefined) return; // 该 cwd 没有指令文件时无可验证内容
+	assert(first.enabled === true, "初始状态下指令文件应全部启用");
+
+	expectOk(await call("session.set", {
+		sessionId,
+		planId: null,
+		overrides: { agentsMd: { disabled: [first.displayPath] } },
+	}), "session.set(agentsMd)");
+
+	const after = expectOk(await call("catalog.agents", { sessionId }), "catalog.agents(after)");
+	const target = after.items.find((item) => item.displayPath === first.displayPath);
+	assert(target !== undefined, "禁用后该条目仍应出现在清单里");
+	assert(target.enabled === false, `禁用后 ${first.displayPath} 应显示为未启用`);
+
+	// 恢复：清空禁用名单，避免影响后续检查。
+	expectOk(await call("session.set", { sessionId, planId: null, overrides: {} }), "session.set(reset)");
+	const restored = expectOk(await call("catalog.agents", { sessionId }), "catalog.agents(restored)");
+	assert(restored.items.every((item) => item.enabled === true), "恢复后指令文件应重新启用");
 }
 
 // ---------------------------------------------------------------------------
@@ -1416,6 +1475,7 @@ const CHECKS = [
 	{ id: "real-session-api", title: "真实会话 API：state/preview 三模式/agents", fn: checkRealSessionApi },
 	{ id: "catalog", title: "能力目录 skills/mcp", fn: checkCatalog },
 	{ id: "settings-sources", title: "技能来源设置与热生效", fn: checkSettingsSources },
+	{ id: "agents-md", title: "AGENTS.md 会话级禁用", fn: checkAgentsMd },
 	{ id: "client-bundle", title: "Client bundle 进入模块图并可服务", fn: checkClientBundle },
 	{ id: "overview", title: "overview 汇总接口", fn: checkOverview },
 	{ id: "prompt-crud", title: "提示词 CRUD 与回收站", fn: checkPromptCrud },
