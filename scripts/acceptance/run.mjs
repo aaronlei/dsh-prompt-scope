@@ -881,6 +881,36 @@ async function checkSettingsSources(ctx) {
 }
 
 // ---------------------------------------------------------------------------
+// 检查 10d：读取范围对齐（面板 catalog.skills ⊇ 宿主 agent 视图）
+// ---------------------------------------------------------------------------
+
+/**
+ * 断言插件面板列出的技能覆盖宿主在 agent scope 里能看到的全部技能。
+ *
+ * 这是"读取范围与 DSH 完全一致"的核心回归项：宿主看到而面板看不到的技能，
+ * 用户就无法在本会话里开关它。
+ */
+async function checkSkillAlignment(ctx) {
+	const { state } = ctx;
+	requireHost(ctx);
+	const sessionId = state.probeResult?.sessionA;
+	assert(typeof sessionId === "string", "需要探针创建的会话来比对技能视图");
+	const hostNames = state.probeResult?.scopedSkillNames;
+	assert(Array.isArray(hostNames) && hostNames.length > 0, "探针未产出宿主 agent 视图技能列表");
+
+	const body = expectOk(await postOp(state.origin, state.cookie, "catalog.skills", { sessionId }), "catalog.skills(align)");
+	assert(Array.isArray(body.items), "catalog.skills items 必须是数组");
+	const panelNames = new Set(body.items.map((item) => item.name));
+	const missing = hostNames.filter((name) => !panelNames.has(name));
+	assert(
+		missing.length === 0,
+		`面板缺少宿主可见技能（本会话将无法开关）：${JSON.stringify(missing)}`,
+	);
+	state.alignmentHostCount = hostNames.length;
+	state.alignmentPanelCount = panelNames.size;
+}
+
+// ---------------------------------------------------------------------------
 // 检查 10c：AGENTS.md 会话级禁用（catalog.agents + session.set）
 // ---------------------------------------------------------------------------
 
@@ -1476,6 +1506,7 @@ const CHECKS = [
 	{ id: "catalog", title: "能力目录 skills/mcp", fn: checkCatalog },
 	{ id: "settings-sources", title: "技能来源设置与热生效", fn: checkSettingsSources },
 	{ id: "agents-md", title: "AGENTS.md 会话级禁用", fn: checkAgentsMd },
+	{ id: "skill-alignment", title: "读取范围对齐：面板覆盖宿主技能视图", fn: checkSkillAlignment },
 	{ id: "client-bundle", title: "Client bundle 进入模块图并可服务", fn: checkClientBundle },
 	{ id: "overview", title: "overview 汇总接口", fn: checkOverview },
 	{ id: "prompt-crud", title: "提示词 CRUD 与回收站", fn: checkPromptCrud },
