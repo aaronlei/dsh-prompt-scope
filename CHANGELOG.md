@@ -30,7 +30,7 @@
 - **同一技能名同时出现在 `enabled` 与 `disabled` 时拒绝保存**（`bad-request`）。此前静默接受并靠
   `disabled` 优先兜住，用户看不出自己写错了。
 
-### 改进：技能来源页说明每行对应的真实目录
+### 改进：技能来源页说明每个来源的具体含义
 
 - 「DSH 提供的来源」此前只列符号写法（`$DSH_HOME/skills`、`$DSH_BUNDLED_SKILL_DIR` 等），
   用户看不出它到底指向硬盘上哪个目录、当前是否存在、为什么没生效。
@@ -38,6 +38,9 @@
   解析不出来的（如未设置 `$DSH_BUNDLED_SKILL_DIR`）直接说明原因，不猜路径。
 - 解析规则与 DSH 保持一致：`dsh-home-paths` 的优先级是显式配置 > 环境变量 > `~/` 默认；
   `custom` 从 `@deepseek-ai/dsh-agent-preset` 包解析其 `skills/` 目录。
+- 「排除来源」的每个标签也补上说明，并标明当前是否真有技能来自该来源：
+  `project-dsh`/`project-agents` 指仓库根的 `.dsh/skills` 与 `.agents/skills`；
+  `openai-project` 是本插件补充的 cwd 逐层扫描；`runtime` 是进程内注册、不对应磁盘目录。
 
 ### 新增：AGENTS.md 可读可管
 

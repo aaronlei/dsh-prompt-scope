@@ -7,7 +7,7 @@
  */
 import type { Config } from "../config.ts";
 import { OpError, type OpRegistry } from "../http.ts";
-import { hostSkillRoots } from "./host-roots.ts";
+import { hostSkillRoots, SKILL_SOURCE_NOTES } from "./host-roots.ts";
 import { mcpCatalog, previewPrompt, skillsCatalog } from "./inspect.ts";
 import { SessionRuntime } from "./session-runtime.ts";
 import { mergeSkillSourceLabels } from "./settings.ts";
@@ -250,6 +250,8 @@ export function registerRuntimeOps(registry: OpRegistry, deps: RuntimeOpDeps): v
 			hostRoots: hostSkillRoots(),
 			// 项目级 `.agents/skills` 随会话 cwd 动态解析，不在此枚举；客户端显示说明文字。
 			knownSources: mergeSkillSourceLabels([]),
+			// 每个来源标签的含义：排除来源那一组只有标签名，需要能说明它对应什么。
+			sourceNotes: { ...SKILL_SOURCE_NOTES },
 		};
 	});
 

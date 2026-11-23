@@ -271,6 +271,10 @@ HTTP 200 承载业务错误，400=非法请求，500=内部错误。所有 op �
    `dsh-home-paths` 自己的优先级（显式配置 > 环境变量 > `~/` 默认），`custom` 解析
    `@deepseek-ai/dsh-agent-preset` 包内的 `skills/`，`bundled` 只认 `$DSH_BUNDLED_SKILL_DIR`。
    解析不出来时给出原因而不是猜一个路径；目录存在与否也一并标注。
+
+   「排除来源」区的每个标签同样带说明（`SKILL_SOURCE_NOTES`）：该来源对应哪类目录、
+   由 DSH 还是本插件提供、以及当前是否真有技能来自它。`runtime` 这类不对应磁盘目录的
+   来源也如实写明，不留只有标签名的裸条目。
 2. `conversation.input.left`（id `prompt-scope`）：输入框工具栏按钮，切换会话抽屉。
 3. `shell.overlay`（id `prompt-scope`）：会话抽屉本体（root 级 frame-wide floating layer，
    `position: fixed` 相对视口，不受 composer 祖先 containing block 裁剪）——当前能力方案、

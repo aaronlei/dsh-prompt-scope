@@ -829,6 +829,16 @@ async function checkSettingsSources(ctx) {
 	assert(Array.isArray(effective.extraRoots), "settings.get effective.extraRoots 必须是数组");
 	assert(Array.isArray(before.hostRoots), "settings.get hostRoots 必须是数组（DSH 提供的技能根）");
 	assert(Array.isArray(before.knownSources), "settings.get knownSources 必须是数组");
+	// 「排除来源」列出的每个标签都要能说明自己对应什么。
+	const sourceNotes = asRecord(before.sourceNotes, "settings.get sourceNotes");
+	for (const label of before.knownSources) {
+		assert(typeof label === "string" && label !== "", "knownSources 元素必须是非空字符串");
+		const note = sourceNotes[label];
+		assert(
+			typeof note === "string" && note.trim() !== "",
+			`来源标签 ${String(label)} 缺少说明文案`,
+		);
+	}
 	// 每个来源都要能被解释：要么给出真实目录，要么说明解析不出来的原因。
 	const hostRoots = before.hostRoots;
 	assert(hostRoots.length > 0, "hostRoots 不应为空");

@@ -222,16 +222,33 @@ export function SkillSources(props: { t: Translate }): ReactNode {
 						<h3 className="dps-panelSectionTitle">{t("sources.excluded")}</h3>
 						<div className="dps-hint">{t("sources.excludedHint")}</div>
 						{sourceOptions.length === 0 ? <EmptyState title={t("sources.noSources")} /> : (
-							<div className="dps-checkGrid">
-								{sourceOptions.map((source) => (
-									<Checkbox
-										key={source}
-										checked={draft.disabledSkillSources.includes(source)}
-										disabled={locked}
-										label={<span className="dps-mono">{source}</span>}
-										onChange={(checked) => toggleSource(source, checked)}
-									/>
-								))}
+							<div className="dps-stack">
+								{sourceOptions.map((source) => {
+									const note = state.data?.sourceNotes[source];
+									const inUse = (state.data?.catalogSources ?? []).includes(source);
+									return (
+										<div key={source} className="dps-card">
+											<div className="dps-cardBody dps-stack">
+												<div className="dps-rowWrap">
+													<Checkbox
+														checked={draft.disabledSkillSources.includes(source)}
+														disabled={locked}
+														label={<span className="dps-mono">{source}</span>}
+														onChange={(checked) => toggleSource(source, checked)}
+													/>
+													<span className="dps-faint">
+														{inUse ? t("sources.inUse") : t("sources.notInUse")}
+													</span>
+												</div>
+												<div className="dps-faint">
+													{note === undefined
+														? t("sources.noNote")
+														: note}
+												</div>
+											</div>
+										</div>
+									);
+								})}
 							</div>
 						)}
 					</div>

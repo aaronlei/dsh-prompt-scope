@@ -266,6 +266,8 @@ export interface SkillSourcesInfo {
 	hostRoots: SkillRootInfo[];
 	/** 已知来源标签候选。 */
 	knownSources: string[];
+	/** 来源标签 → 含义说明；没有说明的标签前端原样显示。 */
+	sourceNotes: Record<string, string>;
 }
 
 /** `settings.save` 入参（完整替换）。 */
