@@ -8,31 +8,7 @@
  * @module dsh-prompt-scope/client/api
  */
 import { API_URL } from "./consts.ts";
-import type {
-	AgentsFileInfo,
-	AgentSession,
-	EffectiveConfig,
-	LayerSetInput,
-	McpServerInfo,
-	OverviewInfo,
-	PingInfo,
-	PreparedSelection,
-	Plan,
-	PlanSaveInput,
-	PreviewResult,
-	PromptCreateInput,
-	PromptPatch,
-	PromptProfile,
-	ScopeLayer,
-	ScopeKind,
-	SessionSetInput,
-	SessionStateResult,
-	SkillSourcesInfo,
-	SkillSourcesSaveInput,
-	SkillSourcesSaveResult,
-	SkillSummary,
-	TrashEntry,
-} from "./types.ts";
+import type { AgentSession, AgentsFileInfo, EffectiveConfig, LayerSetInput, McpCatalogInfo, McpServerInfo, OverviewInfo, PingInfo, Plan, PlanSaveInput, PreparedSelection, PreviewResult, PromptCreateInput, PromptPatch, PromptProfile, ScopeKind, ScopeLayer, SessionSetInput, SessionStateResult, SkillSourcesInfo, SkillSourcesSaveInput, SkillSourcesSaveResult, SkillSummary, TrashEntry } from "./types.ts";
 
 /** 统一失败结构。 */
 export interface ApiFailure {
@@ -260,7 +236,7 @@ export const catalog = {
 	skills(sessionId?: string): Promise<ApiResult<{ items: SkillSummary[]; cwd?: string }>> {
 		return postOp("catalog.skills", sessionId === undefined ? {} : { sessionId });
 	},
-	mcp(sessionId?: string): Promise<ApiResult<{ servers: McpServerInfo[] }>> {
+	mcp(sessionId?: string): Promise<ApiResult<McpCatalogInfo>> {
 		return postOp("catalog.mcp", sessionId === undefined ? {} : { sessionId });
 	},
 	/** AGENTS.md 等指令文件清单（与 AGENTS.md 的"会话 agent 列表"无关）。 */

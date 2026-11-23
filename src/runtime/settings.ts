@@ -25,7 +25,10 @@ export const KNOWN_SKILL_SOURCES = [
 ] as const;
 
 /** 合并所需的部署配置子集。 */
-export type SkillSourceConfig = Pick<Config, "extraSkillRoots" | "disabledSkillSources">;
+export type SkillSourceConfig = Pick<
+	Config,
+	"extraSkillRoots" | "extraAgentsRoots" | "extraMcpFiles" | "disabledSkillSources"
+>;
 
 /**
  * 合并部署配置与用户级技能来源设置。
@@ -41,19 +44,31 @@ export function mergeSkillSources(
 	config: SkillSourceConfig,
 	stored: SkillSettingsRecord | null | undefined,
 ): EffectiveSkillSources {
-	const roots = [...config.extraSkillRoots, ...(stored?.skillRoots ?? [])];
+	return {
+		extraRoots: mergePaths(config.extraSkillRoots, stored?.skillRoots),
+		extraAgentsRoots: mergePaths(config.extraAgentsRoots, stored?.agentsRoots),
+		extraMcpFiles: mergePaths(config.extraMcpFiles, stored?.mcpFiles),
+		disabledSkillSources: stored?.disabledSkillSources ?? config.disabledSkillSources,
+	};
+}
+
+/**
+ * 合并部署配置与用户追加的路径：部署项在前且不可删除，按解析后的值去重。
+ *
+ * @param deployment - 部署配置提供的路径。
+ * @param stored - 用户在设置页追加的路径；缺失时只用部署值。
+ * @returns 去重后的绝对路径。
+ */
+function mergePaths(deployment: readonly string[], stored: readonly string[] | undefined): string[] {
 	const unique: string[] = [];
 	const seen = new Set<string>();
-	for (const root of roots) {
-		const resolved = resolve(root);
+	for (const path of [...deployment, ...(stored ?? [])]) {
+		const resolved = resolve(path);
 		if (seen.has(resolved)) continue;
 		seen.add(resolved);
 		unique.push(resolved);
 	}
-	return {
-		extraRoots: unique,
-		disabledSkillSources: stored?.disabledSkillSources ?? config.disabledSkillSources,
-	};
+	return unique;
 }
 
 /**

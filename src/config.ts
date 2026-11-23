@@ -37,6 +37,10 @@ export interface Config {
 	pendingSelectionTtlMs: number;
 	/** 追加的用户技能目录（绝对路径；按自定义来源 openai-custom 处理）。 */
 	extraSkillRoots: string[];
+	/** 追加的指令文件目录（绝对路径；读取其中 AGENTS.md / CLAUDE.md，不递归）。 */
+	extraAgentsRoots: string[];
+	/** 追加的 MCP 配置文件（绝对路径；YAML/JSON，形如 `servers: { <name>: <条目> }`）。 */
+	extraMcpFiles: string[];
 }
 
 /** Schemastery schema：Cordis 在加载期用它校验配置并填充默认值。 */
@@ -51,6 +55,8 @@ export const Config: Schema<Config> = Schema.object({
 	disabledSkillSources: Schema.array(String).default([]),
 	pendingSelectionTtlMs: Schema.natural().default(120_000),
 	extraSkillRoots: Schema.array(String).default([]),
+	extraAgentsRoots: Schema.array(String).default([]),
+	extraMcpFiles: Schema.array(String).default([]),
 });
 
 /** 校验配置边界；非法值在加载期抛错。 */
@@ -67,6 +73,16 @@ export function assertConfig(config: Config): void {
 	for (const root of config.extraSkillRoots) {
 		if (!isAbsolute(root)) {
 			throw new Error(`[prompt-scope] extraSkillRoots 必须是绝对路径，收到：${root}`);
+		}
+	}
+	for (const root of config.extraAgentsRoots) {
+		if (!isAbsolute(root)) {
+			throw new Error(`[prompt-scope] extraAgentsRoots 必须是绝对路径，收到：${root}`);
+		}
+	}
+	for (const file of config.extraMcpFiles) {
+		if (!isAbsolute(file)) {
+			throw new Error(`[prompt-scope] extraMcpFiles 必须是绝对路径，收到：${file}`);
 		}
 	}
 }

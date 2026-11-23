@@ -178,7 +178,7 @@ export function registerRuntimeOps(registry: OpRegistry, deps: RuntimeOpDeps): v
 		};
 	});
 
-	registry.register("session.set", (args) => {
+	registry.register("session.set", async (args) => {
 		assertWritable();
 		const sessionId = readSessionId(args);
 		// null = 显式不使用能力方案；undefined = 本次不改动（同样落到 null）。
@@ -196,6 +196,8 @@ export function registerRuntimeOps(registry: OpRegistry, deps: RuntimeOpDeps): v
 			const effective = runtime.effective(agent).config;
 			// 浏览器端按会话缓存技能目录；保存后主动失效，避免 `/` 菜单继续展示旧名单。
 			runtime.notifyClientSkillCatalog(sessionId, effective.sources.planId);
+			// 等 MCP 挂载同步完成再返回，否则紧接着查 catalog.mcp 会读到中间态。
+			await runtime.settleMcpMounts();
 			return { layer, effective };
 		}
 		const cwd = readString(args, "cwd", { max: 4096 });
@@ -242,6 +244,8 @@ export function registerRuntimeOps(registry: OpRegistry, deps: RuntimeOpDeps): v
 		return {
 			deployment: {
 				extraSkillRoots: [...config.extraSkillRoots],
+				extraAgentsRoots: [...config.extraAgentsRoots],
+				extraMcpFiles: [...config.extraMcpFiles],
 				disabledSkillSources: [...config.disabledSkillSources],
 			},
 			settings: stored,
@@ -255,10 +259,12 @@ export function registerRuntimeOps(registry: OpRegistry, deps: RuntimeOpDeps): v
 		};
 	});
 
-	registry.register("settings.save", (args) => {
+	registry.register("settings.save", async (args) => {
 		assertWritable();
 		const item = store.saveSkillSettings(args);
 		runtime.refreshAllSkillCatalogs();
+		// 等挂载同步完成再返回：否则调用方紧接着查 catalog.mcp 会读到中间态。
+		await runtime.settleMcpMounts();
 		return { settings: item, effective: runtime.skillSources() };
 	});
 
@@ -282,7 +288,13 @@ export function registerRuntimeOps(registry: OpRegistry, deps: RuntimeOpDeps): v
 			throw new OpError("not-found", `会话不在运行中：${sessionId}`);
 		}
 		const servers = await mcpCatalog(runtime, agent);
-		return { servers };
+		return {
+			servers,
+			// 追加配置文件里的 server：按会话挂载，与宿主提供的 server 分开呈现。
+			extra: agent === undefined ? [] : runtime.mcpMountStatus(agent),
+			// 配置文件解析失败的原因；空对象表示全部正常。
+			fileErrors: runtime.mcpFileErrors(),
+		};
 	});
 
 	registry.register("catalog.agents", async (args) => {

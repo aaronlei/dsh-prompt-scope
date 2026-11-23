@@ -165,20 +165,48 @@ test("settings: purgeAll 同时清理 settings.json", () => {
 test("mergeSkillSources: 用户设置覆盖排除来源，根合并去重", () => {
 	const config = {
 		extraSkillRoots: ["/deployment/skills"],
+		extraAgentsRoots: [],
+		extraMcpFiles: [],
 		disabledSkillSources: ["bundled"],
 	};
 	assert.deepEqual(mergeSkillSources(config, null), {
 		extraRoots: ["/deployment/skills"],
+		extraAgentsRoots: [],
+		extraMcpFiles: [],
 		disabledSkillSources: ["bundled"],
 	});
 	assert.deepEqual(mergeSkillSources(config, {
 		skillRoots: ["/user/skills", "/deployment/skills"],
+		agentsRoots: [],
+		mcpFiles: [],
 		disabledSkillSources: [],
 		updatedAt: "2026-01-01T00:00:00.000Z",
 	}), {
 		extraRoots: ["/deployment/skills", "/user/skills"],
+		extraAgentsRoots: [],
+		extraMcpFiles: [],
 		disabledSkillSources: [],
 	});
+});
+
+test("mergeSkillSources: 三组追加路径各自合并去重，互不干扰", () => {
+	const config = {
+		extraSkillRoots: ["/deploy/skills"],
+		extraAgentsRoots: ["/deploy/agents"],
+		extraMcpFiles: ["/deploy/mcp.yaml"],
+		disabledSkillSources: [],
+	};
+	const merged = mergeSkillSources(config, {
+		skillRoots: ["/user/skills"],
+		agentsRoots: ["/deploy/agents", "/user/agents"],
+		mcpFiles: ["/user/mcp.json"],
+		disabledSkillSources: [],
+		updatedAt: "2026-01-01T00:00:00.000Z",
+	});
+	assert.deepEqual(merged.extraRoots, ["/deploy/skills", "/user/skills"]);
+	// 部署项排在前且去重：/deploy/agents 重复出现只保留一次。
+	assert.deepEqual(merged.extraAgentsRoots, ["/deploy/agents", "/user/agents"]);
+	assert.deepEqual(merged.extraMcpFiles, ["/deploy/mcp.yaml", "/user/mcp.json"]);
 });
 
 test("mergeSkillSourceLabels: 固定标签与发现标签排序去重", () => {

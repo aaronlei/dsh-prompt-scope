@@ -12,6 +12,8 @@
  *
  * @module dsh-prompt-scope/runtime/session-runtime
  */
+import { statSync } from "node:fs";
+import { join } from "node:path";
 import type { Context } from "@deepseek-ai/cordis";
 import type { Agent, PreStepDecision } from "@deepseek-ai/dsh-agent";
 
@@ -32,6 +34,8 @@ import type {} from "@deepseek-ai/dsh-skill";
 import type {} from "@deepseek-ai/dsh-system-prompt";
 import type {} from "@deepseek-ai/dsh-tools";
 import type { Config } from "../config.ts";
+import { createMcpMounts, mountNameOf, shouldMountExtraServer, type McpMountHandle, type McpMountStatus } from "./mcp-mount.ts";
+import { readMcpFiles, type McpFileServer } from "./mcp-files.ts";
 import { isMcpServerEnabled, isMcpToolEnabled, isSkillEnabled, mergeEffective } from "./merge.ts";
 import { invalidateClientSkillCatalog } from "./notify.ts";
 import {
@@ -52,6 +56,9 @@ import { errorMessage, nowIso, renderTemplate, workspaceKey, type TemplateVars }
 
 /** 插件注入的提示词段名。 */
 export const PROFILE_SECTION = "prompt-scope:profile";
+
+/** 指令文件候选名；与宿主 `agent-instructions` 的默认一致。 */
+const INSTRUCTION_FILE_NAMES = ["AGENTS.md", "CLAUDE.md"] as const;
 
 /** 技能 mask provider 名。 */
 export const SKILL_MASK_PROVIDER = "prompt-scope:skills";
@@ -152,8 +159,10 @@ export interface EffectiveContext {
 interface AgentBinding {
 	agent: Agent;
 	scope: Scope;
-	/** 会话配置变化后刷新派生注册（当前用于工具 restrict）。 */
+	/** 会话配置变化后刷新派生注册（当前用于工具 restrict 与 MCP 挂载）。 */
 	refresh: () => void;
+	/** 用户追加 MCP server 的按会话挂载集合。 */
+	mounts: McpMountHandle;
 }
 
 /**
@@ -232,6 +241,18 @@ export class SessionRuntime {
 		}
 	}
 
+	/**
+	 * 等待全部会话的 MCP 挂载同步完成。
+	 *
+	 * 挂载是异步的（要加载插件、连服务器），而 `refresh()` 是同步的。
+	 * 保存设置后立刻查询状态会读到"还没挂完"的中间态，因此对外暴露等待入口。
+	 */
+	async settleMcpMounts(): Promise<void> {
+		await Promise.all(
+			[...this.bindings.entries()].map(([agent, binding]) => binding.mounts.sync(this.desiredMcpServers(agent))),
+		);
+	}
+
 	/** 停止并回收全部绑定。 */
 	async dispose(): Promise<void> {
 		for (const binding of this.bindings.values()) {
@@ -261,6 +282,52 @@ export class SessionRuntime {
 	/** 全部活跃 Agent。 */
 	agents(): Agent[] {
 		return [...this.bindings.keys()];
+	}
+
+	/**
+	 * 当前应当为会话挂载的 MCP server。
+	 *
+	 * 来源是用户追加的配置文件；宿主的 server 由宿主自己装载，不在这里重复挂载。
+	 * 读取失败（文件缺失/格式错误）时返回空列表——配置错误不该让会话创建失败，
+	 * 具体原因通过 `mcpMountErrors()` 暴露给面板。
+	 */
+	desiredMcpServers(agent?: Agent): McpFileServer[] {
+		const { servers } = readMcpFiles(this.skillSources().extraMcpFiles);
+		// 没有会话上下文时只做定义枚举，不代表任何会话要挂载。
+		if (agent === undefined) return servers;
+		const { config } = this.effective(agent);
+		// 追加的 server 默认**不启用**：它们是用户自己加的，不该因为"白名单为空=全开"
+		// 就挂到所有会话上。必须在该会话的 mcp.servers 里显式勾选才挂载。
+		return servers.filter((server) => shouldMountExtraServer(config.mcp.servers, server.name));
+	}
+
+	/** 追加 MCP 配置文件的解析错误（文件名 → 原因）。 */
+	mcpFileErrors(): Record<string, string> {
+		return readMcpFiles(this.skillSources().extraMcpFiles).errors;
+	}
+
+	/**
+	 * 一个会话的 MCP 定义与挂载状态。
+	 *
+	 * 返回**全部**追加配置里的 server，而不只是已挂载的：面板要能展示
+	 * "有哪些可用、其中哪些在本会话已启用"。`mounted` 区分两者。
+	 */
+	mcpMountStatus(agent: Agent): McpMountStatus[] {
+		const mounted = new Map(
+			(this.bindings.get(agent)?.mounts.status() ?? []).map((item) => [item.name, item]),
+		);
+		const enabled = new Set(this.desiredMcpServers(agent).map((server) => server.name));
+		return this.desiredMcpServers().map((server) => {
+			const live = mounted.get(server.name);
+			if (live !== undefined) return live;
+			return {
+				name: server.name,
+				mountName: mountNameOf(server.name),
+				file: server.file,
+				mounted: false,
+				...(enabled.has(server.name) ? {} : { error: "本会话未启用" }),
+			};
+		});
 	}
 
 	/** 会话 cwd；拿不到运行时目录时退回会话创建目录，最后退回进程 cwd。 */
@@ -386,18 +453,47 @@ export class SessionRuntime {
 	 * @returns 指令文件清单；宿主包不可用时返回空数组。
 	 */
 	async agentsFiles(agent: Agent, signal?: AbortSignal): Promise<{ displayPath: string; absolutePath: string }[]> {
+		const files: { displayPath: string; absolutePath: string }[] = [];
 		try {
 			const mod = await import("@deepseek-ai/dsh-agent-instructions");
-			const files = await mod.discoverBaselineInstructionFiles({
+			const discovered = await mod.discoverBaselineInstructionFiles({
 				cwd: this.cwdOf(agent),
 				...(signal === undefined ? {} : { signal }),
 			});
-			return files.map((file) => ({ displayPath: file.displayPath, absolutePath: file.absolutePath }));
+			for (const file of discovered) {
+				files.push({ displayPath: file.displayPath, absolutePath: file.absolutePath });
+			}
 		}
 		catch (error) {
 			this.deps.logger.warn(`[prompt-scope] 读取 AGENTS.md 清单失败：${errorMessage(error)}`);
-			return [];
 		}
+		return [...files, ...this.extraAgentsFiles(files)];
+	}
+
+	/**
+	 * 用户追加目录里的指令文件（不递归，只取目录顶层的候选文件名）。
+	 *
+	 * 宿主只认它自己的几个位置；这里的追加根是 DSH 读不到的部分，属于本插件的
+	 * 增量能力。已出现在宿主清单里的文件跳过，避免同一份文件出现两次。
+	 */
+	private extraAgentsFiles(hosted: readonly { absolutePath: string }[]): { displayPath: string; absolutePath: string }[] {
+		const seen = new Set(hosted.map((file) => file.absolutePath));
+		const found: { displayPath: string; absolutePath: string }[] = [];
+		for (const directory of this.skillSources().extraAgentsRoots) {
+			for (const name of INSTRUCTION_FILE_NAMES) {
+				const absolutePath = join(directory, name);
+				if (seen.has(absolutePath)) continue;
+				try {
+					if (!statSync(absolutePath).isFile()) continue;
+				}
+				catch {
+					continue;
+				}
+				seen.add(absolutePath);
+				found.push({ displayPath: absolutePath, absolutePath });
+			}
+		}
+		return found;
 	}
 
 	/**
@@ -593,9 +689,14 @@ export class SessionRuntime {
 			// 继承必须在 install 之前：refresh() 首次计算 MCP restrict 时就要看到父层配置。
 			if (subagent) this.inheritSessionLayer(agent);
 			const scope = createScope(this.deps.ctx, agent);
-			const binding: AgentBinding = { agent, scope, refresh: () => {} };
+			const binding: AgentBinding = {
+				agent,
+				scope,
+				refresh: () => {},
+				mounts: createMcpMounts(this.deps.ctx, agent),
+			};
 			this.bindings.set(agent, binding);
-			binding.refresh = this.install(agent, scope.ctx);
+			binding.refresh = this.install(agent, scope.ctx, binding);
 			// 对话前选择属于用户新建的顶层会话；子 agent 复用同一 cwd 时不能消费它。
 			if (!subagent) this.applyPendingSelection(agent);
 		}
@@ -609,13 +710,16 @@ export class SessionRuntime {
 		const binding = this.bindings.get(agent);
 		if (binding === undefined) return;
 		this.bindings.delete(agent);
+		void binding.mounts.dispose().catch((error: unknown) => {
+			this.deps.logger.warn(`[prompt-scope] 卸载会话 ${String(agent.id)} 的 MCP 失败：${errorMessage(error)}`);
+		});
 		void binding.scope.dispose().catch((error: unknown) => {
 			this.deps.logger.warn(`[prompt-scope] 回收会话 ${String(agent.id)} 作用域失败：${errorMessage(error)}`);
 		});
 	}
 
 	/** 在 agent 作用域注册全部贡献，返回派生注册的刷新函数。 */
-	private install(agent: Agent, scoped: Context): () => void {
+	private install(agent: Agent, scoped: Context, bindingRef: AgentBinding): () => void {
 		// 1) 提示词段：文本每次装配实时读取，档案切换/停用即时生效。
 		scoped.systemPrompt.section({
 			name: PROFILE_SECTION,
@@ -721,6 +825,11 @@ export class SessionRuntime {
 			catch {
 				/* 注册已释放时 invalidate 无效，忽略。 */
 			}
+			// 追加的 MCP server：按当前配置挂载/卸载。
+			// 必须放在工具限制的早退之前——否则工具 deny 名单没变时会跳过挂载同步。
+			void bindingRef.mounts.sync(this.desiredMcpServers(agent)).catch((error: unknown) => {
+				this.deps.logger.warn(`[prompt-scope] 同步会话 MCP 挂载失败（${String(agent.id)}）：${errorMessage(error)}`);
+			});
 			try {
 				const { config } = this.effective(agent);
 				const deny = this.disabledMcpToolNames(agent, config);

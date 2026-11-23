@@ -374,42 +374,82 @@ const SKILL_SETTINGS_LIMITS = {
 	sources: 64,
 } as const;
 
+/** 路径列表的校验规则。 */
+interface PathListRule {
+	/** 字段名，用于错误信息。 */
+	label: string;
+	/** 要求存在的是目录还是文件。 */
+	kind: "directory" | "file";
+}
+
+/**
+ * 校验一组绝对路径：必须存在、类型正确，按解析后的值去重。
+ *
+ * 三个附加根（技能/指令/MCP 配置）规则相同，只是要求的存在类型不同，
+ * 因此共用同一份实现，避免三处各写一遍后校验口径走样。
+ *
+ * @param value - 原始值；undefined 视为空列表。
+ * @param rule - 字段名与要求的类型。
+ * @returns 去重后的绝对路径。
+ */
+function validatePathList(value: unknown, rule: PathListRule): string[] {
+	if (value === undefined) return [];
+	if (!Array.isArray(value)) throw badRequest(`${rule.label} 必须是字符串数组`);
+	if (value.length > SKILL_SETTINGS_LIMITS.roots) {
+		throw badRequest(`${rule.label} 最多 ${String(SKILL_SETTINGS_LIMITS.roots)} 项`);
+	}
+	const noun = rule.kind === "directory" ? "目录" : "文件";
+	const paths: string[] = [];
+	const seen = new Set<string>();
+	for (const item of value) {
+		if (typeof item !== "string" || item.trim() === "") throw badRequest(`${rule.label} 含非法条目`);
+		if (item.length > SKILL_SETTINGS_LIMITS.rootLength) throw badRequest(`${rule.label} 路径过长`);
+		if (!isAbsolute(item)) throw badRequest(`${rule.label} 必须是绝对路径：${item}`);
+		const resolved = resolve(item);
+		if (seen.has(resolved)) continue;
+		if (!existsSync(resolved)) throw badRequest(`${rule.label} 的${noun}不存在：${resolved}`);
+		let stat;
+		try {
+			stat = statSync(resolved);
+		}
+		catch {
+			throw badRequest(`${rule.label} 不可访问：${resolved}`);
+		}
+		const ok = rule.kind === "directory" ? stat.isDirectory() : stat.isFile();
+		if (!ok) throw badRequest(`${rule.label} 必须是${noun}：${resolved}`);
+		seen.add(resolved);
+		paths.push(resolved);
+	}
+	return paths;
+}
+
 /**
  * 校验技能来源设置（`settings.save` 入参）。
  *
  * `skillRoots` 必须是绝对路径且指向已存在的目录；保存前校验而不是扫描时才发现，
  * 避免用户保存一个永远不生效的根。重复路径按解析后的值去重。
  */
-export function validateSkillSettingsInput(value: unknown): SkillSettingsInput {
+export function validateSkillSettingsInput(value: unknown): Partial<SkillSettingsInput> & Pick<SkillSettingsInput, "disabledSkillSources"> {
 	const record = assertRecord(value, "技能来源设置");
 	// `openaiSkills` 是已废弃字段：旧客户端仍可能传，接受但忽略，不参与生效计算。
-	assertKnownKeys(record, ["openaiSkills", "skillRoots", "disabledSkillSources"], "技能来源设置");
+	assertKnownKeys(record, ["openaiSkills", "skillRoots", "agentsRoots", "mcpFiles", "disabledSkillSources"], "技能来源设置");
 	if (record.openaiSkills !== undefined && typeof record.openaiSkills !== "boolean") {
 		throw badRequest("openaiSkills 必须是布尔值");
 	}
 
-	const rawRoots = record.skillRoots === undefined ? [] : record.skillRoots;
-	if (!Array.isArray(rawRoots)) throw badRequest("skillRoots 必须是字符串数组");
-	if (rawRoots.length > SKILL_SETTINGS_LIMITS.roots) throw badRequest(`skillRoots 最多 ${String(SKILL_SETTINGS_LIMITS.roots)} 项`);
-	const roots: string[] = [];
-	const seenRoots = new Set<string>();
-	for (const item of rawRoots) {
-		if (typeof item !== "string" || item.trim() === "") throw badRequest("skillRoots 含非法条目");
-		if (item.length > SKILL_SETTINGS_LIMITS.rootLength) throw badRequest("skillRoots 路径过长");
-		if (!isAbsolute(item)) throw badRequest(`技能根必须是绝对路径：${item}`);
-		const resolved = resolve(item);
-		if (seenRoots.has(resolved)) continue;
-		if (!existsSync(resolved)) throw badRequest(`技能根不存在：${resolved}`);
-		let stat;
-		try {
-			stat = statSync(resolved);
-		}
-		catch {
-			throw badRequest(`技能根不可访问：${resolved}`);
-		}
-		if (!stat.isDirectory()) throw badRequest(`技能根不是目录：${resolved}`);
-		seenRoots.add(resolved);
-		roots.push(resolved);
+	// 三个路径列表都按「提供才更新」处理：技能来源页与 MCP 页签各自只提交自己那部分，
+	// 整份替换会让另一个页签的配置被静默清空。
+	const result: Partial<SkillSettingsInput> & Pick<SkillSettingsInput, "disabledSkillSources"> = {
+		disabledSkillSources: [],
+	};
+	if (record.skillRoots !== undefined) {
+		result.skillRoots = validatePathList(record.skillRoots, { label: "skillRoots", kind: "directory" });
+	}
+	if (record.agentsRoots !== undefined) {
+		result.agentsRoots = validatePathList(record.agentsRoots, { label: "agentsRoots", kind: "directory" });
+	}
+	if (record.mcpFiles !== undefined) {
+		result.mcpFiles = validatePathList(record.mcpFiles, { label: "mcpFiles", kind: "file" });
 	}
 
 	const rawSources = record.disabledSkillSources === undefined ? [] : record.disabledSkillSources;
@@ -425,7 +465,7 @@ export function validateSkillSettingsInput(value: unknown): SkillSettingsInput {
 		seenSources.add(item);
 		sources.push(item);
 	}
-	return { skillRoots: roots, disabledSkillSources: sources };
+	return { ...result, disabledSkillSources: sources };
 }
 
 /** 校验能力方案保存入参。 */

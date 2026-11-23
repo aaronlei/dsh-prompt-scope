@@ -13,7 +13,7 @@
 import { useCallback, useEffect, useState } from "react";
 import type { ReactNode } from "react";
 import { catalog, plans, prompts, sessions } from "../api.ts";
-import type { Translate } from "../types.ts";
+import type { McpMountInfo, McpServerInfo, Translate } from "../types.ts";
 import { draftOf, overridesOf, sessionLayerOf, type PanelData, type PanelDraft } from "../session-draft.ts";
 import { useActivePanel, usePanelOpen } from "../panel-state.ts";
 import { Preview } from "./Preview.tsx";
@@ -37,6 +37,16 @@ import {
 } from "./shared.tsx";
 
 /** 输入框左侧的入口按钮。 */
+/**
+ * 把追加配置里的 server 转成可勾选条目。
+ *
+ * 它们在定义上还没有工具（要挂载后才有），但必须出现在勾选列表里，
+ * 否则用户无法"启用一个追加的 server"。
+ */
+function extraAsServers(extra: readonly McpMountInfo[]): McpServerInfo[] {
+	return extra.map((mount) => ({ name: mount.name, enabled: false, tools: [] }));
+}
+
 export function SessionTrigger(props: { t: Translate; sessionId?: string }): ReactNode {
 	const { t, sessionId } = props;
 	const [open, setOpen] = usePanelOpen(sessionId);
@@ -100,7 +110,12 @@ function SessionPanelBody(props: { t: Translate; sessionId: string; onClose: () 
 			plans: planResult.items,
 			prompts: promptResult.ok ? promptResult.items : [],
 			skills: skillResult.ok ? skillResult.items : [],
-			servers: mcpResult.ok ? mcpResult.servers : [],
+			// 追加配置里的 server 与宿主的 server 一起参与勾选：勾了才在本次会话挂载。
+			servers: mcpResult.ok
+				? [...mcpResult.servers, ...extraAsServers(mcpResult.extra)]
+				: [],
+			mcpMounts: mcpResult.ok ? mcpResult.extra : [],
+			mcpFileErrors: mcpResult.ok ? mcpResult.fileErrors : {},
 			pending: pendingResult.ok ? pendingResult.items : [],
 			agents: agentResult.ok ? agentResult.items : [],
 			instructionFiles: instructionsResult.ok ? instructionsResult.items : [],
@@ -361,6 +376,37 @@ function SessionPanelBody(props: { t: Translate; sessionId: string; onClose: () 
 											</div>
 										)}
 									</div>
+
+									{Object.keys(data.mcpFileErrors).length === 0 && data.mcpMounts.length === 0 ? null : (
+										<div className="dps-panelSection">
+											<h3 className="dps-panelSectionTitle">{t("sources.mcpStatus")}</h3>
+											<div className="dps-hint">{t("sources.mcpStatusHint")}</div>
+											{Object.entries(data.mcpFileErrors).map(([file, reason]) => (
+												<ErrorNotice key={file} message={`${file}：${reason}`} />
+											))}
+											{data.mcpMounts.length === 0 ? null : (
+												<div className="dps-stack">
+													{data.mcpMounts.map((mount) => (
+														<div key={mount.mountName} className="dps-card">
+															<div className="dps-cardBody dps-stack">
+																<div className="dps-rowWrap">
+																	<span className="dps-mono">{mount.name}</span>
+																	<span className="dps-faint">· {mount.mountName}</span>
+																	<span className="dps-faint">
+																		{mount.mounted ? t("sources.mounted") : t("sources.mountFailed")}
+																	</span>
+																</div>
+																<div className="dps-faint dps-mono">{mount.file}</div>
+																{mount.error === undefined ? null : (
+																	<div className="dps-faint">{mount.error}</div>
+																)}
+															</div>
+														</div>
+													))}
+												</div>
+											)}
+										</div>
+									)}
 								</>
 							) : (
 								<div className="dps-panelSection">

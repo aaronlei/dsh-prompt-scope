@@ -24,6 +24,7 @@ import type { OverviewInfo, PluginContext, SlotProps } from "./types.ts";
 import { PlanEditor } from "./components/PlanEditor.tsx";
 import { PromptLibrary } from "./components/PromptLibrary.tsx";
 import { ScopeManager } from "./components/ScopeManager.tsx";
+import { McpSources } from "./components/McpSources.tsx";
 import { SkillSources } from "./components/SkillSources.tsx";
 import { SessionOverlay, SessionTrigger } from "./components/SessionPanel.tsx";
 import { Button, ErrorNotice, failureText, useAsync } from "./components/shared.tsx";
@@ -32,7 +33,7 @@ import { Button, ErrorNotice, failureText, useAsync } from "./components/shared.
 const inject = ["slots", "locale"];
 
 /** 管理界面页签。 */
-type ManagementTab = "prompts" | "plans" | "scopes" | "sources";
+type ManagementTab = "prompts" | "plans" | "scopes" | "sources" | "mcp";
 
 /** 页签清单（顺序即展示顺序）。 */
 const TABS: readonly { id: ManagementTab; labelKey: string }[] = [
@@ -40,6 +41,7 @@ const TABS: readonly { id: ManagementTab; labelKey: string }[] = [
 	{ id: "plans", labelKey: "tab.plans" },
 	{ id: "scopes", labelKey: "tab.scopes" },
 	{ id: "sources", labelKey: "tab.sources" },
+	{ id: "mcp", labelKey: "tab.mcp" },
 ];
 
 /** 列表里的一句话简介。 */
@@ -124,6 +126,7 @@ function ManagementView(props: { t: SlotProps["t"] }): ReactNode {
 			{tab === "plans" ? <PlanEditor t={t} /> : null}
 			{tab === "scopes" ? <ScopeManager t={t} /> : null}
 			{tab === "sources" ? <SkillSources t={t} /> : null}
+			{tab === "mcp" ? <McpSources t={t} /> : null}
 		</div>
 	);
 }

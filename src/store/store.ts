@@ -135,6 +135,9 @@ function isSkillSettings(value: unknown): value is SkillSettings {
 	if (!isPlainObject(value)) return false;
 	// `openaiSkills` 已废弃；旧文件里可能还有，存在时只做类型宽松校验。
 	if (value.openaiSkills !== undefined && typeof value.openaiSkills !== "boolean") return false;
+	// `agentsRoots` / `mcpFiles` 是后加字段：旧文件缺失视为空列表，不是损坏。
+	if (value.agentsRoots !== undefined && !isStringArray(value.agentsRoots)) return false;
+	if (value.mcpFiles !== undefined && !isStringArray(value.mcpFiles)) return false;
 	return isStringArray(value.skillRoots)
 		&& isStringArray(value.disabledSkillSources)
 		&& typeof value.updatedAt === "string";
@@ -550,7 +553,8 @@ export class PromptScopeStore {
 			this.warnCorrupt(file);
 			return null;
 		}
-		return raw;
+		// 旧文件没有后加字段，补齐默认值，调用方无需区分版本。
+		return { ...raw, agentsRoots: raw.agentsRoots ?? [], mcpFiles: raw.mcpFiles ?? [] };
 	}
 
 	/**
@@ -560,8 +564,16 @@ export class PromptScopeStore {
 	 */
 	saveSkillSettings(input: unknown): SkillSettings {
 		this.assertWritable();
-		const clean: SkillSettingsInput = validateSkillSettingsInput(input);
-		const item: SkillSettings = { ...clean, updatedAt: nowIso() };
+		const clean = validateSkillSettingsInput(input);
+		// 部分更新：未提交的字段沿用已有值，避免某个页签保存时清空另一个页签的配置。
+		const previous = this.getSkillSettings();
+		const item: SkillSettings = {
+			skillRoots: clean.skillRoots ?? previous?.skillRoots ?? [],
+			agentsRoots: clean.agentsRoots ?? previous?.agentsRoots ?? [],
+			mcpFiles: clean.mcpFiles ?? previous?.mcpFiles ?? [],
+			disabledSkillSources: clean.disabledSkillSources,
+			updatedAt: nowIso(),
+		};
 		this.writeJson(this.settingsFile(), item);
 		return item;
 	}

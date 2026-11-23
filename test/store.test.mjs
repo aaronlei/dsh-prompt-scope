@@ -633,3 +633,68 @@ test("store: 单一方向名单正常保存", (t) => {
 	});
 	assert.deepEqual(onlyDisabled.overrides.skills, { enabled: [], disabled: ["beta"] });
 });
+
+test("store: settings 支持 agentsRoots 与 mcpFiles，并校验存在性", (t) => {
+	const { store } = setup(t);
+	const agentsDir = mkdtempSync(join(tmpdir(), "pscope-agents-"));
+	const mcpFile = join(agentsDir, "servers.yaml");
+	try {
+		writeFileSync(mcpFile, "servers: {}\n", "utf8");
+		const saved = store.saveSkillSettings({
+			skillRoots: [],
+			agentsRoots: [agentsDir],
+			mcpFiles: [mcpFile],
+			disabledSkillSources: [],
+		});
+		assert.deepEqual(saved.agentsRoots, [agentsDir]);
+		assert.deepEqual(saved.mcpFiles, [mcpFile]);
+	}
+	finally {
+		rmSync(agentsDir, { recursive: true, force: true });
+	}
+});
+
+test("store: mcpFiles 指向目录时报错（必须是文件）", (t) => {
+	const { store } = setup(t);
+	const dir = mkdtempSync(join(tmpdir(), "pscope-mcpdir-"));
+	try {
+		assert.throws(
+			() => store.saveSkillSettings({ skillRoots: [], agentsRoots: [], mcpFiles: [dir], disabledSkillSources: [] }),
+			(error) => error instanceof StoreError && error.code === "bad-request",
+		);
+	}
+	finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test("store: agentsRoots 指向文件时报错（必须是目录）", (t) => {
+	const { store } = setup(t);
+	const dir = mkdtempSync(join(tmpdir(), "pscope-agents-file-"));
+	const file = join(dir, "AGENTS.md");
+	try {
+		writeFileSync(file, "# x\n", "utf8");
+		assert.throws(
+			() => store.saveSkillSettings({ skillRoots: [], agentsRoots: [file], mcpFiles: [], disabledSkillSources: [] }),
+			(error) => error instanceof StoreError && error.code === "bad-request",
+		);
+	}
+	finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test("store: 旧 settings.json 缺少 agentsRoots/mcpFiles 时按空列表读取", (t) => {
+	const { store, dataDir } = setup(t);
+	// 直接写一份旧格式文件，模拟升级前的数据。
+	writeFileSync(join(dataDir, "settings.json"), JSON.stringify({
+		skillRoots: [],
+		disabledSkillSources: ["bundled"],
+		updatedAt: "2026-01-01T00:00:00.000Z",
+	}), "utf8");
+	const read = store.getSkillSettings();
+	assert.ok(read !== null, "旧文件应仍可读取");
+	assert.deepEqual(read.agentsRoots, []);
+	assert.deepEqual(read.mcpFiles, []);
+	assert.deepEqual(read.disabledSkillSources, ["bundled"]);
+});

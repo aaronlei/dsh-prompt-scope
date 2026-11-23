@@ -126,6 +126,8 @@ export interface StoreLike {
 /** 用户级技能来源设置（settings.json；由 store 持久化）。 */
 export interface SkillSettingsRecord {
 	skillRoots: string[];
+	agentsRoots: string[];
+	mcpFiles: string[];
 	disabledSkillSources: string[];
 	updatedAt: string;
 }
@@ -134,6 +136,10 @@ export interface SkillSettingsRecord {
 export interface EffectiveSkillSources {
 	/** 实际扫描的自定义根（部署配置 + 用户设置，去重后的绝对路径）。 */
 	extraRoots: string[];
+	/** 实际读取的指令文件目录（绝对路径）。 */
+	extraAgentsRoots: string[];
+	/** 实际读取的 MCP 配置文件（绝对路径）。 */
+	extraMcpFiles: string[];
 	/** 实际排除的来源标签。 */
 	disabledSkillSources: string[];
 }

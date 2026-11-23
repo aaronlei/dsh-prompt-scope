@@ -421,13 +421,37 @@ import { discoverBaselineInstructionFiles } from '@deepseek-ai/dsh-agent-instruc
 > 教训记录：验收摘要必须**按探针消息 id 过滤**——宿主真实注入的消息也在 decision 里，
 > 混在一起会把"没生效"误判成"生效"。
 
-### 待做：阶段 3+4（同批交付，避免半成品）
+### 已完成：阶段 3（多目录增量）
 
-- skills 多根 UI（`SkillSources.tsx` 已支持多条，复用）
-- `extraAgentsRoots: string[]`（每项一个目录，读其中 `AGENTS.md`/`CLAUDE.md`，不递归）
-- `extraMcpDirs: string[]`（每项一个 YAML/JSON，形如 `servers: { <name>: <条目> }`）
-- MCP 按会话挂载：`agent.ctx.plugin(McpClient, ...)`，`serverName` 加 `ps-` 前缀，
-  `failOnStartupError: false`，连接状态透到面板（验证脚本 `verify-mcp-scope.mjs` 已证明可行）
+- `extraAgentsRoots: string[]`：每项一个目录，读其中 `AGENTS.md` / `CLAUDE.md`，不递归。
+  已出现在宿主清单里的文件会跳过，避免同一份文件列两次。
+- `extraMcpFiles: string[]`：每项一个 YAML/JSON 文件，形如 `servers: { <name>: <条目> }`。
+  条目按 `command`/`url` 推断 transport，缺字段的条目单独报错、不拖垮其他条目。
+- 两个列表都可部署配置 + 用户设置叠加：部署项只读且不可删，按解析后的绝对路径去重。
+- 保存时校验存在性与类型（目录/文件），旧 `settings.json` 缺少新字段按空列表读取。
+- `settings.save` 改为**部分更新**：技能来源页与 MCP 页签各自只提交自己那部分，
+  整份替换会让另一页签的配置被静默清空。
+
+### 已完成：阶段 4（MCP 按会话挂载）
+
+- 新增独立「MCP」页签：维护全局的 server **定义**（宿主提供的只读展示 + 追加配置文件）。
+  它不做启用开关，避免与会话面板的勾选语义打架。
+- 会话面板把追加的 server 并入勾选列表；**勾了才在该会话挂载**。
+- 挂载点在 `agent.ctx.plugin(McpClient, ...)`，注册落在该 agent 的 scope，实测对其他会话不可见。
+  `serverName` 加 `ps-` 前缀（`mcp-client` 要求同 scope 内唯一），`failOnStartupError: false`
+  （用户配置可能暂时连不上，不能因此让会话创建失败）。
+- `sync()` 串行化：`refresh` 会被连续触发，并发挂载同名 server 会让 `mcp-client` 抛「已在用」。
+- `settings.save` / `session.set` 改为等待挂载同步完成后返回，否则紧接着查 `catalog.mcp`
+  会读到"还没挂完"的中间态。
+
+### 踩过的坑（阶段 3+4）
+
+- **追加项默认必须不启用**：宿主 server 的语义是「白名单为空=全部启用」，照搬会让加一个
+  配置文件就悄悄挂到所有会话上。追加项相反——默认全关，显式勾选才挂。
+- **`refresh()` 里的提前返回**：工具 deny 名单没变时 `if (signature === restrictedNames) return`，
+  把挂载同步放在它后面就永远执行不到。派生注册都要放在早退之前。
+- `catalog.mcp` 的 `extra` 要返回**全部定义**并标注 `mounted`，只返回已挂载的会让面板
+  无法展示"有哪些可选、为什么没生效"。
 
 ### 关键约束（勿忘）
 
