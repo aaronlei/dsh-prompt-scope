@@ -38,8 +38,13 @@ import {
 	useToast,
 } from "./shared.tsx";
 
-/** 技能的三种编辑态。 */
-type SkillState = "default" | "enabled" | "disabled";
+/**
+ * 技能名单的编辑模式。
+ *
+ * 与 `disabled` 恒优先的运行时语义对齐：同一时刻只有一种名单生效，
+ * 因此编辑器不提供"混着勾"的入口——`all` 全部启用，`only` 只启用勾选项。
+ */
+type SkillMode = "all" | "only";
 
 /** 编辑中的能力方案草稿。 */
 interface PlanDraft {
@@ -48,7 +53,9 @@ interface PlanDraft {
 	description: string;
 	/** 空串表示不绑定提示词（提交为 null）。 */
 	promptId: string;
-	skillStates: Record<string, SkillState>;
+	skillMode: SkillMode;
+	/** `only` 模式下被勾选的技能名；`all` 模式忽略。 */
+	skillPicked: Record<string, boolean>;
 	/** server 勾选态：true = 在名单内（全部勾选时提交为空数组=全部启用）。 */
 	serverChecks: Record<string, boolean>;
 	/** 工具勾选态：false = 显式禁用（隐藏）。 */
@@ -67,19 +74,25 @@ interface PlanData {
 	mcpError?: string;
 }
 
-/** 由能力方案与技能目录推导出三态映射。 */
-function skillStatesOf(plan: Plan | undefined, skills: SkillSummary[]): Record<string, SkillState> {
-	const enabled = new Set(plan?.skills.enabled ?? []);
+/**
+ * 由能力方案推导技能编辑模式与勾选态。
+ *
+ * 历史数据可能同时存在两个名单；`disabled` 恒优先，所以只要 `disabled` 非空就按
+ * 白名单展示会导致"看不见被禁项"，这里统一按 `enabled` 是否非空判定模式。
+ */
+function skillDraftOf(plan: Plan | undefined, skills: SkillSummary[]): { skillMode: SkillMode; skillPicked: Record<string, boolean> } {
+	const enabled = plan?.skills.enabled ?? [];
 	const disabled = new Set(plan?.skills.disabled ?? []);
-	const states: Record<string, SkillState> = {};
+	const skillMode: SkillMode = enabled.length > 0 ? "only" : "all";
+	const enabledSet = new Set(enabled);
+	const skillPicked: Record<string, boolean> = {};
 	for (const skill of skills) {
-		states[skill.name] = disabled.has(skill.name)
-			? "disabled"
-			: enabled.has(skill.name)
-				? "enabled"
-				: "default";
+		// `all` 模式下勾选态无意义，全部按未勾选展示，避免暗示"勾了才保留"。
+		skillPicked[skill.name] = skillMode === "only"
+			? enabledSet.has(skill.name) && !disabled.has(skill.name)
+			: false;
 	}
-	return states;
+	return { skillMode, skillPicked };
 }
 
 /** 由能力方案与 MCP 目录推导 server 勾选态。 */
@@ -108,7 +121,8 @@ function emptyDraft(): PlanDraft {
 		name: "",
 		description: "",
 		promptId: "",
-		skillStates: {},
+		skillMode: "all",
+		skillPicked: {},
 		serverChecks: {},
 		toolChecks: {},
 		rawMcp: { servers: [], disabledTools: {} },
@@ -122,7 +136,7 @@ function draftOf(plan: Plan, skills: SkillSummary[], servers: McpServerInfo[]): 
 		name: plan.name,
 		description: plan.description,
 		promptId: plan.promptId ?? "",
-		skillStates: skillStatesOf(plan, skills),
+		...skillDraftOf(plan, skills),
 		serverChecks: serverChecksOf(plan, servers),
 		toolChecks: toolChecksOf(plan, servers),
 		rawMcp: { servers: [...plan.mcp.servers], disabledTools: { ...plan.mcp.disabledTools } },
@@ -131,13 +145,12 @@ function draftOf(plan: Plan, skills: SkillSummary[], servers: McpServerInfo[]): 
 
 /** 从草稿计算 `plan.save` 的入参。 */
 function saveInputOf(draft: PlanDraft, skills: SkillSummary[], servers: McpServerInfo[]): PlanSaveInput {
-	const enabled: string[] = [];
+	// 两种模式各自只写一个名单：`all` 全空（=不限），`only` 写白名单。
+	// 混用会让 `disabled` 优先语义悄悄吃掉勾选，等于用户配了却没生效。
+	const enabled = draft.skillMode === "only"
+		? skills.filter((skill) => draft.skillPicked[skill.name] === true).map((skill) => skill.name)
+		: [];
 	const disabled: string[] = [];
-	for (const skill of skills) {
-		const state = draft.skillStates[skill.name] ?? "default";
-		if (state === "enabled") enabled.push(skill.name);
-		if (state === "disabled") disabled.push(skill.name);
-	}
 
 	const checkedServers = servers.filter((server) => draft.serverChecks[server.name] !== false).map((server) => server.name);
 	const allChecked = servers.length > 0 && checkedServers.length === servers.length;
@@ -315,27 +328,29 @@ export function PlanEditor(props: { t: Translate }): ReactNode {
 
 						<div className="dps-subsection">
 							<h4 className="dps-subTitle">{t("plan.skills")}</h4>
-							<div className="dps-hint">{t("plan.skillsHint")}</div>
+							<Field label={t("plan.skillMode")} hint={t("plan.skillModeHint")}>
+								<Select
+									value={draft.skillMode}
+									onChange={(next) => setDraft({ ...draft, skillMode: next === "only" ? "only" : "all" })}
+								>
+									<option value="all">{t("plan.skillModeAll")}</option>
+									<option value="only">{t("plan.skillModeOnly")}</option>
+								</Select>
+							</Field>
 							{data?.skillsError === undefined ? null : <ErrorNotice message={data.skillsError} />}
 							<div className="dps-stack">
 								{(data?.skills ?? []).map((skill) => (
 									<div key={skill.name} className="dps-inline">
-										<span className="dps-label dps-mono">{skill.name}</span>
-										{skill.source === undefined ? null : <span className="dps-faint">{skill.source}</span>}
-										<Select
-											value={draft.skillStates[skill.name] ?? "default"}
-											onChange={(next) => setDraft({
+										<Checkbox
+											checked={draft.skillPicked[skill.name] === true}
+											disabled={draft.skillMode !== "only"}
+											label={<span className="dps-mono">{skill.name}</span>}
+											onChange={(checked) => setDraft({
 												...draft,
-												skillStates: {
-													...draft.skillStates,
-													[skill.name]: next === "enabled" || next === "disabled" ? next : "default",
-												},
+												skillPicked: { ...draft.skillPicked, [skill.name]: checked },
 											})}
-										>
-											<option value="default">{t("stateDefault")}</option>
-											<option value="enabled">{t("enabled")}</option>
-											<option value="disabled">{t("disabled")}</option>
-										</Select>
+										/>
+										{skill.source === undefined ? null : <span className="dps-faint">{skill.source}</span>}
 									</div>
 								))}
 								{(data?.skills ?? []).length === 0 ? <div className="dps-muted">{t("empty")}</div> : null}
@@ -402,10 +417,8 @@ export function PlanEditor(props: { t: Translate }): ReactNode {
 				{items.map((plan) => {
 					const promptName = plan.promptId === null ? t("plan.promptNone") : promptNames.get(plan.promptId) ?? plan.promptId;
 					const skillCount = plan.skills.enabled.length > 0
-						? t("enabled") + ": " + String(plan.skills.enabled.length)
-						: plan.skills.disabled.length > 0
-							? t("disabled") + ": " + String(plan.skills.disabled.length)
-							: t("stateDefault");
+						? t("plan.skillModeOnly") + ": " + String(plan.skills.enabled.length)
+						: t("plan.skillModeAll");
 					const mcpCount = plan.mcp.servers.length === 0 ? t("stateDefault") : String(plan.mcp.servers.length);
 					return (
 						<li key={plan.id} className="dps-listItem">

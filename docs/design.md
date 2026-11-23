@@ -112,6 +112,19 @@ interface SkillSettings {
 未提供的字段继续向上一层取；`overrides` 按字段粒度覆盖能力方案。array 字段整体替换，不做并集。
 最终生效技能 = `enabled` 白名单（若空则全集）减去 `disabled`；MCP 同理。
 
+### 2.1 黑白名单的编辑约束
+
+数据层保留 `enabled` 与 `disabled` 两个字段：分层覆盖时，global 层写 `disabled`、session 层只覆盖
+`enabled`，合并结果天然是两个字段并存，禁不掉。
+
+但**写入时不允许混用**，界面上也不给入口：
+
+- 能力方案编辑器用 `skillMode` 二选一——`all`（全空=不限）与 `only`（白名单）。切到 `only` 时
+  未勾选的技能全部不可用，这一点在文案里写明，避免"我只想放行 A"被理解成"其余照旧"。
+- 同一技能名同时出现在 `enabled` 与 `disabled` 时，`validateSkillOverride` 直接报 `bad-request`。
+  这类写入必然是笔误，`disabled` 恒优先会让它静默生效，看起来配了其实没配。
+- 会话面板（`session-draft.ts`）本来就按 `whitelistMode` 二选一，不产出混用名单。
+
 ## 3. 存储布局
 
 ```

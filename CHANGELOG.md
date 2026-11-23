@@ -23,6 +23,12 @@
 - **MCP 面板与 deny 名单改用 agent 视图**：此前用全局视图，预设层注册的 MCP server 看不到、也管不了。
   现在 `tools.definitions(agent)` + `assemble({scope: agent})`；`tools.restrict` 只接受全局可限制的名字，
   agent 自有 scope 的注册（on-demand 已加载工具）仍由 `tools.guard()` 兜底。
+- **能力方案编辑器不再让用户混用黑白名单**：技能配置原本是三态下拉（默认/启用/禁用），可自由混搭。
+  由于 `disabled` 恒优先、`enabled` 非空即切白名单，把任一技能设为「启用」会让其余技能**静默关闭**，
+  而把白名单内的技能再设为「禁用」则是纯冗余配置。现改为 `全部启用` / `仅启用勾选` 二选一，
+  与会话面板既有行为一致。数据层的双字段保留，分层覆盖仍需要它。
+- **同一技能名同时出现在 `enabled` 与 `disabled` 时拒绝保存**（`bad-request`）。此前静默接受并靠
+  `disabled` 优先兜住，用户看不出自己写错了。
 
 ### 新增：AGENTS.md 可读可管
 

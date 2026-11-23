@@ -218,13 +218,25 @@ export function normalizeLayerKey(scope: Scope, keyInput: unknown, cwdInput?: un
 	return { key };
 }
 
-/** 校验技能名单覆盖对象；未提供的子字段保持 undefined。 */
+/**
+ * 校验技能名单覆盖对象；未提供的子字段保持 undefined。
+ *
+ * 同一名字同时出现在 `enabled` 与 `disabled` 时拒绝：`disabled` 恒优先，
+ * 这类写入必然是笔误，静默接受只会让配置看起来生效、实际不生效。
+ */
 export function validateSkillOverride(value: unknown, label: string): { enabled?: string[]; disabled?: string[] } {
 	const record = assertRecord(value, label);
 	assertKnownKeys(record, ["enabled", "disabled"], label);
 	const result: { enabled?: string[]; disabled?: string[] } = {};
 	if (record.enabled !== undefined) result.enabled = normalizeStringList(record.enabled, `${label}.enabled`);
 	if (record.disabled !== undefined) result.disabled = normalizeStringList(record.disabled, `${label}.disabled`);
+	if (result.enabled !== undefined && result.disabled !== undefined) {
+		const disabledSet = new Set(result.disabled);
+		const conflict = result.enabled.filter((name) => disabledSet.has(name));
+		if (conflict.length > 0) {
+			throw badRequest(`${label} 中同一技能不能同时启用和禁用：${conflict.join(", ")}`);
+		}
+	}
 	return result;
 }
 

@@ -587,3 +587,49 @@ test("store: agentsMd 只允许 disabled 字段", (t) => {
 		(error) => error instanceof StoreError && error.code === "bad-request",
 	);
 });
+
+test("store: 能力方案技能的启用/禁用名单不能交叉重名", (t) => {
+	const { store } = setup(t);
+	assert.throws(
+		() => store.savePlan({
+			name: "mixed",
+			description: "",
+			promptId: null,
+			skills: { enabled: ["alpha", "beta"], disabled: ["beta"] },
+			mcp: { servers: [], disabledTools: {} },
+		}),
+		(error) => error instanceof StoreError && error.code === "bad-request",
+	);
+});
+
+test("store: 覆盖项技能的启用/禁用名单不能交叉重名", (t) => {
+	const { store } = setup(t);
+	assert.throws(
+		() => store.setLayer({
+			scope: "session",
+			key: "session-mixed",
+			planId: null,
+			overrides: { skills: { enabled: ["alpha"], disabled: ["alpha"] } },
+		}),
+		(error) => error instanceof StoreError && error.code === "bad-request",
+	);
+});
+
+test("store: 单一方向名单正常保存", (t) => {
+	const { store } = setup(t);
+	const onlyEnabled = store.savePlan({
+		name: "only-enabled",
+		description: "",
+		promptId: null,
+		skills: { enabled: ["alpha"], disabled: [] },
+		mcp: { servers: [], disabledTools: {} },
+	});
+	assert.deepEqual(onlyEnabled.skills, { enabled: ["alpha"], disabled: [] });
+	const onlyDisabled = store.setLayer({
+		scope: "session",
+		key: "session-only-disabled",
+		planId: null,
+		overrides: { skills: { enabled: [], disabled: ["beta"] } },
+	});
+	assert.deepEqual(onlyDisabled.overrides.skills, { enabled: [], disabled: ["beta"] });
+});
