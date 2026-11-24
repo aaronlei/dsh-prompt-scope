@@ -59,7 +59,7 @@
 | 本质 | 一组 Cordis 子插件行（组合级） | 提示词档案 + 技能名单 + MCP 名单（会话级配置） |
 | 作用域 | preset scope，新会话绑定 | agent scope，按会话生效 |
 | 生效时机 | 新会话创建时；空白会话可切、开聊后锁定 | 保存后下一轮请求生效，可随时修改 |
-| 能力范围 | 可增可减（工具、persona、skill provider、MCP client） | 默认只减（技能/MCP 过滤）+ 自定义 MCP 目录可增 + 追加/替换提示词 |
+| 能力范围 | 可增可减（工具、persona、skill provider、MCP client） | 技能/MCP 过滤 + 技能目录增量 + 追加/替换提示词；MCP 不接入 |
 | 数据 | profile/bundle 的 `@deepseek-ai/dsh-agent-preset` 行 | 插件自管 `$DSH_HOME/prompt-scope/` JSON |
 
 已知边界（实现与验收都必须遵守）：
@@ -86,7 +86,7 @@
 1. 会话级 **Skill 开关**（影响模型可见技能目录、`skill` 工具、输入框 `/` 菜单）：**与 DSH 可见范围完全一致**，
    含 global 层、Agent 预设层与内置 bundled 技能；插件另补充 cwd 逐层 `.agents/skills` 与用户自定义根。
 2. 会话级 **MCP 开关**（server 级启停 + server 内工具级过滤；影响工具 schema、调用拦截、server instructions）；
-   DSH 已注册的 server 只做静态过滤；用户自定义 MCP 目录中的 server 按会话真实挂载/卸载。
+   只对 DSH 已注册的 server 做静态过滤，不接入 MCP、不新增连接。
 3. **提示词库**：多套系统提示词档案的 CRUD、导入导出、启用/停用。
 4. **能力方案**：一套能力方案 = 提示词档案 + skill 名单 + MCP 名单，可绑定到全局/工作区/会话。
 5. **对话前选择**：会话未运行时，按工作区 cwd 写入待消费记录（`session.prepare`），Agent 创建时消费一次。
@@ -134,8 +134,7 @@
 - server 级：关闭后该 server 的工具从模型 schema 消失、调用被拒、其 instructions 从系统提示词移除；
   **只做减法**，不杀进程、不影响其他会话。
 - 工具级：展开 server 勾选要保留的工具；未勾选的工具一律隐藏；server 后续新增的工具默认隐藏，需显式勾选。
-- 对 DSH 已注册的 server：不动态挂载/卸载，只做会话级可见性过滤。
-- 对用户自定义 MCP 目录中的 server：按会话真实挂载（见 FR-12），禁用即卸载。
+- 对 DSH 已注册的 server：不动态挂载/卸载，只做会话级可见性过滤；不接入 MCP，也不管理 OAuth。
 - 验收：关闭 server 后本会话工具 schema 无该 server 的前缀工具；system prompt 无其 instructions；其他会话不受影响。
 
 ### FR-3 提示词库
@@ -279,11 +278,8 @@
 - 已采用方案：profile/Agent 预设已注册的 MCP 工具按 public 名（`mcp__<server>__<tool>`）维护 agent scope 的
   `tools.restrict({ deny })`；`system-prompt/assemble` 过滤 `mcp:<server>` instructions 段；
   `tools.guard()` 对禁用工具调用返回拒绝原因；`tools/change` 时重算限制。
-- **DSH 已注册的 MCP**：不动态挂载/卸载。UI 明确"本会话没有可用的 MCP server"表示当前组合没有注册 MCP。
-- **用户自定义 MCP 目录（可选增量）**：按会话真实挂载 `dsh-mcp-client`。
-  `mcp-client` 用 `scopeOf(ctx)` 决定命名空间归属，挂在 `agent.ctx` 上即会话级；
-  会话禁用/结束即卸载连接，其他会话不可见。`serverName` 加 `ps-` 前缀避免与已配置 server 重名，
-  `failOnStartupError: false` 保证单个坏条目不影响会话创建。
+- **DSH 已注册的 MCP**：不动态挂载/卸载，也不新增 server 或管理 OAuth。
+  UI 明确"本会话没有可用的 MCP server"表示当前组合没有注册 MCP；插件只做会话级过滤。
 
 ### TR-6 会话与作用域判定
 

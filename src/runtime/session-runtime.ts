@@ -34,8 +34,6 @@ import type {} from "@deepseek-ai/dsh-skill";
 import type {} from "@deepseek-ai/dsh-system-prompt";
 import type {} from "@deepseek-ai/dsh-tools";
 import type { Config } from "../config.ts";
-import { createMcpMounts, mountNameOf, shouldMountExtraServer, type McpMountHandle, type McpMountStatus } from "./mcp-mount.ts";
-import { readMcpFiles, type McpFileServer } from "./mcp-files.ts";
 import { isMcpServerEnabled, isMcpToolEnabled, isSkillEnabled, mergeEffective } from "./merge.ts";
 import { invalidateClientSkillCatalog } from "./notify.ts";
 import {
@@ -159,10 +157,8 @@ export interface EffectiveContext {
 interface AgentBinding {
 	agent: Agent;
 	scope: Scope;
-	/** 会话配置变化后刷新派生注册（当前用于工具 restrict 与 MCP 挂载）。 */
+	/** 会话配置变化后刷新派生注册（当前用于工具 restrict）。 */
 	refresh: () => void;
-	/** 用户追加 MCP server 的按会话挂载集合。 */
-	mounts: McpMountHandle;
 }
 
 /**
@@ -241,18 +237,6 @@ export class SessionRuntime {
 		}
 	}
 
-	/**
-	 * 等待全部会话的 MCP 挂载同步完成。
-	 *
-	 * 挂载是异步的（要加载插件、连服务器），而 `refresh()` 是同步的。
-	 * 保存设置后立刻查询状态会读到"还没挂完"的中间态，因此对外暴露等待入口。
-	 */
-	async settleMcpMounts(): Promise<void> {
-		await Promise.all(
-			[...this.bindings.entries()].map(([agent, binding]) => binding.mounts.sync(this.desiredMcpServers(agent))),
-		);
-	}
-
 	/** 停止并回收全部绑定。 */
 	async dispose(): Promise<void> {
 		for (const binding of this.bindings.values()) {
@@ -282,52 +266,6 @@ export class SessionRuntime {
 	/** 全部活跃 Agent。 */
 	agents(): Agent[] {
 		return [...this.bindings.keys()];
-	}
-
-	/**
-	 * 当前应当为会话挂载的 MCP server。
-	 *
-	 * 来源是用户追加的配置文件；宿主的 server 由宿主自己装载，不在这里重复挂载。
-	 * 读取失败（文件缺失/格式错误）时返回空列表——配置错误不该让会话创建失败，
-	 * 具体原因通过 `mcpMountErrors()` 暴露给面板。
-	 */
-	desiredMcpServers(agent?: Agent): McpFileServer[] {
-		const { servers } = readMcpFiles(this.skillSources().extraMcpFiles);
-		// 没有会话上下文时只做定义枚举，不代表任何会话要挂载。
-		if (agent === undefined) return servers;
-		const { config } = this.effective(agent);
-		// 追加的 server 默认**不启用**：它们是用户自己加的，不该因为"白名单为空=全开"
-		// 就挂到所有会话上。必须在该会话的 mcp.servers 里显式勾选才挂载。
-		return servers.filter((server) => shouldMountExtraServer(config.mcp.servers, server.name));
-	}
-
-	/** 追加 MCP 配置文件的解析错误（文件名 → 原因）。 */
-	mcpFileErrors(): Record<string, string> {
-		return readMcpFiles(this.skillSources().extraMcpFiles).errors;
-	}
-
-	/**
-	 * 一个会话的 MCP 定义与挂载状态。
-	 *
-	 * 返回**全部**追加配置里的 server，而不只是已挂载的：面板要能展示
-	 * "有哪些可用、其中哪些在本会话已启用"。`mounted` 区分两者。
-	 */
-	mcpMountStatus(agent: Agent): McpMountStatus[] {
-		const mounted = new Map(
-			(this.bindings.get(agent)?.mounts.status() ?? []).map((item) => [item.name, item]),
-		);
-		const enabled = new Set(this.desiredMcpServers(agent).map((server) => server.name));
-		return this.desiredMcpServers().map((server) => {
-			const live = mounted.get(server.name);
-			if (live !== undefined) return live;
-			return {
-				name: server.name,
-				mountName: mountNameOf(server.name),
-				file: server.file,
-				mounted: false,
-				...(enabled.has(server.name) ? {} : { error: "本会话未启用" }),
-			};
-		});
 	}
 
 	/** 会话 cwd；拿不到运行时目录时退回会话创建目录，最后退回进程 cwd。 */
@@ -693,10 +631,9 @@ export class SessionRuntime {
 				agent,
 				scope,
 				refresh: () => {},
-				mounts: createMcpMounts(this.deps.ctx, agent),
 			};
 			this.bindings.set(agent, binding);
-			binding.refresh = this.install(agent, scope.ctx, binding);
+			binding.refresh = this.install(agent, scope.ctx);
 			// 对话前选择属于用户新建的顶层会话；子 agent 复用同一 cwd 时不能消费它。
 			if (!subagent) this.applyPendingSelection(agent);
 		}
@@ -710,23 +647,52 @@ export class SessionRuntime {
 		const binding = this.bindings.get(agent);
 		if (binding === undefined) return;
 		this.bindings.delete(agent);
-		void binding.mounts.dispose().catch((error: unknown) => {
-			this.deps.logger.warn(`[prompt-scope] 卸载会话 ${String(agent.id)} 的 MCP 失败：${errorMessage(error)}`);
-		});
 		void binding.scope.dispose().catch((error: unknown) => {
 			this.deps.logger.warn(`[prompt-scope] 回收会话 ${String(agent.id)} 作用域失败：${errorMessage(error)}`);
 		});
 	}
 
 	/** 在 agent 作用域注册全部贡献，返回派生注册的刷新函数。 */
-	private install(agent: Agent, scoped: Context, bindingRef: AgentBinding): () => void {
+	private install(agent: Agent, scoped: Context): () => void {
 		// 1) 提示词段：文本每次装配实时读取，档案切换/停用即时生效。
+		//    自有编号 3050 位于一方 TOOL_COMPUTER_USE(3000) 与 MCP_SERVERS(3100) 之间，
+		//    不与一方段撞号，也不依赖名字序碰巧落在 MCP 之前。
 		scoped.systemPrompt.section({
 			name: PROFILE_SECTION,
-			order: scoped.systemPrompt.getSectionOrder("MCP_SERVERS") - 100,
+			order: 3050,
 			interpolate: false,
 			text: () => this.promptText(agent),
 		});
+
+		// replace 模式的人设撤回：在 agent 层用同名空段遮蔽宿主 persona 定义。
+		// 仅从 waterfall 删除已准入段不会产生撤回写入；同名空段还能去掉宿主
+		// complete 标记，否则 DSH 会在 waterfall 后强制恢复 complete 段。
+		let personaShadowDispose: (() => void) | undefined;
+		let personaShadowReplace: boolean | undefined;
+		const syncPersonaShadow = (replace: boolean): void => {
+			if (personaShadowReplace === replace) return;
+			personaShadowReplace = replace;
+			personaShadowDispose?.();
+			personaShadowDispose = undefined;
+			if (!replace) return;
+			const disposers = [
+				scoped.systemPrompt.section({
+					name: PERSONA_PREFIX_SECTION,
+					order: scoped.systemPrompt.getSectionOrder("DEPLOYMENT_PERSONA_PREFIX"),
+					interpolate: false,
+					text: "",
+				}),
+				scoped.systemPrompt.section({
+					name: PERSONA_SUFFIX_SECTION,
+					order: scoped.systemPrompt.getSectionOrder("DEPLOYMENT_PERSONA_SUFFIX"),
+					interpolate: false,
+					text: "",
+				}),
+			];
+			personaShadowDispose = () => {
+				for (const dispose of disposers) dispose();
+			};
+		};
 
 		// 2) 技能：宿主技能的会话级 mask + OpenAI 标准目录的补充技能。
 		//    被禁用的技能以同名候选覆盖（modelInvocable/userInvocable=false），
@@ -788,7 +754,8 @@ export class SessionRuntime {
 			};
 		});
 
-		// 3) 装配过滤：MCP instructions 段与 replace 模式下的人设段。
+		// 3) 装配期对被禁用的 MCP 段与 replace 人设段置空而非删除，
+		//    保留名字让 DSH 发出撤回写入；人设遮蔽同时兜住 complete 段。
 		//    工具 schema 不在 waterfall 里（presentation 只含 sections/contexts/variables），
 		//    改由下一步的 scope restrict 动态隐藏。
 		scoped.on("system-prompt/assemble", (_assembly, _context: AssembleContext, next) => {
@@ -817,6 +784,13 @@ export class SessionRuntime {
 		let restrictionDispose: (() => void) | undefined;
 		let restrictedNames = "";
 		const refresh = (): void => {
+			// 人设遮蔽必须在工具限制的早退之前同步：只切模式时 deny 名单不变。
+			try {
+				syncPersonaShadow(this.effective(agent).prompt?.mode === "replace");
+			}
+			catch (error) {
+				this.deps.logger.warn(`[prompt-scope] 刷新人设遮蔽失败（${String(agent.id)}）：${errorMessage(error)}`);
+			}
 			// 配置可能变化：先让技能 registry 的目录缓存失效（幂等）。
 			// 必须放在工具限制的早退之前——技能开关变化不改变工具 deny 列表。
 			try {
@@ -825,11 +799,6 @@ export class SessionRuntime {
 			catch {
 				/* 注册已释放时 invalidate 无效，忽略。 */
 			}
-			// 追加的 MCP server：按当前配置挂载/卸载。
-			// 必须放在工具限制的早退之前——否则工具 deny 名单没变时会跳过挂载同步。
-			void bindingRef.mounts.sync(this.desiredMcpServers(agent)).catch((error: unknown) => {
-				this.deps.logger.warn(`[prompt-scope] 同步会话 MCP 挂载失败（${String(agent.id)}）：${errorMessage(error)}`);
-			});
 			try {
 				const { config } = this.effective(agent);
 				const deny = this.disabledMcpToolNames(agent, config);
@@ -947,28 +916,30 @@ export class SessionRuntime {
 		return { ...record, content: content.filter((block) => block !== null) } as unknown as StepMessage;
 	}
 
-	/** 过滤一次真实装配的 presentation（只含 sections/contexts/variables）。 */
+	/** 处理一次真实装配的 presentation：被禁用的段置空，保留段名以产生撤回写入。 */
 	private filterPresentation(agent: Agent, presentation: PromptPresentation): PromptPresentation {
-		const context = this.effective(agent);
-		const replace = context.prompt?.mode === "replace";
-		const sections = presentation.sections.filter((section) => !this.hiddenSection(section, context.config, replace));
-		if (sections.length === presentation.sections.length) return presentation;
+		const effective = this.effective(agent);
+		const replace = effective.prompt?.mode === "replace";
+		let changed = false;
+		const sections = presentation.sections.map((section) => {
+			const hidden = replace && (section.name === PERSONA_PREFIX_SECTION || section.name === PERSONA_SUFFIX_SECTION)
+				|| this.hiddenSection(section, effective.config);
+			if (!hidden || section.text === "") return section;
+			changed = true;
+			return { ...section, text: "" };
+		});
+		if (!changed) return presentation;
 		return { ...presentation, sections };
 	}
 
-	/** 判断一个段是否应隐藏。 */
-	private hiddenSection(section: AssembledSection, config: EffectiveConfigRecord, replace: boolean): boolean {
-		if (section.name.startsWith(MCP_SECTION_PREFIX)) {
-			// `mcp-client` 每个 server 可能贡献两个段：`mcp:<server>`（instructions）
-			// 与 `mcp:<server>:tools`（on-demand 目录）。后者必须归到同一个 server，
-			// 否则禁用 server 时目录段会残留，模型仍能看到"有这么些工具"。
-			const server = mcpSectionServer(section.name);
-			return server === undefined || !this.isServerEnabled(config, server);
-		}
-		if (replace && (section.name === PERSONA_PREFIX_SECTION || section.name === PERSONA_SUFFIX_SECTION)) {
-			return true;
-		}
-		return false;
+	/** 判断一个 MCP 段是否应被置空。 */
+	private hiddenSection(section: AssembledSection, config: EffectiveConfigRecord): boolean {
+		if (!section.name.startsWith(MCP_SECTION_PREFIX)) return false;
+		// `mcp-client` 每个 server 可能贡献两个段：`mcp:<server>`（instructions）
+		// 与 `mcp:<server>:tools`（on-demand 目录）。两者必须同时处理，
+		// 否则禁用 server 时目录段残留，模型仍能看到"有这么些工具"。
+		const server = mcpSectionServer(section.name);
+		return server === undefined || !this.isServerEnabled(config, server);
 	}
 
 	/** 新建会话时消费一条匹配 cwd 的 pending 选择。 */

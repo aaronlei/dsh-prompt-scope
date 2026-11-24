@@ -2,6 +2,13 @@
 
 ## 0.2.3 — 未发布
 
+### MCP 边界
+
+- MCP 页签是**只读目录**：列出宿主已接入的 server 与工具。
+- 插件只对宿主已注册的 MCP 做会话级过滤：工具 schema 隐藏、`mcp:<server>` 段置空、调用兜底拒绝。
+- 插件不新增 server、不按会话挂载/卸载连接、不管理 OAuth/token 刷新；追加配置文件与按会话挂载不再提供。
+- 旧 `settings.json` 中的 `mcpFiles` 字段被忽略。
+
 ### 破坏性变更：读取范围与 DSH 完全对齐
 
 - **技能读取改走父 scope**：此前用 host 级 `snapshot({cwd})` 只读到 global 层，导致 DSH 预设层提供的技能
@@ -17,12 +24,8 @@
 
 ### 修复
 
-- **`mcp:<server>:tools` 段漏过滤**：`hiddenSection` 用 `slice(4)` 取 server 名，把 `mcp:github:tools`
-  解析成 server `github:tools`，导致禁用 server 后 on-demand 工具目录段仍留在提示词里。
-  改为 `mcpSectionServer()` 剥掉 `:tools` 后缀；新增 `test/mcp-section.test.mjs`。
-- **MCP 面板与 deny 名单改用 agent 视图**：此前用全局视图，预设层注册的 MCP server 看不到、也管不了。
-  现在 `tools.definitions(agent)` + `assemble({scope: agent})`；`tools.restrict` 只接受全局可限制的名字，
-  agent 自有 scope 的注册（on-demand 已加载工具）仍由 `tools.guard()` 兜底。
+- **MCP 段与目录按 agent 视图**：`mcpSectionServer()` 剥离 `:tools` 后缀再比对 server 名；
+  目录与 deny 名单按 agent 视图计算，agent 自有 scope 的 on-demand 工具由 `tools.guard()` 兜底。
 - **能力方案编辑器不再让用户混用黑白名单**：技能配置原本是三态下拉（默认/启用/禁用），可自由混搭。
   由于 `disabled` 恒优先、`enabled` 非空即切白名单，把任一技能设为「启用」会让其余技能**静默关闭**，
   而把白名单内的技能再设为「禁用」则是纯冗余配置。现改为 `全部启用` / `仅启用勾选` 二选一，
@@ -30,27 +33,13 @@
 - **同一技能名同时出现在 `enabled` 与 `disabled` 时拒绝保存**（`bad-request`）。此前静默接受并靠
   `disabled` 优先兜住，用户看不出自己写错了。
 
-### 新增：多目录增量（阶段 3）
+### 新增：追加指令文件目录
 
-- **追加指令文件目录** `extraAgentsRoots`：读取每个目录顶层的 `AGENTS.md` / `CLAUDE.md`（不递归）。
+- `extraAgentsRoots`：读取每个目录顶层的 `AGENTS.md` / `CLAUDE.md`（不递归）。
   这些是 DSH 自己不读的位置，属于本插件的增量能力；已出现在宿主清单里的文件跳过，不重复列出。
-- **追加 MCP 配置文件** `extraMcpFiles`：YAML 或 JSON，形如 `servers: { <name>: <条目> }`。
-  条目按 `command`/`url` 推断 transport；缺字段的条目单独报错，不影响同文件里其他条目。
-- 两者都支持「部署配置 + 用户设置」叠加：部署项只读不可删，按解析后的绝对路径去重；
-  保存时校验存在性与类型（目录/文件）；旧 `settings.json` 缺少新字段时按空列表读取。
-- `settings.save` 改为部分更新：技能来源页与 MCP 页签各自只提交自己那部分，
-  整份替换会把另一页签的配置静默清空。
-
-### 新增：MCP 按会话挂载（阶段 4）
-
-- 新增独立「MCP」页签管理全局的 server **定义**（宿主提供的只读展示 + 追加配置文件），
-  不做启用开关——是否生效由会话面板的勾选决定，避免两处开关语义打架。
-- 会话面板把追加的 server 并入勾选列表，**勾了才在该会话挂载**。追加项默认全关：
-  加一个配置文件不会悄悄挂到所有会话上（与宿主「白名单为空=全部启用」的语义刻意相反）。
-- 挂载点在 `agent.ctx.plugin(...)`，注册落在该 agent 的 scope；`serverName` 加 `ps-` 前缀
-  避免与宿主重名，`failOnStartupError: false` 保证连不上也不会让会话创建失败。
-- `sync()` 串行化，避免 `refresh` 被连续触发时并发挂载同名 server 抛「已在用」。
-- `settings.save` / `session.set` 会等待挂载同步完成再返回，否则紧接着查询会读到中间态。
+- 部署配置 + 用户设置叠加：部署项只读不可删，按解析后的绝对路径去重；
+  保存时校验目录存在性；旧 `settings.json` 缺少该字段时按空列表读取。
+- `settings.save` 按字段部分更新，未提交的字段沿用已有值。
 
 ### 改进：技能来源页合并为一张按 rank 排列的表
 
@@ -94,16 +83,15 @@
 
 ### 定位调整
 
-- 插件定位从「纯减法层」改为**「默认减法 + 可选增量」**：对 DSH 已读到的技能与 MCP 只做减法；
-  用户显式添加的 MCP 目录中的 server 将按会话真实挂载（后续版本）。
-  README、`docs/requirements.md`（FR-1/FR-2/TR-5）同步改写。
+- 插件定位是**「默认减法 + 技能增量」**：对 DSH 已读到的技能与 MCP 只做会话级减法；
+  技能目录由插件补充，MCP 不接入。README、`docs/requirements.md`（FR-1/FR-2/TR-5）同步。
 
 ### 验收
 
 - 新增 `scripts/acceptance/verify-alignment.mjs`：真机对比宿主 `skill-catalog` 与插件 `catalog.skills`，
   断言集合覆盖与 `source` 一致。
-- 新增 `scripts/acceptance/verify-scope.mjs`、`verify-mcp-scope.mjs` 与对应探针，
-  隔离临时 `DSH_HOME` / `DSH_AGENTS_HOME`，不触碰用户实例与真实目录。
+- 新增 `scripts/acceptance/verify-scope.mjs` 与对应探针，隔离临时 `DSH_HOME` / `DSH_AGENTS_HOME`，
+  不触碰用户实例与真实目录。
 
 
 ## 0.2.2 — 未发布

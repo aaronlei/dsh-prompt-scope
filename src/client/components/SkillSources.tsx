@@ -35,7 +35,6 @@ function draftOf(data: SourcesData): SkillSettingsValues {
 	return {
 		skillRoots: [...(data.settings?.skillRoots ?? [])],
 		agentsRoots: [...(data.settings?.agentsRoots ?? [])],
-		mcpFiles: [...(data.settings?.mcpFiles ?? [])],
 		disabledSkillSources: [...data.effective.disabledSkillSources],
 	};
 }
@@ -89,7 +88,7 @@ function SourceRow(props: {
 /** 一个「追加路径列表」区块的字段定义。 */
 interface PathListSpec {
 	/** 草稿上的字段名。 */
-	key: "skillRoots" | "agentsRoots" | "mcpFiles";
+	key: "skillRoots" | "agentsRoots";
 	title: string;
 	hint: string;
 	placeholder: string;
@@ -217,7 +216,7 @@ export function SkillSources(props: { t: Translate }): ReactNode {
 	}, [state.data, draft?.disabledSkillSources]);
 
 	/** 向一份路径列表追加一项；校验失败时不改动草稿。 */
-	const addPath = (key: "skillRoots" | "agentsRoots" | "mcpFiles", raw: string, clear: () => void): void => {
+	const addPath = (key: "skillRoots" | "agentsRoots", raw: string, clear: () => void): void => {
 		if (draft === undefined) return;
 		const value = raw.trim();
 		if (value === "" || !isAbsolutePath(value)) {
@@ -234,7 +233,7 @@ export function SkillSources(props: { t: Translate }): ReactNode {
 	};
 
 	/** 从一份路径列表移除第 index 项。 */
-	const removePath = (key: "skillRoots" | "agentsRoots" | "mcpFiles", index: number): void => {
+	const removePath = (key: "skillRoots" | "agentsRoots", index: number): void => {
 		if (draft === undefined) return;
 		setDraft({ ...draft, [key]: draft[key].filter((_, current) => current !== index) });
 	};

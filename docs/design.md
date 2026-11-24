@@ -134,7 +134,7 @@ $DSH_HOME/prompt-scope/          # config.storageDir 可覆盖，必须绝对路
   layers/<scope>-<key>.json      # global-global.json / workspace-<hash>.json / session-<id>.json
   trash/<kind>-<id>-<ts>.json    # 软删除对象快照
   backups/<path-hash>/<ts>.json  # 每文件最近 maxBackups 份
-  settings.json                  # 来源设置（skillRoots / agentsRoots / mcpFiles / disabledSkillSources）
+  settings.json                  # 来源设置（skillRoots / agentsRoots / disabledSkillSources）
   state.json                     # 插件级元数据（version、lastCleanup）
 ```
 
@@ -144,25 +144,11 @@ $DSH_HOME/prompt-scope/          # config.storageDir 可覆盖，必须绝对路
 迁移属于数据格式升级，不受 `config.locked` 只读开关影响。
 路径安全：所有 id 先校验 slug，`..`/`/`/`\\`/NUL 一律拒绝；读文件前 `resolve` 后必须仍在数据目录内。
 
-`settings.json` 的三个路径列表都是「提供才更新」：技能来源页提交 `skillRoots` / `agentsRoots`，
-MCP 页签只提交 `mcpFiles`，另一个页签保存时不会清空对方。旧文件缺少后加字段时按空列表读取。
+`settings.json` 的两个路径列表都是「提供才更新」：技能来源页提交 `skillRoots` / `agentsRoots`，
+未提交的字段沿用已有值，避免整份替换清空另一项。旧文件缺少后加字段时按空列表读取。
 
-## 3.1 追加的 MCP server
-
-`extraMcpFiles` 里的 server 由本插件按会话挂载，与宿主的 server 是两条独立通道：
-
-| | 宿主 server | 追加 server |
-|---|---|---|
-| 定义来源 | profile 配置 | 配置文件（`servers: { <name>: <条目> }`） |
-| 挂载位置 | 宿主 global / 预设层 | `agent.ctx.plugin(McpClient, ...)`（agent scope） |
-| 默认启用 | 白名单为空 = 全部启用 | **一律不启用**，需在该会话显式勾选 |
-| 工具名 | `mcp__<name>__<tool>` | `mcp__ps-<name>__<tool>` |
-
-默认值刻意相反：追加项是用户自己加的，若照搬"空白名单=全开"，加一个配置文件就会
-悄悄挂到所有会话上。挂载用 `failOnStartupError: false`，连不上只影响该 server。
-
-`sync()` 串行执行——`refresh()` 会被连续触发，并发挂载同名 server 会让 `mcp-client`
-抛「已在用」。`settings.save` 与 `session.set` 会等待挂载同步完成再返回。
+本插件不接入 MCP：server 定义、连接与 OAuth 归宿主与 `dsh-mcp-connector`；插件只对宿主已注册的
+MCP 做会话级过滤（见 §4 的 MCP 过滤项）。
 
 ## 4. Host scoped 运行时机制（核心）
 
@@ -191,10 +177,11 @@ persona 等），可以整体增减。本插件注册在 **agent scope**，只�
 1. **mint scope**：`createScope(ctx, agent)`（`@deepseek-ai/dsh-scope`），用**插件自己的 ctx** 作 minter，
    这样 `scope.ctx.systemPrompt` / `.skills` / `.tools` / `.workingDirectory` 均可解析；
    与 agent-loop 用同一 agent key 不冲突（layer 由 `scopeOf(ctx)` 决定，二者落到同一 agent 层）。
-2. **提示词段**：`scope.ctx.systemPrompt.section({ name: 'prompt-scope:profile', order: <MCP 段之前>,
-   text: () => 当前渲染文本 })`。文本实时读取会话状态，改名/停用即时生效（注册/撤销都 emit
+2. **提示词段**：`scope.ctx.systemPrompt.section({ name: 'prompt-scope:profile', order: 3050,
+   text: () => 当前渲染文本 })`。3050 位于一方 `TOOL_COMPUTER_USE`(3000) 与 `MCP_SERVERS`(3100)
+   之间，不与一方编号撞号。文本实时读取会话状态，改名/停用即时生效（注册/撤销都 emit
    `system-prompt/change`）。`mode=replace` 时另注册 shadower：与宿主 persona 段同名的空段（仅
-   当档案声明 replace 时），并在 `assemble` 过滤中移除其他 persona 段。
+   当档案声明 replace 时）；waterfall 对同名段也置空兜底，不删除名字，以保证已准入指令被撤回。
 3. **技能**：`scope.ctx.skills.registerProvider()` 返回的 provider 负责两件事：
    - **mask**：`list()` 调用 `skills.snapshot({ cwd })`（不带 scope，读 global 层）取宿主候选，
      对被禁用技能返回同名 candidate 但 `invocation` 置 false，其余不返回；
@@ -210,10 +197,10 @@ persona 等），可以整体增减。本插件注册在 **agent scope**，只�
    `plugin-manager/changed` 与 `connection/reset` 三个失效信号；不发通知时 `/` 菜单会保留旧名单
    直到刷新页面。
 4. **MCP 过滤**：在 scope ctx 注册 `system-prompt/assemble` waterfall 监听：
-   - sections：删除 name 匹配 `^mcp:(?:已禁用 server)$` 的段（server 级关闭）；
-   - tools：删除 public name 前缀为 `mcp__<server>__` 的工具（server 级关闭或工具级未勾选；
-     server 新工具默认不勾选 → 隐藏）；
-   - persona 段：档案 mode=replace 时移除 `deployment:persona-prefix` / `deployment:persona-suffix`。
+   - sections：禁用 server 的 `mcp:<server>` / `mcp:<server>:tools` 段置空（保留名字以产生撤回写入）；
+   - tools：`tools.restrict({ deny })` 隐藏 public 名前缀为 `mcp__<server>__` 的工具
+     （server 级关闭或工具级未勾选；server 新工具默认不勾选 → 隐藏）；
+   - persona 段：档案 mode=replace 时同样置空 `deployment:persona-prefix` / `deployment:persona-suffix`。
    兜底：`scope.ctx.tools.guard()` 对禁用 MCP 工具的调用返回拒绝原因（防幻觉调用）。
 5. **预览**：路由处理器内 `ctx.systemPrompt.assemble({ agent, scope: agent })` 取**真实装配**再叠加
    本插件段落状态，返回 sections（name/order/source/text/chars/tokens）+ 渲染全文。

@@ -27,7 +27,7 @@ export const KNOWN_SKILL_SOURCES = [
 /** 合并所需的部署配置子集。 */
 export type SkillSourceConfig = Pick<
 	Config,
-	"extraSkillRoots" | "extraAgentsRoots" | "extraMcpFiles" | "disabledSkillSources"
+	"extraSkillRoots" | "extraAgentsRoots" | "disabledSkillSources"
 >;
 
 /**
@@ -47,7 +47,6 @@ export function mergeSkillSources(
 	return {
 		extraRoots: mergePaths(config.extraSkillRoots, stored?.skillRoots),
 		extraAgentsRoots: mergePaths(config.extraAgentsRoots, stored?.agentsRoots),
-		extraMcpFiles: mergePaths(config.extraMcpFiles, stored?.mcpFiles),
 		disabledSkillSources: stored?.disabledSkillSources ?? config.disabledSkillSources,
 	};
 }

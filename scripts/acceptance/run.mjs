@@ -982,7 +982,7 @@ async function checkAgentsMd(ctx) {
 }
 
 // ---------------------------------------------------------------------------
-// 检查 10d：阶段 3 —— 多目录增量（指令目录 + MCP 配置文件）
+// 检查 10d：阶段 3 —— 追加指令目录
 // ---------------------------------------------------------------------------
 
 async function checkExtraRoots(ctx) {
@@ -993,86 +993,28 @@ async function checkExtraRoots(ctx) {
 	const call = (op, args) => postOp(state.origin, state.cookie, op, args);
 
 	const agentsDir = mkdtempSync(join(tmpdir(), "pscope-xagents-"));
-	const mcpDir = mkdtempSync(join(tmpdir(), "pscope-xmcp-"));
-	const mcpFile = join(mcpDir, "servers.yaml");
-	const serverPath = resolve(PROJECT_ROOT, "scripts/acceptance/fixtures/real-mcp-server.mjs");
 	try {
-		// 1) 指令目录：写一份 AGENTS.md，保存设置后应出现在 catalog.agents。
 		writeFileSync(join(agentsDir, "AGENTS.md"), "# EXTRA-INSTRUCTION-MARKER\n", "utf8");
-		// 2) MCP 配置文件：一个真实可连的 stdio server。
-		writeFileSync(mcpFile, [
-			"servers:",
-			"  extraprobe:",
-			`    command: ${JSON.stringify(process.execPath)}`,
-			`    args: [${JSON.stringify(serverPath)}]`,
-			`    cwd: ${JSON.stringify(mcpDir)}`,
-			"",
-		].join("\n"), "utf8");
-
 		const saved = expectOk(await call("settings.save", {
 			skillRoots: [],
 			agentsRoots: [agentsDir],
-			mcpFiles: [mcpFile],
 			disabledSkillSources: [],
 		}), "settings.save(extraRoots)");
 		const savedSettings = asRecord(saved.settings, "settings.save settings");
 		assert(Array.isArray(savedSettings.agentsRoots) && savedSettings.agentsRoots.includes(agentsDir),
 			"settings.save 未保存 agentsRoots");
-		assert(Array.isArray(savedSettings.mcpFiles) && savedSettings.mcpFiles.includes(mcpFile),
-			"settings.save 未保存 mcpFiles");
 
-		// 3) 指令目录生效：catalog.agents 应包含追加目录里的 AGENTS.md。
 		const agentsBody = expectOk(await call("catalog.agents", { sessionId }), "catalog.agents(extra)");
 		const extra = agentsBody.items.find((item) => item.absolutePath === join(agentsDir, "AGENTS.md"));
 		assert(extra !== undefined, `追加目录里的 AGENTS.md 未出现在清单：${JSON.stringify(agentsBody.items.map((i) => i.absolutePath))}`);
 		state.extraAgentsRoots = agentsDir;
-
-		// 4) 追加 server 默认不启用；先确认这一点，再显式启用。
-		const beforeEnable = expectOk(await call("catalog.mcp", { sessionId }), "catalog.mcp(beforeEnable)");
-		const idle = (beforeEnable.extra ?? []).find((item) => item.name === "extraprobe");
-		assert(idle !== undefined, "追加的 server 应出现在定义列表里");
-		assert(idle.mounted === false, "追加的 server 默认不应挂载");
-
-		// 显式在本会话启用它。
-		expectOk(await call("session.set", {
-			sessionId,
-			planId: null,
-			overrides: { mcp: { servers: ["extraprobe"], disabledTools: {} } },
-		}), "session.set(enable extra)");
-
-		// 4b) MCP 配置文件被挂载到该会话。
-		const mcpBody = expectOk(await call("catalog.mcp", { sessionId }), "catalog.mcp(extra)");
-		assert(Array.isArray(mcpBody.extra), "catalog.mcp 应返回 extra 挂载状态");
-		assert(deepEqualJson(mcpBody.fileErrors, {}), `配置文件不应报错：${JSON.stringify(mcpBody.fileErrors)}`);
-		const mount = mcpBody.extra.find((item) => item.name === "extraprobe");
-		assert(mount !== undefined, `追加的 MCP server 未出现在挂载状态：${JSON.stringify(mcpBody.extra)}`);
-		assert(mount.mountName === "ps-extraprobe", `挂载名应带 ps- 前缀，实际：${String(mount.mountName)}`);
-		assert(mount.mounted === true, `MCP server 挂载失败：${String(mount.error)}`);
-
-		// 5) 隔离：另一个会话能看到该定义，但不应处于挂载状态。
-		const otherSession = state.probeResult?.sessionB;
-		if (typeof otherSession === "string") {
-			const otherBody = expectOk(await call("catalog.mcp", { sessionId: otherSession }), "catalog.mcp(other)");
-			const leaked = (otherBody.extra ?? []).find((item) => item.name === "extraprobe");
-			assert(
-				leaked === undefined || leaked.mounted === false,
-				"追加的 MCP server 不应在未启用的会话里挂载",
-			);
-		}
-		state.extraMcpFile = mcpFile;
 	}
 	finally {
 		// 恢复默认设置，避免影响后续检查。
-		await call("settings.save", { skillRoots: [], agentsRoots: [], mcpFiles: [], disabledSkillSources: [] });
+		await call("settings.save", { skillRoots: [], agentsRoots: [], disabledSkillSources: [] });
 		await call("session.set", { sessionId, planId: null, overrides: {} });
 		rmSync(agentsDir, { recursive: true, force: true });
-		rmSync(mcpDir, { recursive: true, force: true });
 	}
-}
-
-/** 深比较两个 JSON 值（用于小对象断言）。 */
-function deepEqualJson(left, right) {
-	return JSON.stringify(left) === JSON.stringify(right);
 }
 
 // ---------------------------------------------------------------------------
@@ -1636,7 +1578,7 @@ const CHECKS = [
 	{ id: "catalog", title: "能力目录 skills/mcp", fn: checkCatalog },
 	{ id: "settings-sources", title: "技能来源设置与热生效", fn: checkSettingsSources },
 	{ id: "agents-md", title: "AGENTS.md 会话级禁用", fn: checkAgentsMd },
-	{ id: "extra-roots", title: "追加指令目录与 MCP 配置文件（按会话挂载隔离）", fn: checkExtraRoots },
+	{ id: "extra-roots", title: "追加指令目录", fn: checkExtraRoots },
 	{ id: "skill-alignment", title: "读取范围对齐：面板覆盖宿主技能视图", fn: checkSkillAlignment },
 	{ id: "client-bundle", title: "Client bundle 进入模块图并可服务", fn: checkClientBundle },
 	{ id: "overview", title: "overview 汇总接口", fn: checkOverview },

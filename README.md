@@ -16,7 +16,7 @@ DeepSeek Harness（DSH）插件：**按会话**管理模型收到的系统提示
 |---|---|
 | 会话级技能开关 | **与 DSH 可见范围完全一致**：global 层 + Agent 预设层的技能都能列出、都能按会话开关；技能目录、`skill` 工具与 `/` 菜单三处同时过滤；保存后 `/` 菜单立即刷新 |
 | 会话级 MCP 开关 | DSH 已注册的 server/工具：server 级启停 + 工具级勾选；模型 schema 中隐藏、instructions 段与 on-demand 目录段移除、调用兜底拒绝，不影响其他会话 |
-| 自定义 MCP 目录（可选增量） | 用户添加的目录里的 server **按会话真实挂载**：进入该会话才连、禁用即卸载，不同会话互不可见 |
+| MCP 目录查看（只读） | 插件卡片页的 MCP 页签列出宿主已接入的 server 与工具，便于查看当前接入情况；不新增 server、不挂载连接、不管理 OAuth |
 | 技能来源设置 | 添加多个自定义技能根、按来源排除；默认集合与 DSH 一致（不额外读 Codex 目录）；保存后热失效目录 |
 | AGENTS.md 会话级禁用 | 列出宿主读取的全部指令文件（user-global + 项目链），可按会话禁用其中任意一份 |
 | 提示词库 | 多套档案 CRUD、复制、软删除进回收站、导入/导出 JSON、`{{cwd}}` 等模板变量、追加/替换两种注入方式 |
@@ -33,10 +33,11 @@ DSH 0.2.2 的官方「Agent 预设」是一组 Cordis 子插件行（工具、pe
 可以整体增减。
 
 本插件的「能力方案」是 **agent scope** 的会话级配置，定位是
-**「默认减法 + 可选增量」**：
+**「默认减法 + 技能增量」**：
 
 - **默认减法**：对 DSH 自己读到的技能与 MCP，只做会话级可见性收缩与提示词叠加，不改变 DSH 的读取结果；
-- **可选增量**：用户显式添加的 MCP 目录中的 server，会按会话真实挂载，属于新增能力。
+- **技能增量**：cwd 向上逐层的 `.agents/skills` 与用户自定义技能根由本插件补充发现，可按会话开关；
+- **MCP 不接入**：MCP 连接、OAuth 与 server 定义归 DSH/`dsh-mcp-connector` 管理，本插件只做会话级过滤。
 
 两者相互独立，可同时使用：
 
@@ -44,11 +45,11 @@ DSH 0.2.2 的官方「Agent 预设」是一组 Cordis 子插件行（工具、pe
 |---|---|---|
 | 本质 | 插件组合 | 提示词 + 技能名单 + MCP 名单 |
 | 生效时机 | 新会话绑定；开聊后锁定 | 保存后下一轮生效，可随时修改 |
-| 能力范围 | 可增可减 | 默认只减 + 自定义 MCP 目录可增 |
+| 能力范围 | 可增可减 | 提示词/技能可叠加；MCP 只减不增 |
 | 数据 | `@deepseek-ai/dsh-agent-preset` 行 | `$DSH_HOME/prompt-scope/` JSON |
 
 边界：`replace` 提示词模式会覆盖官方预设的 persona 段；
-DSH 已注册的 MCP 只能过滤、不能新增连接；能新增的只有用户自定义目录里的 server。
+DSH 已注册的 MCP 只能过滤，不能新增连接、不能管理 OAuth，也不会按会话挂载 server。
 
 ## 安装
 
@@ -123,8 +124,7 @@ DSH **不读** `${CODEX_HOME}/skills` 与 `/etc/codex/skills`，插件默认同�
 - **技能读取**：走 `skills.snapshot({ cwd, scope: scopeParentOf(agent) })`。父 scope 覆盖 global 层与 Agent 预设层（DSH 的全部技能根都在其中），同时避开插件自己在 agent 层注册的 mask provider —— 直接传 `scope: agent` 会读到自己并递归。
 - **技能过滤**：agent 作用域注册 skill provider：① 宿主可见技能中被本会话禁用的返回同名 mask 候选（`modelInvocable=false` / `userInvocable=false`）；② DSH 未覆盖的补充目录（cwd 逐层 `.agents/skills`、用户自定义根）作为补充候选返回，并按会话开关决定是否 mask。`dsh-tool-skill` 的目录、`skill` 工具与 `/` 菜单都以该字段为准，因此三处同时过滤，且无需改写宿主提示词。
 - **目录缓存失效**：保存/恢复会话能力或修改技能来源后，Host 清扫描缓存、让活跃会话的 skill provider 失效，并发出 `agent-preset/selected`，让 Web Client 丢弃按会话缓存的 `skills/list`，`/` 菜单无需刷新页面即可反映新名单。
-- **MCP 过滤**：`system-prompt/assemble` waterfall 移除禁用 server 的 `mcp:<server>` 与 `mcp:<server>:tools` 段（后者是 on-demand server 的工具目录）；agent scope `tools.restrict({ deny })` 隐藏禁用工具 schema；`tools.guard()` 兜底拒绝被禁工具的调用。面板列举与 deny 名单都按 agent 视图计算，因此预设层注册的 MCP 也可见、可管。
-- **自定义 MCP 目录（可选增量）**：用户添加的目录里的 server，在 `agent/created` 绑定阶段用 `agent.ctx.plugin(McpClient, ...)` 按会话挂载。`mcp-client` 以 `scopeOf(ctx)` 决定命名空间归属，所以天然按会话隔离：进入该会话才连、禁用即卸载、其他会话看不到。`serverName` 加 `ps-` 前缀避免与已配置 server 重名；`failOnStartupError: false` 保证坏条目不影响会话创建。
+- **MCP 过滤**：`system-prompt/assemble` waterfall 将禁用 server 的 `mcp:<server>` 与 `mcp:<server>:tools` 段置空（保留段名以产生撤回写入）；agent scope `tools.restrict({ deny })` 隐藏禁用工具 schema；`tools.guard()` 兜底拒绝被禁工具的调用。面板列举与 deny 名单都按 agent 视图计算，因此预设层注册的 MCP 也可见、可管。插件不挂载或卸载 MCP server。
 - **子 agent 继承**：在 `agent/created` 识别 `origin=subagent` 的会话（spawn / fork / team 成员），若其没有自己的 session 层，则复制直接父会话的 session 层（`planId` + `overrides`）。父会话若本身是子 agent，创建时已复制过上一层，因此整条链自然传递；子会话之后再保存配置会写入自己的层并独立。复制发生在 scoped 注册之前，首次装配与 MCP 工具 restrict 即可用。`session.prepare` 的待消费选择只属于顶层新会话，不会被同 cwd 的子 agent 消费。
 - **预览**：路由处理器内调用真实 `ctx.systemPrompt.assemble({ scope: agent, agent })`，不凭本地配置臆造；`AGENTS.md` 等 durable user 消息从会话历史补入（可关闭）。
 - **生命周期**：全部注册走 scope/effect，Agent 卸载与插件卸载时无残留。
@@ -150,11 +150,11 @@ pnpm run accept       # 真机全量验收（隔离临时 profile，约 2~3 分�
 
 - `docs/requirements.md`：需求书；`docs/design.md`：实现契约（数据模型 / 作用域合并 / scoped 机制 / HTTP op / Client 槽位）。
 - `docs/acceptance.md`：真机验收步骤与结论。
-- `docs/alignment-plan.md`：DSH 与插件的可见范围对比，以及让两者完全一致所需的调整项。
+- `docs/alignment-plan.md`：DSH 与插件的当前可见范围、能力边界与关键约束。
 
 ## 已知限制
 
-- MCP 只做会话级减法（工具 schema / instructions / 调用拦截），不按会话挂载或卸载 MCP 进程；未在 profile 或 Agent 预设配置的 server 不会出现。
+- MCP 只做会话级减法（工具 schema / instructions / 调用拦截），不接入 MCP：不新增 server、不按会话挂载或卸载 MCP 进程，也不管理 OAuth；未在 profile 或 Agent 预设配置的 server 不会出现。
 - 官方 Agent 预设的技能根（典型 `dsh-doc`、`~/.dsh/skills`）默认不在本插件面板/开关范围；可在「技能来源」页把 `~/.dsh/skills` 等目录加为自定义根，让本插件发现并在会话里开关，但这不改变官方预设的扫描行为。
 - `minimal` 这类不挂 `tool-skill` 的预设下，本插件技能勾选不影响模型可见能力。
 - 最终提示词预览需要该会话处于运行状态（真实装配依赖活跃 Agent）；未运行会话可预览单个提示词档案。

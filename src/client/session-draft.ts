@@ -9,7 +9,7 @@
  *
  * @module dsh-prompt-scope/client/session-draft
  */
-import type { AgentSession, AgentsFileInfo, EffectiveConfig, McpMountInfo, McpServerInfo, Overrides, Plan, PreparedSelection, PromptProfile, ScopeLayer, SessionStateResult, SkillSummary } from "./types.ts";
+import type { AgentSession, AgentsFileInfo, EffectiveConfig, McpServerInfo, Overrides, Plan, PreparedSelection, PromptProfile, ScopeLayer, SessionStateResult, SkillSummary } from "./types.ts";
 
 /** 面板加载到的全部数据。 */
 export interface PanelData {
@@ -22,10 +22,6 @@ export interface PanelData {
 	agents: AgentSession[];
 	/** AGENTS.md 等指令文件清单。 */
 	instructionFiles: AgentsFileInfo[];
-	/** 来自追加配置文件、按会话挂载的 MCP server。 */
-	mcpMounts: McpMountInfo[];
-	/** MCP 配置文件解析错误。 */
-	mcpFileErrors: Record<string, string>;
 	skillsError?: string;
 	mcpError?: string;
 	pendingError?: string;

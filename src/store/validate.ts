@@ -432,13 +432,12 @@ function validatePathList(value: unknown, rule: PathListRule): string[] {
 export function validateSkillSettingsInput(value: unknown): Partial<SkillSettingsInput> & Pick<SkillSettingsInput, "disabledSkillSources"> {
 	const record = assertRecord(value, "技能来源设置");
 	// `openaiSkills` 是已废弃字段：旧客户端仍可能传，接受但忽略，不参与生效计算。
-	assertKnownKeys(record, ["openaiSkills", "skillRoots", "agentsRoots", "mcpFiles", "disabledSkillSources"], "技能来源设置");
+	assertKnownKeys(record, ["openaiSkills", "skillRoots", "agentsRoots", "disabledSkillSources"], "技能来源设置");
 	if (record.openaiSkills !== undefined && typeof record.openaiSkills !== "boolean") {
 		throw badRequest("openaiSkills 必须是布尔值");
 	}
 
-	// 三个路径列表都按「提供才更新」处理：技能来源页与 MCP 页签各自只提交自己那部分，
-	// 整份替换会让另一个页签的配置被静默清空。
+	// 两个路径列表都按「提供才更新」处理，避免整份替换清空另一个字段。
 	const result: Partial<SkillSettingsInput> & Pick<SkillSettingsInput, "disabledSkillSources"> = {
 		disabledSkillSources: [],
 	};
@@ -447,9 +446,6 @@ export function validateSkillSettingsInput(value: unknown): Partial<SkillSetting
 	}
 	if (record.agentsRoots !== undefined) {
 		result.agentsRoots = validatePathList(record.agentsRoots, { label: "agentsRoots", kind: "directory" });
-	}
-	if (record.mcpFiles !== undefined) {
-		result.mcpFiles = validatePathList(record.mcpFiles, { label: "mcpFiles", kind: "file" });
 	}
 
 	const rawSources = record.disabledSkillSources === undefined ? [] : record.disabledSkillSources;

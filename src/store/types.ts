@@ -171,8 +171,6 @@ export interface SkillSettings {
 	skillRoots: string[];
 	/** 用户追加的指令文件目录（绝对路径；读取其中 AGENTS.md / CLAUDE.md，不递归）。 */
 	agentsRoots: string[];
-	/** 用户追加的 MCP 配置文件（绝对路径；YAML/JSON 的 servers 映射）。 */
-	mcpFiles: string[];
 	/** 从目录与模型可见技能中排除的来源标签。 */
 	disabledSkillSources: string[];
 	updatedAt: string;
@@ -183,7 +181,6 @@ export interface SkillSettings {
 export interface SkillSettingsInput {
 	skillRoots: string[];
 	agentsRoots: string[];
-	mcpFiles: string[];
 	disabledSkillSources: string[];
 }
 

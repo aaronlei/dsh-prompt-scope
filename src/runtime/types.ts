@@ -127,7 +127,6 @@ export interface StoreLike {
 export interface SkillSettingsRecord {
 	skillRoots: string[];
 	agentsRoots: string[];
-	mcpFiles: string[];
 	disabledSkillSources: string[];
 	updatedAt: string;
 }
@@ -138,8 +137,6 @@ export interface EffectiveSkillSources {
 	extraRoots: string[];
 	/** 实际读取的指令文件目录（绝对路径）。 */
 	extraAgentsRoots: string[];
-	/** 实际读取的 MCP 配置文件（绝对路径）。 */
-	extraMcpFiles: string[];
 	/** 实际排除的来源标签。 */
 	disabledSkillSources: string[];
 }

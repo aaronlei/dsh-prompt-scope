@@ -248,8 +248,6 @@ export interface SkillSettingsValues {
 	skillRoots: string[];
 	/** 用户追加的指令文件目录（读取其中的 AGENTS.md / CLAUDE.md）。 */
 	agentsRoots: string[];
-	/** 用户追加的 MCP 配置文件（YAML/JSON 的 servers 映射）。 */
-	mcpFiles: string[];
 	/** 排除的来源标签。 */
 	disabledSkillSources: string[];
 }
@@ -260,7 +258,6 @@ export interface SkillSourcesInfo {
 	deployment: {
 		extraSkillRoots: string[];
 		extraAgentsRoots: string[];
-		extraMcpFiles: string[];
 		disabledSkillSources: string[];
 	};
 	/** 用户设置；未保存过为 null。 */
@@ -269,7 +266,6 @@ export interface SkillSourcesInfo {
 	effective: {
 		extraRoots: string[];
 		extraAgentsRoots: string[];
-		extraMcpFiles: string[];
 		disabledSkillSources: string[];
 	};
 	/** DSH 自身提供、插件不重复扫描的技能根；项目级根随 cwd 动态解析。 */
@@ -280,34 +276,15 @@ export interface SkillSourcesInfo {
 	sourceRoots: Record<string, SkillRootInfo>;
 }
 
-/** 一个按会话挂载的 MCP server 的运行状态。 */
-export interface McpMountInfo {
-	/** 配置文件里的原始 server 名。 */
-	name: string;
-	/** 实际注册的 server 名（带 ps- 前缀）。 */
-	mountName: string;
-	/** 来自哪个配置文件。 */
-	file: string;
-	/** 是否挂载成功。 */
-	mounted: boolean;
-	/** 失败原因。 */
-	error?: string;
-}
-
 /** `catalog.mcp` 返回。 */
 export interface McpCatalogInfo {
 	servers: McpServerInfo[];
-	/** 来自追加配置文件、按会话挂载的 server。 */
-	extra: McpMountInfo[];
-	/** 配置文件解析错误（文件名 → 原因）。 */
-	fileErrors: Record<string, string>;
 }
 
 /**
  * `settings.save` 入参。
  *
- * 三个路径列表都是「提供才更新」：技能来源页只提交 skills/agents 两类，
- * MCP 页签只提交 mcpFiles，互不覆盖。
+ * 路径列表都是「提供才更新」，未提交的字段沿用已有值。
  */
 export type SkillSourcesSaveInput = Partial<SkillSettingsValues> & Pick<SkillSettingsValues, "disabledSkillSources">;
 

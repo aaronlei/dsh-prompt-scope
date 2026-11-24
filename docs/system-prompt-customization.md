@@ -1,0 +1,161 @@
+# DSH 系统提示词定制指南（面向插件开发）
+
+> 适用范围：DSH `>=0.2.2-rc.3 <0.3.0`（与 `package.json` 的 `engines.dsh` 一致）。
+> 编号来源：`deepseek-harness/packages/core/system-prompt/src/index.ts:191-242`（`SECTION_ORDERS` 与 `CONTEXT_ORDERS`）。
+> 本文总结系统提示词的组成、可定制面与不可触碰的边界，供本插件及同类插件的开发对照。
+
+## 0. 一句话结论
+
+系统提示词不是一段写死的字符串，而是由 `ctx.systemPrompt` 注册表在**每步模型调用前**装配出来的：
+
+- `SECTION_ORDERS` → **system 指令段**（稳定、可缓存、增量写入 `system/message`）；
+- `CONTEXT_ORDERS` → **user 角色的运行时快照**（易变、请求前刷新、写入 `user/message`，来源 `runtime-context`）；
+- 工具 schema 是**独立的 wire 字段**（`toolOrder` 序列），不属于上述两者；
+- `AGENTS.md` / `CLAUDE.md` 是**用户工作区指令**，由 `dsh-agent-instructions` 注入 `user/message`（来源 `agent-instructions`），也不属于 system 文本。
+
+核心设计原则：**提示词中的每个事实恰好有一个归属方**。定制的边界就是"只贡献自己拥有的事实，不改写别人拥有的事实"。
+
+## 1. 四条模型可见通道
+
+| 通道 | 编号表 | 消息角色 / 位置 | 写入与缓存 |
+|---|---|---|---|
+| 系统指令段 | `SECTION_ORDERS` | `system/message` | 段级增量：首次引入、变化时发替换通知、卸载后发退役通知；未变段保留在历史中，压缩后重建 |
+| 运行时快照 | `CONTEXT_ORDERS` | `user/message`，`<system-reminder>` 框架，来源 `runtime-context` | 整份快照仅在变化或被压缩移除时重发；请求前经 `refreshContext()` 刷新，不进可缓存 system 文本 |
+| 工作区/用户指令 | 无编号 | `user/message`，来源 `agent-instructions` 或普通 inbox 消息 | 由 `dsh-agent-instructions` 按文件链加载，有字节预算与刷新对账 |
+| 工具 schema | `toolOrder`（第三序列） | 独立 wire 字段 | 每次组装由 provider 求值；`tools.restrict()` 可按作用域隐藏 |
+
+注意：**消息角色 ≠ 作者**。前两条通道的内容都是插件/服务贡献的；`user` 只是传输角色，不代表"用户写的话"。
+
+## 2. 编号总表（对照源码）
+
+### 2.1 `SECTION_ORDERS`：system 文本序列
+
+| 常量 = 编号 | 段名 / 用途 | 定制含义 |
+|---|---|---|
+| `HARNESS_IDENTITY` = **−1000** | `harness:identity`，固定身份句 | 可配置关闭，不应改写 |
+| `DEPLOYMENT_PERSONA_PREFIX` = **0** | `deployment:persona-prefix` | **主定制位**：配置或同名段覆盖；`complete: true` 也挂这里 |
+| `PLAN_POLICY` = **500** | `plan:policy`；`plan:status` 用 501（`+1`） | 一方工作模式，不占用 |
+| `TEAM_POLICY` = **600** | `team:policy` | 一方工作模式 |
+| `PTC_ONLY` = **800** | `tools:ptc-only` | 一方调用协议 |
+| `FILE_REFERENCE` = **900** | `context:file-reference`，`@` 文件引用 | 一方调用约定 |
+| `TOOL_BASH` = **1000** / `TOOL_PWSH` = **1010** | shell 退出码检查等跨调用习惯 | 一方工具习惯 |
+| `TOOL_READ` = **1100** / `TOOL_WRITE` = **1200** / `TOOL_EDIT` = **1300** / `TOOL_APPLY_PATCH` = **1350** / `TOOL_GLOB` = **1400** / `TOOL_GREP` = **1500** | 文件工具的"优先用专用工具"习惯 | 一方工具习惯 |
+| `TOOL_JOBS` = **1600** / `TOOL_PTY` = **1700** / `TOOL_PTY_PANEL` = **1710** | job id、持久终端、旁观终端规则 | 一方工具习惯 |
+| `TOOL_WEB_SEARCH` = **2000** / `TOOL_WEB_FETCH` = **2100** / `TOOL_LSP` = **2200** / `TOOL_SESSION_QUERY` = **2300** / `TOOL_GOAL` = **2400** / `TOOL_SCHEDULE` = **2500** / `TOOL_WORKFLOW` = **2600** / `TOOL_RALPH` = **2700** / `TOOL_SUBAGENT` = **2800** | 高阶工具习惯；web 段声明外部内容不可信 | 一方工具习惯 |
+| `TOOL_REPORT` = **2900** | 当前无注册 | **空号**，可回收利用，无模型可见影响 |
+| `TOOL_COMPUTER_USE` = **3000** | 多个 experiment 包同号并存 | 不同 `name` 按名字排序共存，不能整槽替换 |
+| `MCP_SERVERS` = **3100** | `mcp:<server>`、`mcp:<server>:tools`、连接器说明 | 多贡献共享 order，可按 server 名过滤 |
+| `TOOLS_SDK` = **5000** | `tools:sdk`，`run_code` 的 TS 绑定 | 生成协议，`interpolate: false` |
+| `DELIVERABLE_FILE_REFERENCES` = **9000** | 交付物文件引用规范 | 一方最终输出义务 |
+| `STRUCTURED_OUTPUT` = **9900** | `tool:structured_output` | 子 agent 作用域，一方独占 |
+| `HARNESS_SOURCE` = **10000** / `WEB_SURFACE` = **10100** | checkout 路径、Web GUI 说明 | 一方本地环境说明 |
+| `DEPLOYMENT_PERSONA_SUFFIX` = **10200** | `deployment:persona-suffix` | **主定制位**：配置或同名段覆盖 |
+
+排序规则：先按 `order` 升序，同号按 `name` 的码元序（locale 无关）。**编号不渲染进文本**；纯改变间距不改内容，但改变相对顺序就是 model-visible 变更。
+
+### 2.2 `CONTEXT_ORDERS`：user 快照序列
+
+| 常量 = 编号 | 内容 | 可抑制性 |
+|---|---|---|
+| `WORKING_DIRECTORY` = **100** | 当前工作目录绝对路径，`interpolate: false` | `required: true`，**不可抑制** |
+| `SANDBOX_POLICY` = **110** | 文件访问策略与可写根 | 可选，可抑制 |
+| `APPROVAL_POLICY` = **115** | 审批开关与失败闭合语义 | 可选，可抑制 |
+| `SUBAGENT_DELEGATION` = **120** | `subagent:delegation`、`subagent:identity`、`tool:<name>:depth` 三个贡献同号 | 其中 `subagent:identity` 为 `required` |
+| `HARNESS_SOURCE` = **200** / `WEB_SURFACE` = **210** | checkout 具体路径、Web GUI URL | 可选，可抑制 |
+| `PLUGIN_CLIS` = **220** | 插件 CLI 绝对路径要求 | `required: true`，**不可抑制** |
+
+同名常量出现在两张表中（如 `HARNESS_SOURCE`）是**两个独立序列的独立位置**：section 是 10000，context 是 200，彼此不交叉排序。
+
+### 2.3 三条序列不可互换
+
+- `SECTION_ORDERS`：system 文本的顺序；
+- `CONTEXT_ORDERS`：快照内部的顺序；
+- `toolOrder`：工具 schema 的顺序，必须含且仅含一个 `<unlisted-tools>`，列了未注册工具名会加载/组装失败。
+
+## 3. 可定制面（按成本从低到高）
+
+### 3.1 配置层：不写代码
+
+| 定制面 | 做法 | 对应编号 |
+|---|---|---|
+| 部署人格 | `dsh-system-prompt` 的 `personaPrefix` / `personaSuffix`；或挂 `@deepseek-ai/dsh-persona` | `DEPLOYMENT_PERSONA_PREFIX` = 0、`DEPLOYMENT_PERSONA_SUFFIX` = 10200 |
+| 身份开关 | `includeHarnessIdentity: false`（仅兼容自带完整 system prompt 的部署） | `HARNESS_IDENTITY` = −1000 |
+| 运行时上下文开关 | `includeRuntimeContext: false` / `suppressRuntimeContext()` | 只去掉可选 CONTEXT（110/115/120 部分/200/210），required 项保留 |
+| 工具顺序 | `toolOrder` | 独立序列，不影响文本 |
+| 项目规则 | 项目 `AGENTS.md` / `CLAUDE.md` / `*.local.md`，全局 `$DSH_HOME/AGENTS.md`、`$DSH_AGENTS_HOME/AGENTS.md` | 不在任何编号表中；user 消息通道，可配 `maxBytes` |
+
+### 3.2 插件注册层：推荐的主力方式
+
+通过 `ctx.systemPrompt.section({ name, order, text, interpolate, replacement, retirement })` 注册：
+
+- `name`：稳定、带命名空间的标识（如 `prompt-scope:profile`），用于更新、重载、恢复与撤回识别；
+- `order`：自己的有限数值。官方 cookbook 示例用 100/200，位于 `DEPLOYMENT_PERSONA_PREFIX` = 0 与 `PLAN_POLICY` = 500 之间；也可用其他未占用值。**不要用算术"蹭"一方编号**，例如 `getSectionOrder('MCP_SERVERS') - 100` = 3000，恰好等于 `TOOL_COMPUTER_USE` = 3000；同号按名字排序虽确定，但会与一方段交错，不是"紧邻 MCP"；
+- `text`：字符串或 `(context) => string`。回调每次 `assemble()` 都执行（包括可能不被接受的候选步骤），必须**无副作用**；
+- `interpolate: false`：**每个新段都显式设置**。默认 `true` 会替换 `{{name}}`，未知变量会抛错；
+- `replacement` / `retirement`：变化/卸载时明确告诉模型哪些指令变了或不再适用。
+
+作用域：`agent.ctx`（或本插件的 `createScope(pluginCtx, agent)`）注册的段只对该会话可见；同名可遮蔽父级来源，兄弟作用域互不影响；`dispose` 后显露下一个活定义。
+
+其他注册面：
+
+- `ctx.systemPrompt.context()`：放随会话/进程变化的事实（cwd 类），走 user 快照；只有操作必需时才标 `required: true`；
+- `ctx.systemPrompt.variable(name, provider)`：只注册自己拥有的事实，名字匹配 `[a-z][a-z0-9_]*`。**没有内置 `{{cwd}}`**，硬引用会在渲染前失败；目录请用 `WORKING_DIRECTORY` = 100 的快照；
+- 工具语义写在工具 `description`；section 只放**跨调用习惯**，不要重复抄写工具说明；
+- `system-prompt/assemble` waterfall：必须调用 `next()`；可按作用域过滤段/上下文/变量，作用域过滤由 `@deepseek-ai/dsh-scope` 处理。
+
+### 3.3 本插件的落地位置
+
+| 机制 | 源码 | 对应编号/常量 |
+|---|---|---|
+| 提示词档案段 `prompt-scope:profile` | `install()` 中 `PROFILE_SECTION` | 自有 order **3050**（`TOOL_COMPUTER_USE` 3000 与 `MCP_SERVERS` 3100 之间），不与一方段撞号 |
+| `system-prompt/assemble` 处理 | `install()` waterfall → `filterPresentation()` / `hiddenSection()` | 禁用 server 的 `mcp:<server>` / `mcp:<server>:tools` 段**置空而非删除**，保留名字让 DSH 发出撤回写入（`MCP_SERVERS` = 3100） |
+| `replace` 人设遮蔽 | `install()` 中 `syncPersonaShadow()`（由 `refresh()` 同步）+ `filterPresentation()` 兜底 | agent scope 同名空段遮蔽 `PERSONA_PREFIX_SECTION`（0）/ `PERSONA_SUFFIX_SECTION`（10200），去掉宿主 `complete` 标记；waterfall 对同名段置空兜住注册顺序差异 |
+| 工具隐藏与兜底 | `refresh()` 中 `tools.restrict()`、`scoped.tools.guard()` | 工具 schema 走 `toolOrder` 序列，不在 presentation 里 |
+| 最终预览 | `src/runtime/inspect.ts:136-139`、`:187-192` | 调真实 `assemble({ scope: agent, agent })` + `renderPrompt()`，不凭本地配置臆造 |
+| AGENTS.md 会话级减法 | `src/runtime/session-runtime.ts:798-804` | 属于 user 消息通道；按前缀切分同一 text block，且**不改 source 字段**，保住宿主 baseline 对账 |
+| 生命周期 | 全部注册走 scope/effect | Agent/插件卸载即回收 |
+
+## 4. 生命周期语义：如何正确"撤回"
+
+这是插件开发最容易踩的坑：
+
+1. **首次引入**：新段只追加自己的文本；
+2. **文本变化**：只发该段的替换通知；仅首尾空白变化不发更新；
+3. **返回空文本**：仍注册但内容为空，会撤回该段指令；
+4. **dispose 注册**：若无其他可见同名注册，且 Session 曾提交过该名字，则发 `retirement` 通知；新 Session 不会收到撤回；
+5. **waterfall 中省略段**：⚠️ **不会改变已准入段已提交的指令**（`packages/core/system-prompt/README.zh.md:131`）。首轮尚未准入时过滤等同于不注入；会话中途想撤回已准入的 persona，必须让该来源返回空文本（同名空段遮蔽）或使其注册失效触发退役，仅从 presentation 里 `filter` 掉是不够的。
+
+> 本插件的落地方式：`replace` 模式在 agent scope 注册两个同名空段（`PERSONA_PREFIX_SECTION` = 0 / `PERSONA_SUFFIX_SECTION` = 10200）；waterfall 对这两个名字以及禁用 MCP 段置空并保留段名，使已准入指令被撤回。切回 `append` 时 dispose 遮蔽段，宿主文本恢复并产生替换写入。遮蔽段的注册/释放放在 `refresh()` 的工具限制早退之前，否则只切模式不会更新。
+
+6. **`complete` 段例外**：DSH 在 waterfall **之后**强制恢复生效的 `complete` 段（`system-prompt/src/index.ts:806-809`），所以置空/过滤都无效；同名遮蔽让生效定义不再带 `complete` 才是可靠路径。
+7. **压缩后**：下一次模型尝试按捕获的段提交完整重建，先前消息保留原位置直到重建。
+
+## 5. 安全红线
+
+1. 不改 `SECTION_ORDERS` / `CONTEXT_ORDERS` 任何一方常量的数值；这是对 DSH 本身的仓库级变更（测试要求整数、唯一、相邻至少差 10；相对顺序变化需更新快照）。
+2. 不用 `complete: true`（`DEPLOYMENT_PERSONA_PREFIX` = 0 上）：官方 cookbook 明确强烈不建议插件使用，它只保留给 `minimal` 预设；会压制 `500`–`10200` 之间所有其他插件指令。
+3. 不用冲突文本覆盖一方安全规则：身份（−1000）、web 内容不可信（2000/2100）、退出码检查（1000/1010）、交付义务（9000/9900）、结构化输出（9900）。
+4. 不抑制 required 上下文：`WORKING_DIRECTORY` = 100、`SUBAGENT_DELEGATION` = 120 中的 `subagent:identity`、`PLUGIN_CLIS` = 220。
+5. 不依赖 `{{cwd}}` 或不属于自己的变量；严格插值未知/无值变量直接抛错。
+6. 不靠插件加载顺序解决同号冲突；给自己的段分配稳定的独立编号。
+7. 不在 `text` 回调里改状态、发消息或启动请求；注册和组装本身不提交 Session 写入。
+8. 不把 section 编号、context 编号、`toolOrder` 混为一谈；不同序列的数字互不相干。
+
+## 6. 验证清单
+
+- 在真实 Session 中检查 `system/message` 事件：首次只追加自己的段；改文本只发替换；卸载只发撤回；未变段不重发。
+- 用真实装配验证预览：`ctx.systemPrompt.assemble({ scope: agent, agent })` + `renderPrompt()`；确认 `AGENTS.md` 等 durable user 消息按来源补入。
+- 对会话中途切换 `append` / `replace`、禁用/启用 MCP server、子 agent 继承三种场景，分别确认已准入段是否被正确撤回。
+- 本仓库：`pnpm run typecheck`、`pnpm test`、`pnpm run test:client`；真机验收 `pnpm run accept`（隔离临时 profile）。
+- 若改动 DSH 一方段（非本插件范围），非平凡 model-visible 变更还需更新 keyless 录制快照并遵循升级指南流程。
+
+## 7. 参考资料
+
+- DSH 源码编号表：`deepseek-harness/packages/core/system-prompt/src/index.ts:191-242`
+- 包参考：`deepseek-harness/packages/core/system-prompt/README.zh.md`
+- 跨包类型：`deepseek-harness/docs/subsystems/system-prompt.zh.md`
+- 官方插件教程：`deepseek-harness/docs/cookbook/contributing-system-messages.zh.md`
+- workspace 指令：`deepseek-harness/packages/context/agent-instructions/README.zh.md`
+- 归属原则：`deepseek-harness/.agents/notes/implemented/architecture/2026-07-05-prompt-variables-and-tool-guidance-ownership.zh.md`
+- 集中稀疏编号决策：`deepseek-harness/.agents/notes/archived/architecture/2026-08-25-sparse-first-party-prompt-section-orders.md`
+- 本插件实现契约：`docs/design.md`、`docs/requirements.md`、`docs/acceptance.md`
