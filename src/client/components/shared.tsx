@@ -6,7 +6,7 @@
  *
  * @module dsh-prompt-scope/client/components/shared
  */
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { getLockSnapshot, ping, subscribeLock } from "../api.ts";
 import type { ApiFailure, ApiResult } from "../api.ts";
@@ -54,6 +54,11 @@ export function useAsync<T>(loader: () => Promise<T>, deps: readonly unknown[]):
 	}, [...deps, revision]);
 	const reload = useCallback(() => setRevision((value) => value + 1), []);
 	return { ...state, reload };
+}
+
+/** 判断明显的绝对路径（前端预检；最终以 Host 校验为准）。 */
+export function isAbsolutePath(value: string): boolean {
+	return value.startsWith("/") || /^[A-Za-z]:[\\/]/u.test(value) || value.startsWith("\\\\");
 }
 
 /** 任意 throw 值的可读文本。 */
@@ -291,10 +296,17 @@ export function Checkbox(props: {
 	label: ReactNode;
 	disabled?: boolean;
 	title?: string;
+	/** 部分选中：显示为不定的第三态（点一下按“全选”处理）。 */
+	indeterminate?: boolean;
 }): ReactNode {
+	const input = useRef<HTMLInputElement>(null);
+	useEffect(() => {
+		if (input.current !== null) input.current.indeterminate = props.indeterminate === true;
+	}, [props.indeterminate]);
 	return (
 		<label className="dps-check" title={props.title}>
 			<input
+				ref={input}
 				type="checkbox"
 				checked={props.checked}
 				disabled={props.disabled === true}

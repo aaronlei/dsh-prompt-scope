@@ -88,8 +88,9 @@ export function normalizeOverrides(raw: Overrides | undefined): Overrides {
 		result.skills = skills;
 	}
 	if (raw.mcp !== undefined && raw.mcp !== null) {
-		const mcp: { servers?: string[]; disabledTools?: Record<string, string[]>; knownTools?: Record<string, string[]> } = {};
+		const mcp: { servers?: string[]; disabled?: string[]; disabledTools?: Record<string, string[]>; knownTools?: Record<string, string[]> } = {};
 		if (raw.mcp.servers !== undefined) mcp.servers = [...raw.mcp.servers];
+		if (raw.mcp.disabled !== undefined) mcp.disabled = [...raw.mcp.disabled];
 		if (raw.mcp.disabledTools !== undefined) mcp.disabledTools = cloneToolMap(raw.mcp.disabledTools);
 		if (raw.mcp.knownTools !== undefined) mcp.knownTools = cloneToolMap(raw.mcp.knownTools);
 		result.mcp = mcp;
@@ -137,9 +138,12 @@ function applyOverrides(target: Overrides, next: Overrides): void {
 	if (next.mcp === undefined || next.mcp === null) return;
 	const hasDisabledTools = target.mcp?.disabledTools !== undefined || next.mcp.disabledTools !== undefined;
 	const hasKnownTools = target.mcp?.knownTools !== undefined || next.mcp.knownTools !== undefined;
-	const mcp: { servers?: string[]; disabledTools?: Record<string, string[]>; knownTools?: Record<string, string[]> } = {};
+	const mcp: { servers?: string[]; disabled?: string[]; disabledTools?: Record<string, string[]>; knownTools?: Record<string, string[]> } = {};
 	const servers = next.mcp.servers ?? target.mcp?.servers;
 	if (servers !== undefined) mcp.servers = [...servers];
+	// server 黑名单与白名单一样是「整份替换」：更具体的层重新声明停用集合。
+	const disabled = next.mcp.disabled ?? target.mcp?.disabled;
+	if (disabled !== undefined) mcp.disabled = [...disabled];
 	if (hasDisabledTools) {
 		mcp.disabledTools = cloneToolMap({ ...target.mcp?.disabledTools, ...next.mcp.disabledTools });
 	}
@@ -181,6 +185,7 @@ export function mergeEffective(input: MergeInput): EffectiveConfig {
 	const hasKnownTools = baseMcp.knownTools !== undefined || overrides.mcp?.knownTools !== undefined;
 	const mcp: McpSelection = {
 		servers: [...(overrides.mcp?.servers ?? baseMcp.servers)],
+		disabled: [...(overrides.mcp?.disabled ?? baseMcp.disabled ?? [])],
 		disabledTools: cloneToolMap({ ...baseMcp.disabledTools, ...overrides.mcp?.disabledTools }),
 		...(hasKnownTools
 			? { knownTools: cloneToolMap({ ...baseMcp.knownTools, ...overrides.mcp?.knownTools }) }

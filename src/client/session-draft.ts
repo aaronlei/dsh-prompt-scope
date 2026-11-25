@@ -9,7 +9,7 @@
  *
  * @module dsh-prompt-scope/client/session-draft
  */
-import type { AgentSession, AgentsFileInfo, EffectiveConfig, McpServerInfo, Overrides, Plan, PreparedSelection, PromptProfile, ScopeLayer, SessionStateResult, SkillSummary } from "./types.ts";
+import type { AgentSession, AgentsFileInfo, EffectiveConfig, McpServerInfo, Overrides, Plan, PreparedSelection, PromptProfile, ScopeLayer, SessionStateResult, SkillRootInfo, SkillSummary } from "./types.ts";
 
 /** 面板加载到的全部数据。 */
 export interface PanelData {
@@ -17,6 +17,8 @@ export interface PanelData {
 	plans: Plan[];
 	prompts: PromptProfile[];
 	skills: SkillSummary[];
+	/** 技能来源表：分组排序取这里（旧版 Host 缺省时为空）。 */
+	sources: SkillRootInfo[];
 	servers: McpServerInfo[];
 	pending: PreparedSelection[];
 	agents: AgentSession[];
@@ -56,7 +58,6 @@ export function draftOf(data: PanelData, previousCwd: string): PanelDraft {
 	const effective: EffectiveConfig | undefined = data.state.effective;
 	const sessionLayer = sessionLayerOf(data.state);
 	const layers = data.state.layers;
-	const appendOverride = sessionLayer?.overrides?.promptAppend;
 	const skillEnabled: Record<string, boolean> = {};
 	for (const skill of data.skills) {
 		const enabledList = effective?.skills.enabled ?? [];
@@ -68,12 +69,15 @@ export function draftOf(data: PanelData, previousCwd: string): PanelDraft {
 	}
 	const serverEnabled: Record<string, boolean> = {};
 	const toolEnabled: Record<string, Record<string, boolean>> = {};
+	const serverWhitelist = effective?.mcp.servers ?? [];
+	const serverBlacklist = new Set(effective?.mcp.disabled ?? []);
 	for (const server of data.servers) {
-		const whitelist = effective?.mcp.servers ?? [];
-		serverEnabled[server.name] = server.enabled ?? (whitelist.length === 0 || whitelist.includes(server.name));
-		const disabled = new Set(effective?.mcp.disabledTools[server.name] ?? []);
+		const serverChecked = !serverBlacklist.has(server.name)
+			&& (serverWhitelist.length === 0 || serverWhitelist.includes(server.name));
+		serverEnabled[server.name] = server.enabled ?? serverChecked;
+		const disabledTools = new Set(effective?.mcp.disabledTools[server.name] ?? []);
 		const perTool: Record<string, boolean> = {};
-		for (const tool of server.tools) perTool[tool.name] = tool.enabled ?? !disabled.has(tool.name);
+		for (const tool of server.tools) perTool[tool.name] = tool.enabled ?? (serverChecked && !disabledTools.has(tool.name));
 		toolEnabled[server.name] = perTool;
 	}
 	const instructionEnabled: Record<string, boolean> = {};
@@ -82,7 +86,9 @@ export function draftOf(data: PanelData, previousCwd: string): PanelDraft {
 		instructionEnabled,
 		// 会话层未绑定时回填合并来源里的能力方案，保存时显式保留当前生效能力方案，避免误清空。
 		planId: sessionLayer === null ? (effective?.sources?.planId ?? "") : (sessionLayer.planId ?? ""),
-		promptAppend: typeof appendOverride === "string" ? appendOverride : "",
+		// 追加文本是三层合并后的结果（不只看会话层），否则工作区/全局层的追加文本
+		// 在面板里会显示为空，用户无法看到当前实际生效的文案。
+		promptAppend: effective?.promptAppend ?? "",
 		skillEnabled,
 		serverEnabled,
 		toolEnabled,
@@ -119,7 +125,111 @@ export function overridesOf(data: PanelData, draft: PanelDraft): Overrides | und
 		for (const [serverName, tools] of Object.entries(data.state.effective?.mcp.disabledTools ?? {})) {
 			if (!data.servers.some((server) => server.name === serverName)) disabledTools[serverName] = tools;
 		}
-		overrides.mcp = { servers: checked, disabledTools };
+		overrides.mcp = mcpOverrideOf(data, checked, disabledTools);
 	}
 	return Object.keys(overrides).length === 0 ? undefined : overrides;
+}
+
+/**
+ * 组装 MCP 覆盖项。
+ *
+ * 勾选集合用 `servers` 白名单表达；一个都不勾选时改用 `disabled` 黑名单——
+ * 空白名单的语义是「不限」，无法表达「全部停用」，这正是此前取消 MCP 保存
+ * 不生效的原因。全部停用时把目录内与既有配置里出现过的 server 都列进去。
+ */
+function mcpOverrideOf(
+	data: PanelData,
+	checked: string[],
+	disabledTools: Record<string, string[]>,
+): NonNullable<Overrides["mcp"]> {
+	if (checked.length > 0) return { servers: checked, disabled: [], disabledTools };
+	const known = new Set<string>(data.servers.map((server) => server.name));
+	for (const name of data.state.effective?.mcp.servers ?? []) known.add(name);
+	for (const name of data.state.effective?.mcp.disabled ?? []) known.add(name);
+	return { servers: [], disabled: [...known], disabledTools };
+}
+
+/** 层合并顺序：从粗到细；与 Host 的三层覆盖累加规则一致。 */
+const LAYER_MERGE_ORDER = ["global", "workspace", "session"] as const;
+
+/** 把一层 overrides 累加到目标（字段级；mcp 的工具映射按 server 合并）。 */
+function applyOverrides(target: Overrides, next: Overrides | undefined): void {
+	if (next === undefined) return;
+	if (next.promptId !== undefined) target.promptId = next.promptId;
+	if (next.promptAppend !== undefined) target.promptAppend = next.promptAppend;
+	if (next.skills !== undefined) target.skills = { ...target.skills, ...next.skills };
+	if (next.agentsMd !== undefined) target.agentsMd = { disabled: [...(next.agentsMd.disabled ?? [])] };
+	if (next.mcp !== undefined) {
+		target.mcp = {
+			...target.mcp,
+			...next.mcp,
+			disabled: next.mcp.disabled ?? target.mcp?.disabled,
+			disabledTools: { ...target.mcp?.disabledTools, ...next.mcp.disabledTools },
+		};
+	}
+}
+
+/**
+ * 按「目标能力方案 + 三层覆盖」重算面板草稿。
+ *
+ * 切换能力方案时使用：保存会写入 `planId` 和未保存的覆盖项，因此预览必须同样把
+ * 三层覆盖（global → workspace → session）叠加到目标方案上——下面每个控件显示的
+ * 就是「点保存后会生效的样子」，用户不用先保存再回看，切回原方案也会恢复。
+ *
+ * @param data - 面板数据。
+ * @param draft - 当前草稿；dirty 字段会作为待提交覆盖参与预览。
+ * @param planId - 目标能力方案；空串表示不绑定。
+ * @returns 更新后的草稿（`planId`、各控件显示值与 dirty 标记保留）。
+ */
+export function previewDraft(data: PanelData, draft: PanelDraft, planId: string): PanelDraft {
+	const plan = planId === "" ? undefined : data.plans.find((candidate) => candidate.id === planId);
+	// 会话层用「保存后会提交的覆盖」：现有覆盖 + 用户未保存的改动。
+	const overrides: Overrides = {};
+	const layers = data.state.layers;
+	const byScope: Record<string, Overrides | undefined> = {
+		global: layers?.global?.overrides,
+		workspace: layers?.workspace?.overrides,
+		session: overridesOf(data, draft),
+	};
+	for (const scope of LAYER_MERGE_ORDER) applyOverrides(overrides, byScope[scope]);
+
+	const baseSkills = plan?.skills ?? { enabled: [], disabled: [] };
+	const skillWhitelist = new Set(overrides.skills?.enabled ?? baseSkills.enabled);
+	const skillBlacklist = new Set(overrides.skills?.disabled ?? baseSkills.disabled);
+	const skillEnabled: Record<string, boolean> = {};
+	for (const skill of data.skills) {
+		skillEnabled[skill.name] = !skillBlacklist.has(skill.name)
+			&& (skillWhitelist.size === 0 || skillWhitelist.has(skill.name));
+	}
+
+	const baseMcp = plan?.mcp ?? { servers: [], disabledTools: {} };
+	const serverWhitelist = overrides.mcp?.servers ?? baseMcp.servers;
+	const serverBlacklist = new Set(overrides.mcp?.disabled ?? baseMcp.disabled ?? []);
+	const disabledTools = { ...baseMcp.disabledTools, ...overrides.mcp?.disabledTools };
+	const serverEnabled: Record<string, boolean> = {};
+	const toolEnabled: Record<string, Record<string, boolean>> = {};
+	for (const server of data.servers) {
+		serverEnabled[server.name] = !serverBlacklist.has(server.name)
+			&& (serverWhitelist.length === 0 || serverWhitelist.includes(server.name));
+		const hidden = new Set(disabledTools[server.name] ?? []);
+		const perTool: Record<string, boolean> = {};
+		for (const tool of server.tools) perTool[tool.name] = !hidden.has(tool.name);
+		toolEnabled[server.name] = perTool;
+	}
+
+	const disabledInstructions = new Set(overrides.agentsMd?.disabled ?? plan?.agentsMd?.disabled ?? []);
+	const instructionEnabled: Record<string, boolean> = {};
+	for (const file of data.instructionFiles) {
+		instructionEnabled[file.displayPath] = !disabledInstructions.has(file.displayPath);
+	}
+
+	return {
+		...draft,
+		planId,
+		promptAppend: overrides.promptAppend ?? "",
+		skillEnabled,
+		serverEnabled,
+		toolEnabled,
+		instructionEnabled,
+	};
 }

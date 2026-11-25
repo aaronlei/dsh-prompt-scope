@@ -5,15 +5,16 @@
  *
  * @module dsh-prompt-scope/runtime/ops
  */
+import { isAbsolute } from "node:path";
+import { resolveDshHome } from "@deepseek-ai/dsh-home-paths";
 import type { Config } from "../config.ts";
 import { OpError, type OpRegistry } from "../http.ts";
-import { hostSkillRoots, skillSourceOrder, skillSourceRoots } from "./host-roots.ts";
+import { hostSkillRoots, skillSourceList, skillSourceOrder, skillSourceRoots } from "./host-roots.ts";
 import { mcpCatalog, previewPrompt, skillsCatalog } from "./inspect.ts";
 import { SessionRuntime } from "./session-runtime.ts";
 import { mergeSkillSourceLabels } from "./settings.ts";
 import type { EffectiveConfigRecord, LayerRecord, OverridesRecord, StoreLike } from "./types.ts";
 import { estimateTokens, isRecord, renderTemplate, workspaceKey } from "./util.ts";
-import { isAbsolute } from "node:path";
 
 /** 运行时 op 依赖。 */
 export interface RuntimeOpDeps {
@@ -104,6 +105,7 @@ function readOverrides(value: unknown): OverridesRecord {
 		if (!isRecord(value.mcp)) throw new OpError("bad-request", "overrides.mcp 必须是对象");
 		output.mcp = {
 			...(value.mcp.servers !== undefined ? { servers: readStringArray(value.mcp.servers, "overrides.mcp.servers") } : {}),
+			...(value.mcp.disabled !== undefined ? { disabled: readStringArray(value.mcp.disabled, "overrides.mcp.disabled") } : {}),
 			...(value.mcp.disabledTools !== undefined
 				? { disabledTools: readStringMap(value.mcp.disabledTools, "overrides.mcp.disabledTools") }
 				: {}),
@@ -269,11 +271,16 @@ export function registerRuntimeOps(registry: OpRegistry, deps: RuntimeOpDeps): v
 		if (sessionId !== undefined && agent === undefined) {
 			throw new OpError("not-found", `会话不在运行中：${sessionId}`);
 		}
+		// 无会话（配置页）时必须给一个中性解析根：`dsh web` 的进程 cwd 是用户的启动目录，
+		// 按它解析项目级来源会把用户主目录当成仓库根，把 `~/.agents/skills` 的技能错标成
+		// `project-agents`（user-agents 因 rank 更低而显示「没有技能」）。默认取 `$DSH_HOME`，
+		// 它下面通常没有 `.agents/skills`；需要核查项目级技能时由调用方显式传 cwd。
 		const cwd = agent !== undefined
 			? runtime.cwdOf(agent)
-			: (readString(args, "cwd", { max: 4096, allowAbsolutePath: true }) ?? process.cwd());
+			: (readString(args, "cwd", { max: 4096, allowAbsolutePath: true }) ?? resolveDshHome());
 		const items = await skillsCatalog(runtime, agent, cwd);
-		return { items, cwd };
+		// 技能列表按来源分组展示：组顺序与组说明都取自同一张来源表。
+		return { items, cwd, sources: skillSourceList() };
 	});
 
 	registry.register("catalog.mcp", async (args) => {

@@ -98,6 +98,12 @@ body[data-ds-dark-theme] .dps-root {
 .dps-emptyHint { display: block; margin-top: 4px; font-size: 12px; color: var(--dps-faint); }
 
 .dps-card { border: 1px solid var(--dps-border); border-radius: var(--dps-radius-lg); background: var(--dps-surface); }
+/* 当前有技能的来源：主色（蓝）高亮边框，与 DSH 的选中态一致。 */
+.dps-sourceCardActive {
+	border-color: color-mix(in srgb, var(--dps-primary) 60%, var(--dps-border));
+	box-shadow: 0 0 0 1px color-mix(in srgb, var(--dps-primary) 25%, transparent);
+}
+.dps-skillPath { font-size: 11px; word-break: break-all; }
 .dps-cardHead {
 	display: flex; gap: 10px; align-items: center; justify-content: space-between;
 	padding: 12px 14px; border-bottom: 1px solid var(--dps-border);
@@ -166,6 +172,18 @@ body[data-ds-dark-theme] .dps-root {
 }
 .dps-checkGrid { display: flex; flex-direction: column; gap: 4px; max-height: 240px; overflow: auto; padding: 8px; border: 1px solid var(--dps-border); border-radius: var(--dps-radius); background: var(--dps-surface-2); }
 .dps-checkGrid .dps-check { padding: 2px 0; }
+
+/* 技能分组（按来源）：组头是整组全选/取消，配置页在组头下方展示来源说明。 */
+.dps-skillGroups {
+	display: flex; flex-direction: column; gap: 10px; max-height: 320px; overflow: auto;
+	padding: 8px; border: 1px solid var(--dps-border); border-radius: var(--dps-radius); background: var(--dps-surface-2);
+}
+.dps-skillGroup { display: flex; flex-direction: column; gap: 4px; }
+.dps-skillGroupHead { display: flex; flex-direction: column; gap: 2px; padding-bottom: 4px; border-bottom: 1px dashed var(--dps-border); }
+.dps-skillGroupTitle { display: inline-flex; gap: 6px; align-items: baseline; font-weight: 600; }
+.dps-skillGroupHint { margin-left: 21px; font-size: 12px; color: var(--dps-faint); line-height: 1.45; }
+.dps-skillGroupBody { display: flex; flex-direction: column; gap: 4px; padding: 2px 0 2px 21px; }
+.dps-skillGroupBody .dps-check { padding: 1px 0; }
 
 /* --- 表格 ----------------------------------------------------------------- */
 .dps-tableWrap { overflow: auto; border: 1px solid var(--dps-border); border-radius: var(--dps-radius); }

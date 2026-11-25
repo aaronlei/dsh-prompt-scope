@@ -37,9 +37,11 @@ export interface SkillSelection {
 	disabled: string[];
 }
 
-/** MCP 名单：`servers` 非空=白名单；`disabledTools` 按 server 隐藏原始工具名。 */
+/** MCP 名单：`servers` 非空=白名单；`disabled` 为 server 黑名单且优先；`disabledTools` 按 server 隐藏原始工具名。 */
 export interface McpSelection {
 	servers: string[];
+	/** server 级黑名单：命中即整台停用，优先于 `servers` 白名单。 */
+	disabled?: string[];
 	disabledTools: Record<string, string[]>;
 	/** server → 已确认过的工具名；不在其中的新工具默认隐藏（FR-2）。默认省略。 */
 	knownTools?: Record<string, string[]>;
@@ -75,6 +77,7 @@ export interface Overrides {
 	};
 	mcp?: {
 		servers?: string[];
+		disabled?: string[];
 		disabledTools?: Record<string, string[]>;
 		knownTools?: Record<string, string[]>;
 	};
@@ -160,6 +163,7 @@ export interface PlanInput {
 	};
 	mcp?: {
 		servers?: string[];
+		disabled?: string[];
 		disabledTools?: Record<string, string[]>;
 		knownTools?: Record<string, string[]>;
 	};

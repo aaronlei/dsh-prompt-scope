@@ -20,7 +20,7 @@ import type {
 const EMPTY_SKILLS: SkillSelection = { enabled: [], disabled: [] };
 
 /** 空 MCP 名单。 */
-const EMPTY_MCP: McpSelection = { servers: [], disabledTools: {} };
+const EMPTY_MCP: McpSelection = { servers: [], disabled: [], disabledTools: {} };
 
 /** 空指令文件禁用名单。 */
 const EMPTY_AGENTS_MD: AgentsMdSelection = { disabled: [] };
@@ -96,6 +96,7 @@ function applyOverrides(target: OverridesRecord, next: OverridesRecord | undefin
 		target.mcp = {
 			...target.mcp,
 			...next.mcp,
+			disabled: next.mcp.disabled ?? target.mcp?.disabled,
 			disabledTools: { ...target.mcp?.disabledTools, ...next.mcp.disabledTools },
 			knownTools: { ...target.mcp?.knownTools, ...next.mcp.knownTools },
 		};
@@ -110,10 +111,11 @@ function mergeSkills(base: SkillSelection, override: Partial<SkillSelection> | u
 	};
 }
 
-/** 合并 MCP 名单：数组整体替换，工具映射按 server 合并。 */
+/** 合并 MCP 名单：白名单/黑名单整体替换，工具映射按 server 合并。 */
 function mergeMcp(base: McpSelection, override: Partial<McpSelection> | undefined): McpSelection {
 	return {
 		servers: override?.servers ?? base.servers,
+		disabled: override?.disabled ?? base.disabled,
 		disabledTools: { ...base.disabledTools, ...override?.disabledTools },
 		...(base.knownTools !== undefined || override?.knownTools !== undefined
 			? { knownTools: { ...base.knownTools, ...override?.knownTools } }
@@ -128,8 +130,14 @@ export function isSkillEnabled(skills: SkillSelection, name: string): boolean {
 	return true;
 }
 
-/** MCP server 是否启用。 */
+/**
+ * MCP server 是否启用。
+ *
+ * 语义：`disabled` 黑名单优先；`servers` 非空时只允许白名单内成员；两者都没有记录时
+ * 默认全部启用。空的白名单表示「不限」，因此「全部禁用」必须通过 `disabled` 表达。
+ */
 export function isMcpServerEnabled(mcp: McpSelection, server: string): boolean {
+	if (mcp.disabled?.includes(server) === true) return false;
 	if (mcp.servers.length > 0 && !mcp.servers.includes(server)) return false;
 	return true;
 }

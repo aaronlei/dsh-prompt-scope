@@ -8,7 +8,7 @@
  * @module dsh-prompt-scope/client/api
  */
 import { API_URL } from "./consts.ts";
-import type { AgentSession, AgentsFileInfo, EffectiveConfig, LayerSetInput, McpCatalogInfo, McpServerInfo, OverviewInfo, PingInfo, Plan, PlanSaveInput, PreparedSelection, PreviewResult, PromptCreateInput, PromptPatch, PromptProfile, ScopeKind, ScopeLayer, SessionSetInput, SessionStateResult, SkillSourcesInfo, SkillSourcesSaveInput, SkillSourcesSaveResult, SkillSummary, TrashEntry } from "./types.ts";
+import type { AgentSession, AgentsFileInfo, EffectiveConfig, LayerSetInput, McpCatalogInfo, McpServerInfo, OverviewInfo, PingInfo, Plan, PlanSaveInput, PreparedSelection, PreviewResult, PromptCreateInput, PromptPatch, PromptProfile, ScopeKind, ScopeLayer, SessionSetInput, SessionStateResult, SkillCatalogInfo, SkillSourcesInfo, SkillSourcesSaveInput, SkillSourcesSaveResult, TrashEntry } from "./types.ts";
 
 /** 统一失败结构。 */
 export interface ApiFailure {
@@ -233,8 +233,12 @@ export const settings = {
 
 /** 能力目录。 */
 export const catalog = {
-	skills(sessionId?: string): Promise<ApiResult<{ items: SkillSummary[]; cwd?: string }>> {
-		return postOp("catalog.skills", sessionId === undefined ? {} : { sessionId });
+	/** 技能目录：有会话按会话 cwd 解析；配置页可传 cwd 核查项目级来源，缺省用 Host 的中性根。 */
+	skills(sessionId?: string, cwd?: string): Promise<ApiResult<SkillCatalogInfo>> {
+		const payload: Record<string, unknown> = {};
+		if (sessionId !== undefined) payload.sessionId = sessionId;
+		if (cwd !== undefined) payload.cwd = cwd;
+		return postOp("catalog.skills", payload);
 	},
 	mcp(sessionId?: string): Promise<ApiResult<McpCatalogInfo>> {
 		return postOp("catalog.mcp", sessionId === undefined ? {} : { sessionId });

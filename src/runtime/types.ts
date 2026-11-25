@@ -38,6 +38,8 @@ export interface SkillSelection {
 export interface McpSelection {
 	/** 非空 = 白名单（只启用这些 server）。 */
 	servers: string[];
+	/** server 级黑名单：命中即整台停用，优先于 `servers` 白名单。 */
+	disabled?: string[];
 	/** server → 被隐藏的工具原始名。 */
 	disabledTools: Record<string, string[]>;
 	/** server → 已确认过的工具原始名（不在其中的新工具默认隐藏）。 */

@@ -1,8 +1,8 @@
 # 实现设计（契约文档）
 
-> 本文是实现期对 `docs/requirements.md` 的落地契约：数据模型、作用域合并、Host scoped 机制、
+> 本文是 `docs/requirements.md` 的落地契约：数据模型、作用域合并、Host scoped 机制、
 > HTTP API、Client 插槽与文件分工。实现以本文为准；与需求书冲突时以需求书的原则为准并在 PR 中说明。
-> 目标运行时：DSH **0.2.2-rc.3**（安装版）web profile，Node 26。
+> 目标运行时：DSH **>=0.2.2-rc.3 <0.3.0**（验收基线 0.2.3-alpha.2 安装版）web profile，Node ≥ 22。
 
 ## 0. 术语
 
@@ -59,6 +59,7 @@ interface Plan {
   }
   mcp: {
     servers: string[]          // 非空 = 白名单（只启用这些 server）；空 = 全部启用
+    disabled: string[]         // server 黑名单，优先于 servers；空 = 没有额外停用
     disabledTools: Record<string, string[]>  // server → 被隐藏的工具名（原始名）
     knownTools?: Record<string, string[]>    // server → 已确认过的工具名；不在其中的新工具默认隐藏
   }
@@ -84,6 +85,7 @@ interface Overrides {
   skills?: { enabled?: string[]; disabled?: string[] }
   mcp?: {
     servers?: string[]
+    disabled?: string[]
     disabledTools?: Record<string, string[]>
     knownTools?: Record<string, string[]>   // 同上，逐字段覆盖
   }
@@ -95,14 +97,18 @@ interface EffectiveConfig {
   promptMode: 'append' | 'replace'   // 来自档案；无档案时 config.promptMode
   promptAppend: string
   skills: { enabled: string[]; disabled: string[] }
-  mcp: { servers: string[]; disabledTools: Record<string, string[]> }
+  mcp: {
+    servers: string[]
+    disabled: string[]
+    disabledTools: Record<string, string[]>
+  }
   sources: { planId: string | null; sessionLayer: boolean; workspaceLayer: boolean; globalLayer: boolean }
 }
 
 /** 用户级技能来源设置（settings.json；全局，不属于会话层）。 */
 interface SkillSettings {
-  openaiSkills: boolean        // 覆盖 config.openaiSkills
   skillRoots: string[]         // 用户追加的绝对路径根（追加到 config.extraSkillRoots）
+  agentsRoots: string[]        // 追加的指令文件目录（读取顶层 AGENTS.md / CLAUDE.md）
   disabledSkillSources: string[] // 覆盖 config.disabledSkillSources
   updatedAt: string
 }
@@ -110,7 +116,9 @@ interface SkillSettings {
 
 合并规则：**session > workspace > global**，先取最具体层存在的字段（整对象替换，不深合并），
 未提供的字段继续向上一层取；`overrides` 按字段粒度覆盖能力方案。array 字段整体替换，不做并集。
-最终生效技能 = `enabled` 白名单（若空则全集）减去 `disabled`；MCP 同理。
+最终生效技能 = `enabled` 白名单（若空则全集）减去 `disabled`；MCP server 同理：
+`servers` 白名单（若空则全集）减去 `disabled`。因为空白名单表示「不限」，**「停用全部 MCP」只能用
+`disabled` 黑名单表达**，不能写成 `servers: []`。
 
 ### 2.1 黑白名单的编辑约束
 
@@ -124,6 +132,10 @@ interface SkillSettings {
 - 同一技能名同时出现在 `enabled` 与 `disabled` 时，`validateSkillOverride` 直接报 `bad-request`。
   这类写入必然是笔误，`disabled` 恒优先会让它静默生效，看起来配了其实没配。
 - 会话面板（`session-draft.ts`）本来就按 `whitelistMode` 二选一，不产出混用名单。
+- MCP server 名单同一规则：勾选集合用 `servers` 白名单表达；**一个都不勾选时改写成
+  `disabled` 黑名单**（目录内与既有配置里出现过的 server 全部列出），否则空白名单会被当成
+  「全部启用」，表现为「取消 MCP 保存不生效」。
+- 同一 server 不能同时出现在 `servers` 与 `disabled`（`validateMcpOverride` 报 `bad-request`）。
 
 ## 3. 存储布局
 
@@ -159,12 +171,11 @@ MCP 做会话级过滤（见 §4 的 MCP 过滤项）。
 persona 等），可以整体增减。本插件注册在 **agent scope**，只做会话级减法与提示词叠加，不装载插件、
 不新增工具/技能/MCP。两者可以同时使用，边界如下：
 
-- **技能**：本插件 mask provider 的 `list()` 用 `ctx.skills.snapshot({ cwd })`（不带 scope）只观察
-  global 层，并在 agent 层返回同名 mask 候选；按 registry 的「最具体层同名覆盖」规则，它能覆盖
-  global 层和 preset 层的同名技能。但 **preset 内 skill-filesystem 独有的技能**（例如 preset
-  `customSkillDirs` 里的 `dsh-doc`、`~/.dsh/skills` 下的技能）不在本插件的目录接口与 OpenAI
-  扫描范围内，因此面板看不到、也无法按会话禁用。`~/.agents/skills` 等两侧都会发现的目录，
-  本插件以 agent 层补充候选参与合并，禁用 mask 有效。
+- **技能**：本插件 mask provider 的 `list()` 用 `ctx.skills.snapshot({ cwd, scope: scopeParentOf(agent) })`
+  读父 scope（global + 预设层），并在 agent 层返回同名 mask 候选；按 registry 的「最具体层同名覆盖」
+  规则，它能覆盖 global 与预设层的同名技能。因此预设 `customSkillDirs`（如 `dsh-doc`）、`~/.dsh/skills`
+  与内置 `bundled` 技能都能在面板列出并按会话开关。没有活跃会话时（配置页）按默认预设的 scope 读取；
+  解析根默认 `$DSH_HOME`，避免把 `dsh web` 的启动目录当项目根。
 - **提示词**：append 模式与官方预设的 persona 段共存；本插件提示词档案为 `replace` 时，
   assemble 过滤会移除 `deployment:persona-prefix` / `deployment:persona-suffix`，即覆盖官方预设的人设段。
 - **MCP**：只过滤当前 profile/preset 已注册的 server/工具/instructions；不能新增 MCP 连接，
@@ -183,12 +194,12 @@ persona 等），可以整体增减。本插件注册在 **agent scope**，只�
    `system-prompt/change`）。`mode=replace` 时另注册 shadower：与宿主 persona 段同名的空段（仅
    当档案声明 replace 时）；waterfall 对同名段也置空兜底，不删除名字，以保证已准入指令被撤回。
 3. **技能**：`scope.ctx.skills.registerProvider()` 返回的 provider 负责两件事：
-   - **mask**：`list()` 调用 `skills.snapshot({ cwd })`（不带 scope，读 global 层）取宿主候选，
-     对被禁用技能返回同名 candidate 但 `invocation` 置 false，其余不返回；
-   - **OpenAI 标准目录补充**：`src/runtime/openai-skills.ts` 扫描
-     `$HOME/.agents/skills`、`${CODEX_HOME:-~/.codex}/skills`、cwd 向上到仓库根的 `.agents/skills`、
-     POSIX `/etc/codex/skills` 与 `extraSkillRoots`，把宿主未发现的技能作为候选返回
-     （source=`openai-*`，rank 按项目/自定义/用户/管理分层），`get()` 读取 SKILL.md 正文。
+   - **mask**：`list()` 调用 `skills.snapshot({ cwd, scope: scopeParentOf(agent) })` 读父 scope
+     （global + 预设层）取宿主候选，对被禁用技能返回同名 candidate 但 `invocation` 置 false，
+     其余不返回；
+   - **补充发现**：`src/runtime/openai-skills.ts` 扫描 cwd 向上到仓库根每层的 `.agents/skills`
+     与配置的 `extraSkillRoots`，把宿主未发现的技能作为候选返回
+     （source=`openai-project` / `openai-custom`，rank 分别为 150 / 400），`get()` 读取 SKILL.md 正文。
      被禁用的补充技能同样返回 invocation=false 的 mask 版本；与宿主同名时以宿主为准。
    效果：`dsh-tool-skill` 的目录、`skill` 工具、`/` 菜单三处同时过滤/呈现（都以 invocation 为准）。
    provider 在 `list()` 内实时读会话状态，对话中变更下一轮即生效；目录扫描有 2s 缓存。
@@ -202,6 +213,10 @@ persona 等），可以整体增减。本插件注册在 **agent scope**，只�
      （server 级关闭或工具级未勾选；server 新工具默认不勾选 → 隐藏）；
    - persona 段：档案 mode=replace 时同样置空 `deployment:persona-prefix` / `deployment:persona-suffix`。
    兜底：`scope.ctx.tools.guard()` 对禁用 MCP 工具的调用返回拒绝原因（防幻觉调用）。
+   deny 名单与目录都按 agent 的**父 scope**（global + 预设层）视图计算，不传 `tools.definitions(agent)`
+   ——agent 对象正是本插件注册的 agent scope key，传它会把插件自己的 restrict 读回来，导致被禁工具
+   从目录消失、恢复启用时算不出要撤销的限制。restrict 的注册/移除会同步触发 `tools/change`，
+   `refresh()` 用重入防护避免嵌套刷新，并先更新签名再移除旧限制。
 5. **预览**：路由处理器内 `ctx.systemPrompt.assemble({ agent, scope: agent })` 取**真实装配**再叠加
    本插件段落状态，返回 sections（name/order/source/text/chars/tokens）+ 渲染全文。
 6. **生命周期**：scope 与 `agent/disposed` 绑定；插件卸载时全部 dispose（`ctx.effect` 兜底）。
@@ -215,14 +230,16 @@ persona 等），可以整体增减。本插件注册在 **agent scope**，只�
    `effective`。`session.prepare` 的 pending 记录只在顶层会话创建时消费，避免同 cwd 的子 agent
    误领用户为新建对话准备的选择。
 
-技能目录（OpenAI Agent Skills 约定）：`$HOME/.agents/skills`、`${CODEX_HOME:-~/.codex}/skills`、
-cwd 向上到仓库根的 `.agents/skills`、POSIX `/etc/codex/skills`、配置 `extraSkillRoots`；
-每个技能为 `<name>/SKILL.md` 或平铺 `<name>.md`，frontmatter 需 `name` + `description`。
+补充发现（OpenAI Agent Skills 约定）：cwd 向上到仓库根每层的 `.agents/skills` 与配置的
+`extraSkillRoots`；每个技能为 `<name>/SKILL.md` 或平铺 `<name>.md`，frontmatter 需
+`name` + `description`。DSH 已覆盖的根（`~/.agents/skills`、`$DSH_HOME/skills`、预设
+`customSkillDirs`、`bundled`）不重复扫描，通过父 scope 读取。
 
 MCP server 发现：从装配 sections `mcp:<server>` ∪ 当前工具名 `mcp__<server>__<tool>` 推断 server
 集合；工具原始名取 public 名的后缀。若 profile 未配置任何 MCP server，面板显示空并给出说明。
 
-技能目录：`ctx.skills.snapshot({ cwd, scope: agent })` 返回 name/description/source/provider/path。
+技能目录：`ctx.skills.snapshot({ cwd, scope: scopeParentOf(agent) })` 返回
+name/description/source/provider/path（父 scope 覆盖 global + 预设层，且不含本插件的 mask provider）。
 
 ## 5. HTTP API
 
@@ -256,9 +273,9 @@ HTTP 200 承载业务错误，400=非法请求，500=内部错误。所有 op �
 | | `session.prepare` | `{ cwd, planId?, overrides? }` | `{ item: PendingSelection }`（新建会话前选择，agent 创建时按 cwd 消费一次） |
 | | `session.pending` | — | `{ items: PendingSelection[] }` |
 | 设置 | `settings.get` | — | `{ deployment, settings, effective, builtinRoots, knownSources }`：部署配置、用户设置、生效值、内置根与来源候选 |
-| | `settings.save` | `{ openaiSkills, skillRoots, disabledSkillSources }` | `{ settings, effective }`：校验绝对路径/存在的目录/来源标签后写入 `settings.json`，并热失效技能目录 |
-| 能力 | `catalog.skills` | `{ sessionId?, cwd? }` | `{ items: SkillSummary[] }` |
-| | `catalog.mcp` | `{ sessionId? }` | `{ servers: [{ name, enabled, tools: [{ name, publicName, enabled }] }] }` |
+| | `settings.save` | `{ skillRoots?, agentsRoots?, disabledSkillSources }` | `{ settings, effective }`：按字段部分更新；校验绝对路径/存在的目录/来源标签后写入 `settings.json`，并热失效技能目录 |
+| 能力 | `catalog.skills` | `{ sessionId?, cwd? }` | `{ items: SkillSummary[], sources: SkillRootInfo[], cwd? }`（`sources` 按 rank 升序，供技能分组排序与组说明；有会话时按会话 cwd，无会话时按默认 Agent 预设的 scope 读取；未显式传 `cwd` 时用中性根 `$DSH_HOME`，不把 `dsh web` 的启动目录当项目根） |
+| | `catalog.mcp` | `{ sessionId? }` | `{ servers: [{ name, enabled, tools: [{ name, publicName, enabled }] }] }`：按 agent 的父 scope（预设层）列工具，含本会话已禁用的工具（`enabled=false`），便于重新勾选 |
 | 回收站 | `trash.list` / `trash.restore` / `trash.clear` | — / `{ ref }` / — | items / item / ok |
 | 数据 | `data.purge` | `{ confirm: 'DELETE' }` | `{ ok }` |
 
@@ -270,32 +287,28 @@ HTTP 200 承载业务错误，400=非法请求，500=内部错误。所有 op �
 
 1. `plugins.bundle.config`（key `prompt-scope`）：插件卡片页直接提供**完整管理界面**——
    概览条 + **提示词库 / 能力方案 / 作用域 / 技能来源** 四页签；summary 是列表里的一句话简介。
-   不再注册 `settings.section`，避免多一层设置弹层入口。「技能来源」是全局设置页：
-   用户追加根、按来源排除；保存后热失效目录，不改变官方 Agent 预设的扫描根。
+   不注册 `settings.section`。「技能来源」是全局设置页，管理补充发现的根与来源可见性。
 
-   「DSH 提供的来源」区把每个来源的**符号写法**与**当前环境的真实目录**并列显示，
-   由 `src/runtime/host-roots.ts` 解析：`~/.agents/skills` 与 `$DSH_HOME/skills` 走
-   `dsh-home-paths` 自己的优先级（显式配置 > 环境变量 > `~/` 默认），`custom` 解析
-   `@deepseek-ai/dsh-agent-preset` 包内的 `skills/`，`bundled` 只认 `$DSH_BUNDLED_SKILL_DIR`。
-   解析不出来时给出原因而不是猜一个路径；目录存在与否也一并标注。
+   来源视图是一张表（`skillSourceRoots()`），按 rank 升序：每行给出 rank、标签、符号位置、
+   真实目录或解析原因、归属（DSH 扫描 / 本插件补充）、当前发现的技能数；当前有技能来自某个来源时
+   用主色（蓝）边框高亮整张卡片。每张卡片可展开查看该来源的全部技能及其真实路径（默认折叠），
+   顶部显示「已发现 N 个技能 / M 个来源」。`bundled` 由 `$DSH_BUNDLED_SKILL_DIR` 与各插件包内置
+   assets 组成，没有单一目录，按技能清单里的真实路径核对；解析不出来的来源给出原因而不是猜路径。
 
-   来源列表合并为**一张表**（`skillSourceRoots()`），按 rank 升序排列，每行给出
-   rank、标签、符号位置、真实目录或无法解析的原因、归属（DSH 扫描 / 本插件补充）、
-   当前是否真有技能来自它，并直接带排除勾选框。两处原本是「只读展示」与「只有标签名」
-   两张表，合并后同一行既能看位置又能排除。
+   rank 取自 DSH 源码：`skill-filesystem` 的 100/200/300/400/500、`dsh-skill` 的 `RUNTIME_RANK`=250
+   与 `BUNDLED_SKILL_RANK`=600；本插件补充的 `openai-project`(150)、`openai-custom`(400) 插在
+   语义最接近的档位之间。项目级来源（`project-dsh` / `project-agents` / `openai-project`）随会话
+   cwd 变化；配置页没有会话时按中性根 `$DSH_HOME` 解析，可在能力方案编辑器填写「项目级技能解析
+   目录」按工作区核查。
 
-   rank 取自 DSH 源码：`skill-filesystem` 的 100/200/300/400/500、`dsh-skill` 的
-   `RUNTIME_RANK`=250 与 `BUNDLED_SKILL_RANK`=600。`runtime` 属于 DSH 的进程内注册通道，
-   同样算作 DSH 提供的来源。本插件补充的 `openai-project`(150)、`openai-custom`(400)
-   插在语义最接近的档位之间。
+   能力方案编辑器里技能按来源分组展示（组标题与来源页同一套 rank），组头可一键全选/取消，组说明
+   取自来源表的 `note`。
 
-   项目级来源（`project-dsh` / `project-agents` / `openai-project`）无法在服务端给出固定
-   绝对路径——它们随会话 cwd 变化——因此写候选写法并注明「运行时解析」；`runtime` 如实
-   写明没有对应磁盘目录。
 2. `conversation.input.left`（id `prompt-scope`）：输入框工具栏按钮，切换会话抽屉。
 3. `shell.overlay`（id `prompt-scope`）：会话抽屉本体（root 级 frame-wide floating layer，
    `position: fixed` 相对视口，不受 composer 祖先 containing block 裁剪）——当前能力方案、
-   提示词切换、skills 勾选、MCP server/工具勾选、预览、恢复默认；遮罩/Esc 关闭。
+   提示词切换、技能勾选（按来源分组，组头全选/取消）、MCP server/工具勾选、预览、恢复默认；
+   切换能力方案时下方配置立即按「目标方案 + 三层覆盖」预览，保存后结果与预览一致；遮罩/Esc 关闭。
    首次打开时若该会话无 layer，提示选择能力方案或使用默认。
 4. 插件显示元数据：`locale/{zh,en}.json` 的 `meta.title/description` + `icon.svg`，
    由宿主 `plugin-inventory` 读取并本地化。
@@ -304,17 +317,19 @@ UI 只用 baseline 模块：`react`、`@deepseek-ai/dsh-client-ui-primitives`（
 样式用内联 style/CSS 字符串注入（factory 内），不依赖构建期 CSS 管线。中英文 locale 跟随
 `@deepseek-ai/dsh-client-locale`（`ctx.locale.register(NS, {zh,en})`）。所有文案走 `t()`。
 
-## 7. 文件分工（写作用域）
+## 7. 代码结构（职责边界）
 
-| 归属 | 文件 |
+| 目录 / 文件 | 职责 |
 |---|---|
-| Lead | `src/index.ts`、`src/config.ts`、`src/http.ts`、`src/storage.ts`、`src/runtime/**`（scoped 机制）、`src/merge.ts`、`src/assemble.ts`、`docs/design.md` |
-| store-dev | `src/store/**`、`src/ops/**`、`test/store.test.mjs`、`test/merge.test.mjs` |
-| client-dev | `src/client/**`、`scripts/verify-client.mjs`、`test/client-contract.test.mjs` |
-| qa-dev | `test/manifest.test.mjs`（可改）、`scripts/acceptance/**`、`docs/acceptance.md` |
+| `src/index.ts`、`src/config.ts`、`src/http.ts`、`src/storage.ts` | 插件装配、配置校验、管理路由分发与数据目录 |
+| `src/runtime/**` | SessionRuntime（agent scope 注册、提示词/技能/MCP 过滤）、op 注册、技能来源表与补充发现、装配预览 |
+| `src/store/**`、`src/ops/**` | 数据模型与校验、文件存储、CRUD op |
+| `src/client/**` | Web Client 槽位与组件、locale、样式、会话草稿推导、技能分组 |
+| `scripts/verify-client.mjs`、`scripts/acceptance/**` | Client 产物契约校验与真机验收 |
+| `test/**` | 单元与契约测试 |
 
-接口边界：`src/store/**` 导出纯函数式 store（构造时给 dataDir/config），`src/ops/**` 导出
-`registerOps(registry)` 把 op handler 注册进路由；Lead 的 `http.ts` 负责分发与门禁。
+接口边界：`src/store/**` 导出纯函数式 store（构造时给 dataDir/config）；`src/ops/**` 只做入参校验与
+store 调用；`src/runtime/**` 通过结构化 `StoreLike` 接口读数据，不 import 存储实现。
 
 ## 8. 硬性约束（来自需求书）
 

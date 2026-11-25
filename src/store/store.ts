@@ -118,6 +118,7 @@ function isPlan(value: unknown): value is Plan {
 		&& (value.deletedAt === undefined || typeof value.deletedAt === "string")
 		&& isPlainObject(skills) && isStringArray(skills.enabled) && isStringArray(skills.disabled)
 		&& isPlainObject(mcp) && isStringArray(mcp.servers) && isToolMap(mcp.disabledTools)
+		&& (mcp.disabled === undefined || isStringArray(mcp.disabled))
 		&& (mcp.knownTools === undefined || isToolMap(mcp.knownTools));
 }
 
@@ -158,10 +159,15 @@ function layerScopeOf(filename: string): Scope | undefined {
 /** 构建能力方案的 MCP 名单：`knownTools` 无输入时省略该键（默认 {} 语义）。 */
 function toMcpSelection(
 	servers: readonly string[],
+	disabled: readonly string[] | undefined,
 	disabledTools: Record<string, string[]> | undefined,
 	knownTools: Record<string, string[]> | undefined,
 ): Plan["mcp"] {
-	const mcp: Plan["mcp"] = { servers: [...servers], disabledTools: cloneToolMap(disabledTools) };
+	const mcp: Plan["mcp"] = {
+		servers: [...servers],
+		disabled: [...(disabled ?? [])],
+		disabledTools: cloneToolMap(disabledTools),
+	};
 	if (knownTools !== undefined) mcp.knownTools = cloneToolMap(knownTools);
 	return mcp;
 }
@@ -354,7 +360,7 @@ export class PromptScopeStore {
 			enabled: [...(clean.skills?.enabled ?? [])],
 			disabled: [...(clean.skills?.disabled ?? [])],
 		};
-		const mcp = toMcpSelection(clean.mcp?.servers ?? [], clean.mcp?.disabledTools, clean.mcp?.knownTools);
+		const mcp = toMcpSelection(clean.mcp?.servers ?? [], clean.mcp?.disabled, clean.mcp?.disabledTools, clean.mcp?.knownTools);
 		if (clean.id !== undefined) {
 			const existing = this.getPlan(clean.id);
 			const item: Plan = {
@@ -785,7 +791,7 @@ export class PromptScopeStore {
 			description: clean.description ?? "",
 			promptId: clean.promptId ?? null,
 			skills: { enabled: [...(clean.skills?.enabled ?? [])], disabled: [...(clean.skills?.disabled ?? [])] },
-			mcp: toMcpSelection(clean.mcp?.servers ?? [], clean.mcp?.disabledTools, clean.mcp?.knownTools),
+			mcp: toMcpSelection(clean.mcp?.servers ?? [], clean.mcp?.disabled, clean.mcp?.disabledTools, clean.mcp?.knownTools),
 			createdAt: raw.createdAt,
 			updatedAt: nowIso(),
 		};

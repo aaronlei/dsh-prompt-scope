@@ -7,7 +7,7 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { draftOf, overridesOf } from "../src/client/session-draft.ts";
+import { draftOf, overridesOf, previewDraft } from "../src/client/session-draft.ts";
 
 /** 构造生效配置。 */
 function effective(overrides = {}) {
@@ -34,16 +34,31 @@ function layer(overrides, planId = null) {
 }
 
 /** 构造面板数据。 */
-function panelData({ state, skills = [], servers = [], instructionFiles = [] } = {}) {
+function panelData({ state, skills = [], servers = [], instructionFiles = [], plans = [], sources = [] } = {}) {
 	return {
 		state: state ?? { active: true, effective: effective() },
-		plans: [],
+		plans,
 		prompts: [],
 		skills,
+		sources,
 		servers,
 		pending: [],
 		agents: [],
 		instructionFiles,
+	};
+}
+
+/** 构造一套能力方案。 */
+function plan(id, { skills = { enabled: [], disabled: [] }, mcp = { servers: [], disabledTools: {} } } = {}) {
+	return {
+		id,
+		name: id,
+		description: "",
+		promptId: null,
+		skills,
+		mcp,
+		createdAt: "2026-01-01T00:00:00.000Z",
+		updatedAt: "2026-01-01T00:00:00.000Z",
 	};
 }
 
@@ -191,4 +206,133 @@ test("agentsMd: 未改动时不写 agentsMd，保留既有覆盖", () => {
 	// 会话层是整份替换：未改动时应把既有 agentsMd 原样带回，而不是抹掉。
 	const result = overridesOf(data, draftOf(data, ""));
 	assert.deepEqual(result?.agentsMd, { disabled: ["AGENTS.md"] }, "既有禁用名单应被保留");
+});
+
+test("previewDraft: 切换能力方案后技能/MCP 立即按目标方案显示，切回恢复", () => {
+	const data = panelData({
+		plans: [plan("plan-white", {
+			skills: { enabled: ["a"], disabled: [] },
+			mcp: { servers: ["dw"], disabledTools: {} },
+		})],
+		skills: [{ name: "a" }, { name: "b" }],
+		servers: [
+			{ name: "dw", tools: [{ name: "query" }] },
+			{ name: "github", tools: [{ name: "list" }] },
+		],
+	});
+	const before = draftOf(data, "");
+	assert.equal(before.planId, "");
+	assert.equal(before.skillEnabled.b, true, "未绑定方案时默认全部启用");
+	assert.equal(before.serverEnabled.github, true);
+
+	const preview = previewDraft(data, before, "plan-white");
+	assert.equal(preview.planId, "plan-white");
+	assert.equal(preview.skillEnabled.a, true);
+	assert.equal(preview.skillEnabled.b, false, "白名单外的技能应显示为未启用");
+	assert.equal(preview.serverEnabled.dw, true);
+	assert.equal(preview.serverEnabled.github, false, "白名单外的 server 应显示为停用");
+	assert.equal(preview.toolEnabled.dw.query, true);
+
+	const back = previewDraft(data, preview, "");
+	assert.equal(back.skillEnabled.b, true, "切回不绑定应恢复默认");
+	assert.equal(back.serverEnabled.github, true);
+});
+
+test("previewDraft: 三层覆盖叠加到目标方案（工作区追加文本 + 会话技能覆盖）", () => {
+	const state = {
+		active: true,
+		layers: {
+			workspace: {
+				scope: "workspace",
+				key: "w",
+				planId: null,
+				overrides: { promptAppend: "from-workspace" },
+				updatedAt: "2026-01-01T00:00:00.000Z",
+			},
+			session: {
+				scope: "session",
+				key: "s",
+				planId: null,
+				overrides: { skills: { enabled: [], disabled: ["a"] } },
+				updatedAt: "2026-01-01T00:00:00.000Z",
+			},
+		},
+		effective: effective({ promptAppend: "from-workspace", skills: { enabled: [], disabled: ["a"] } }),
+	};
+	const data = panelData({ state, skills: [{ name: "a" }, { name: "b" }] });
+	const draft = draftOf(data, "");
+	assert.equal(draft.promptAppend, "from-workspace", "初始草稿应显示三层合并后的追加文本");
+	const preview = previewDraft(data, draft, "");
+	assert.equal(preview.promptAppend, "from-workspace");
+	assert.equal(preview.skillEnabled.a, false, "会话层技能覆盖优先于方案默认");
+});
+
+test("previewDraft: 保留未保存的追加文本改动", () => {
+	const data = panelData({ plans: [plan("plan-x")] });
+	const base = draftOf(data, "");
+	const draft = {
+		...base,
+		promptAppend: "typed",
+		dirty: { ...base.dirty, promptAppend: true },
+	};
+	const preview = previewDraft(data, draft, "plan-x");
+	assert.equal(preview.promptAppend, "typed", "切换方案时不应丢掉未保存的追加文本");
+	assert.equal(preview.dirty.promptAppend, true);
+});
+
+test("previewDraft: 方案级 AGENTS.md 禁用名单进入预览", () => {
+	const instructionFiles = [
+		{ displayPath: "AGENTS.md", absolutePath: "/repo/AGENTS.md", enabled: true },
+		{ displayPath: "~/.dsh/AGENTS.md", absolutePath: "/home/u/.dsh/AGENTS.md", enabled: true },
+	];
+	const data = panelData({
+		instructionFiles,
+		plans: [{ ...plan("plan-md"), agentsMd: { disabled: ["AGENTS.md"] } }],
+	});
+	const preview = previewDraft(data, draftOf(data, ""), "plan-md");
+	assert.equal(preview.instructionEnabled["AGENTS.md"], false);
+	assert.equal(preview.instructionEnabled["~/.dsh/AGENTS.md"], true);
+});
+
+test("overridesOf: 取消全部 MCP server 时改写为停用黑名单（空白名单=不限）", () => {
+	const data = panelData({ servers: [{ name: "dw", tools: [{ name: "query" }] }] });
+	const draft = draftOf(data, "");
+	assert.equal(draft.serverEnabled.dw, true);
+	draft.serverEnabled.dw = false;
+	draft.dirty.mcp = true;
+	assert.deepEqual(overridesOf(data, draft)?.mcp, { servers: [], disabled: ["dw"], disabledTools: {} });
+});
+
+test("overridesOf: 仅取消部分 server 时继续用白名单", () => {
+	const data = panelData({ servers: [{ name: "dw", tools: [] }, { name: "gh", tools: [] }] });
+	const draft = draftOf(data, "");
+	draft.serverEnabled.dw = false;
+	draft.dirty.mcp = true;
+	assert.deepEqual(overridesOf(data, draft)?.mcp, { servers: ["gh"], disabled: [], disabledTools: {} });
+});
+
+test("draftOf/previewDraft: 停用名单体现为取消勾选", () => {
+	const state = {
+		active: true,
+		layers: { session: layer({ mcp: { servers: [], disabled: ["dw"] } }) },
+		effective: effective({ mcp: { servers: [], disabled: ["dw"], disabledTools: {} } }),
+	};
+	const data = panelData({
+		state,
+		servers: [{ name: "dw", tools: [{ name: "query", enabled: false }] }],
+	});
+	const draft = draftOf(data, "");
+	assert.equal(draft.serverEnabled.dw, false);
+	assert.equal(draft.toolEnabled.dw.query, false);
+	assert.equal(previewDraft(data, draft, "").serverEnabled.dw, false);
+});
+
+test("previewDraft: 方案级停用名单让对应 server 取消勾选", () => {
+	const data = panelData({
+		plans: [{ ...plan("plan-off"), mcp: { servers: [], disabled: ["dw"], disabledTools: {} } }],
+		servers: [{ name: "dw", tools: [] }, { name: "gh", tools: [] }],
+	});
+	const preview = previewDraft(data, draftOf(data, ""), "plan-off");
+	assert.equal(preview.serverEnabled.dw, false);
+	assert.equal(preview.serverEnabled.gh, true);
 });

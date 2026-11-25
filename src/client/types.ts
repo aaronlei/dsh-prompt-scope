@@ -88,9 +88,11 @@ export interface PlanSkills {
 	disabled: string[];
 }
 
-/** 能力方案的 MCP 名单：`servers` 非空为白名单；`disabledTools` 按 server 记录隐藏的工具原始名。 */
+/** 能力方案的 MCP 名单：`servers` 非空为白名单；`disabled` 为 server 黑名单且优先；`disabledTools` 按 server 记录隐藏的工具原始名。 */
 export interface PlanMcp {
 	servers: string[];
+	/** server 级黑名单：命中即整台停用，优先于 `servers` 白名单。 */
+	disabled?: string[];
 	disabledTools: Record<string, string[]>;
 }
 
@@ -102,6 +104,8 @@ export interface Plan {
 	promptId: string | null;
 	skills: PlanSkills;
 	mcp: PlanMcp;
+	/** 方案级的指令文件禁用；当前编辑界面不写该字段，但合并预览要尊重它。 */
+	agentsMd?: { disabled: string[] };
 	createdAt: string;
 	updatedAt: string;
 	deletedAt?: string;
@@ -115,7 +119,7 @@ export interface Overrides {
 	promptId?: string | null;
 	promptAppend?: string | null;
 	skills?: { enabled?: string[]; disabled?: string[] };
-	mcp?: { servers?: string[]; disabledTools?: Record<string, string[]> };
+	mcp?: { servers?: string[]; disabled?: string[]; disabledTools?: Record<string, string[]> };
 	/** AGENTS.md 等指令文件的会话级禁用（按 displayPath）。 */
 	agentsMd?: { disabled?: string[] };
 }
@@ -155,6 +159,21 @@ export interface SkillSummary {
 	path?: string;
 	/** Host 计算出的当前会话生效状态（目录接口返回）。 */
 	enabled?: boolean;
+}
+
+/** `catalog.skills` 返回：技能条目 + 来源表（供按来源分组展示）。 */
+export interface SkillCatalogInfo {
+	/** 技能目录条目。 */
+	items: SkillSummary[];
+	/** 解析目录时使用的工作区；未提供时由 Host 取进程 cwd。 */
+	cwd?: string;
+	/**
+	 * 全部来源的目录说明，按 rank 升序。
+	 *
+	 * 分组展示时组顺序（rank）与配置页的组说明（note）都取自这里；旧版 Host
+	 * 不返回该字段，客户端按空来源表降级（组按来源名排序、无说明）。
+	 */
+	sources?: SkillRootInfo[];
 }
 
 /** AGENTS.md 等指令文件的目录项。 */

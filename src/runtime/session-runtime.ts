@@ -153,6 +153,35 @@ export interface EffectiveContext {
 	cwd: string;
 }
 
+/**
+ * 预设注册表的最小形状。
+ *
+ * 宿主未安装 `@deepseek-ai/dsh-agent-preset-registry` 时该服务不存在；版本较旧时
+ * 也没有 `acquireScope()`。两者都按「无法读取预设层」降级，不写进 `inject`。
+ */
+interface PresetRegistryLike {
+	acquireScope?: () => Promise<PresetScopeLease>;
+}
+
+/** 一次预设 scope 租约；`[Symbol.asyncDispose]` 释放引用计数。 */
+interface PresetScopeLease {
+	key: ScopeKey;
+}
+
+/** 取运行时的 `Symbol.asyncDispose`（编译目标 lib 未声明该符号时仍可访问）。 */
+function asyncDisposeSymbol(): symbol | undefined {
+	return (Symbol as unknown as { asyncDispose?: symbol }).asyncDispose;
+}
+
+/** 释放一次预设 scope 租约；租约没有可调用的 disposer 时静默跳过。 */
+async function releasePresetScope(lease: PresetScopeLease): Promise<void> {
+	const symbol = asyncDisposeSymbol();
+	if (symbol === undefined) return;
+	const dispose = (lease as unknown as Record<symbol, unknown>)[symbol];
+	if (typeof dispose !== "function") return;
+	await (dispose as () => Promise<void>).call(lease);
+}
+
 /** 一个 Agent 的作用域绑定。 */
 interface AgentBinding {
 	agent: Agent;
@@ -447,6 +476,24 @@ export class SessionRuntime {
 		return key === undefined ? undefined : scopeParentOf(key);
 	}
 
+	/**
+	 * agent 可见的工具名（global + Agent 预设层的父 scope 视图）。
+	 *
+	 * 不能用 `tools.definitions(agent)`：插件自己的 agent scope key 就是 `agent` 对象，
+	 * 传入它会读到本插件注册的工具 restrict——刷新 deny 名单时等于「用自己的上一版结果
+	 * 推断这一版」，被禁工具会从视图里消失，恢复启用后反而算不出需要撤销的限制。
+	 *
+	 * @param agent - 目标会话。
+	 * @returns 工具名列表；父 scope 不可解析时退回全局视图。
+	 */
+	mcpToolNames(agent: Agent): readonly string[] {
+		const scope = this.hostSkillScope(agent);
+		const definitions = scope === undefined
+			? this.deps.ctx.tools.definitions()
+			: this.deps.ctx.tools.definitions(scope);
+		return definitions.map((definition) => definition.name);
+	}
+
 	/** 宿主可见的技能目录（global + Agent 预设层，不含本插件 mask）。 */
 	async globalSkills(agent: Agent, cwd: string, signal?: AbortSignal): Promise<SkillSummary[]> {
 		const scope = this.hostSkillScope(agent);
@@ -469,13 +516,49 @@ export class SessionRuntime {
 	}
 
 	/**
-	 * 无活跃 Agent 时的宿主技能视图（仅 global 层）。
+	 * 无活跃 Agent 时的宿主技能视图（预设 scope + global）。
 	 *
-	 * 预设层绑定在具体 Agent 的 scope 上，没有 Agent 就无法解析到它；
-	 * 该方法只用于面板在"尚未有会话"时的兜底浏览，不参与开关判定。
+	 * 预设层技能（预设内 `skill-filesystem` 的 `customSkillDirs`，如 `dsh-doc`）只挂在
+	 * 预设 scope 上，没有 Agent 就无法通过 agent scope 解析。这里向预设注册表**临时租用**
+	 * 默认预设的 scope 读一次快照，读完立即释放引用计数；宿主没有 `agentPresets` 服务、
+	 * 或其版本不支持 `acquireScope()` 时退回只读 global 层（旧行为）。
+	 *
+	 * 只用于配置页等「尚未有会话」的浏览场景；会话内仍按该会话绑定的预设读取。
 	 */
 	async hostSkillsGlobalView(cwd: string, signal?: AbortSignal): Promise<SkillSummary[]> {
-		const snapshot = await this.deps.ctx.skills.snapshot({ cwd, ...(signal !== undefined ? { signal } : {}) });
+		const presets = this.deps.ctx.get("agentPresets") as PresetRegistryLike | undefined;
+		if (presets === undefined || typeof presets.acquireScope !== "function") {
+			return this.hostSkillsInScope(cwd, undefined, signal);
+		}
+		let lease: PresetScopeLease | undefined;
+		try {
+			lease = await presets.acquireScope();
+			return await this.hostSkillsInScope(cwd, lease.key, signal);
+		}
+		catch (error) {
+			if (signal?.aborted === true) throw error;
+			this.deps.logger.warn(`[prompt-scope] 读取默认预设技能失败，回退全局视图：${errorMessage(error)}`);
+			return this.hostSkillsInScope(cwd, undefined, signal);
+		}
+		finally {
+			if (lease !== undefined) {
+				try {
+					await releasePresetScope(lease);
+				}
+				catch (error) {
+					this.deps.logger.warn(`[prompt-scope] 释放默认预设 scope 失败：${errorMessage(error)}`);
+				}
+			}
+		}
+	}
+
+	/** 在指定（可选）scope 下快照宿主技能；`scope` 缺省时只读 global 层。 */
+	private async hostSkillsInScope(cwd: string, scope: ScopeKey | undefined, signal?: AbortSignal): Promise<SkillSummary[]> {
+		const snapshot = await this.deps.ctx.skills.snapshot({
+			cwd,
+			...(scope === undefined ? {} : { scope }),
+			...(signal !== undefined ? { signal } : {}),
+		});
 		return snapshot.skills;
 	}
 
@@ -783,36 +866,53 @@ export class SessionRuntime {
 		// 4) 工具级过滤：按当前配置动态维护 agent scope 的 restrict。
 		let restrictionDispose: (() => void) | undefined;
 		let restrictedNames = "";
+		// restrict 的注册/移除会触发 `tools/change`，监听器又会调回本函数。
+		// 不加防护会在 disposer 内重入并读到半更新状态，旧限制可能残留在 agent scope。
+		let refreshing = false;
 		const refresh = (): void => {
-			// 人设遮蔽必须在工具限制的早退之前同步：只切模式时 deny 名单不变。
+			if (refreshing) return;
+			refreshing = true;
 			try {
-				syncPersonaShadow(this.effective(agent).prompt?.mode === "replace");
-			}
-			catch (error) {
-				this.deps.logger.warn(`[prompt-scope] 刷新人设遮蔽失败（${String(agent.id)}）：${errorMessage(error)}`);
-			}
-			// 配置可能变化：先让技能 registry 的目录缓存失效（幂等）。
-			// 必须放在工具限制的早退之前——技能开关变化不改变工具 deny 列表。
-			try {
-				skillControl?.invalidate();
-			}
-			catch {
-				/* 注册已释放时 invalidate 无效，忽略。 */
-			}
-			try {
-				const { config } = this.effective(agent);
-				const deny = this.disabledMcpToolNames(agent, config);
-				const signature = deny.join("\u0000");
-				if (signature === restrictedNames) return;
-				restrictionDispose?.();
-				restrictionDispose = undefined;
-				restrictedNames = signature;
-				if (deny.length > 0) {
-					restrictionDispose = scoped.tools.restrict({ deny });
+				// 人设遮蔽必须在工具限制的早退之前同步：只切模式时 deny 名单不变。
+				try {
+					syncPersonaShadow(this.effective(agent).prompt?.mode === "replace");
+				}
+				catch (error) {
+					this.deps.logger.warn(`[prompt-scope] 刷新人设遮蔽失败（${String(agent.id)}）：${errorMessage(error)}`);
+				}
+				// 配置可能变化：先让技能 registry 的目录缓存失效（幂等）。
+				// 必须放在工具限制的早退之前——技能开关变化不改变工具 deny 列表。
+				try {
+					skillControl?.invalidate();
+				}
+				catch {
+					/* 注册已释放时 invalidate 无效，忽略。 */
+				}
+				try {
+					const { config } = this.effective(agent);
+					const deny = this.disabledMcpToolNames(agent, config);
+					const signature = deny.join("\u0000");
+					if (signature === restrictedNames) return;
+					// 先记下新签名再移除旧限制：即使 disposer 触发重入，重入也会因防护直接返回。
+					restrictedNames = signature;
+					const previous = restrictionDispose;
+					restrictionDispose = undefined;
+					try {
+						previous?.();
+					}
+					catch (error) {
+						this.deps.logger.warn(`[prompt-scope] 移除旧工具限制失败（${String(agent.id)}）：${errorMessage(error)}`);
+					}
+					if (deny.length > 0) {
+						restrictionDispose = scoped.tools.restrict({ deny });
+					}
+				}
+				catch (error) {
+					this.deps.logger.warn(`[prompt-scope] 刷新工具限制失败（${String(agent.id)}）：${errorMessage(error)}`);
 				}
 			}
-			catch (error) {
-				this.deps.logger.warn(`[prompt-scope] 刷新工具限制失败（${String(agent.id)}）：${errorMessage(error)}`);
+			finally {
+				refreshing = false;
 			}
 		};
 		refresh();
@@ -834,11 +934,12 @@ export class SessionRuntime {
 	private disabledMcpToolNames(agent: Agent, config: EffectiveConfigRecord): string[] {
 		const restritable = new Set(this.deps.ctx.tools.definitions().map((definition) => definition.name));
 		const names: string[] = [];
-		for (const definition of this.deps.ctx.tools.definitions(agent)) {
-			if (!restritable.has(definition.name)) continue;
-			const parsed = SessionRuntime.parseMcpToolName(definition.name);
+		// 用父 scope 视图：避免读到本插件自己的 restrict（那会漏掉上一次被禁、这次要重新启用的工具）。
+		for (const name of this.mcpToolNames(agent)) {
+			if (!restritable.has(name)) continue;
+			const parsed = SessionRuntime.parseMcpToolName(name);
 			if (parsed === undefined) continue;
-			if (!isMcpToolEnabled(config.mcp, parsed.server, parsed.raw)) names.push(definition.name);
+			if (!isMcpToolEnabled(config.mcp, parsed.server, parsed.raw)) names.push(name);
 		}
 		return names.sort();
 	}

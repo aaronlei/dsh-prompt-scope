@@ -14,6 +14,7 @@ import {
 	resolveEnabled,
 	workspaceKey,
 } from "../src/store/merge.ts";
+import { isMcpServerEnabled, isMcpToolEnabled } from "../src/runtime/merge.ts";
 
 /** 构造一层记录。 */
 function layer(scope, key, planId, overrides = {}) {
@@ -68,7 +69,7 @@ test("merge: 无任何层时返回默认值", () => {
 		promptMode: "replace",
 		promptAppend: "",
 		skills: { enabled: [], disabled: [] },
-		mcp: { servers: [], disabledTools: {} },
+		mcp: { servers: [], disabled: [], disabledTools: {} },
 		agentsMd: { disabled: [] },
 		source: { planId: null, sessionLayer: false, workspaceLayer: false, globalLayer: false },
 	});
@@ -247,4 +248,26 @@ test("isAllowed / resolveEnabled: disabled 优先，enabled 空表示全集", ()
 	assert.equal(isAllowed("a", { enabled: ["a"], disabled: ["a"] }), false);
 	assert.deepEqual(resolveEnabled(["a", "b", "c"], { enabled: [], disabled: ["b"] }), ["a", "c"]);
 	assert.deepEqual(resolveEnabled(["a", "b", "c"], { enabled: ["c", "b"], disabled: ["b"] }), ["c"]);
+});
+
+// ---------------------------------------------------------------- MCP 停用名单
+
+test("merge: 空白名单=不限，disabled 黑名单生效且被更具体的层整份替换", () => {
+	const base = plan("p1", { mcp: { servers: [], disabled: ["alpha"], disabledTools: {} } });
+	const plain = merge([layer("session", "s1", "p1")], { plans: [base] });
+	assert.deepEqual(plain.mcp.disabled, ["alpha"]);
+	const overridden = merge([layer("session", "s1", "p1", { mcp: { disabled: ["beta"] } })], { plans: [base] });
+	assert.deepEqual(overridden.mcp.disabled, ["beta"]);
+});
+
+test("mcp: isMcpServerEnabled 的黑名单优先语义", () => {
+	const empty = { servers: [], disabledTools: {} };
+	assert.equal(isMcpServerEnabled(empty, "dw"), true, "无记录=全部启用");
+	assert.equal(isMcpServerEnabled({ servers: [], disabled: ["dw"], disabledTools: {} }, "dw"), false, "黑名单命中=停用");
+	assert.equal(isMcpServerEnabled({ servers: ["dw", "gh"], disabled: ["gh"], disabledTools: {} }, "gh"), false, "黑名单优先于白名单");
+	assert.equal(isMcpServerEnabled({ servers: ["gh"], disabledTools: {} }, "dw"), false, "白名单外=停用");
+});
+
+test("mcp: server 停用后其工具全部不可用", () => {
+	assert.equal(isMcpToolEnabled({ servers: [], disabled: ["dw"], disabledTools: {} }, "dw", "query"), false);
 });

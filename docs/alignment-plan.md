@@ -28,8 +28,8 @@ global 层（host 行）
 
 MCP 例外：无 rank，同一 scope 内重名直接报错。
 
-> web profile 中宿主级 `skill-filesystem` 与 `agent-instructions` 均为 `disabled: true`
-> （`dsh-web-app/cordis.patch.yml:588,641`），磁盘技能与 AGENTS.md 全在预设层。
+> web profile 中宿主级 `skill-filesystem` 与 `agent-instructions` 均为 `disabled: true`，
+> 磁盘技能与 AGENTS.md 全在预设层；插件通过预设父 scope 读取。
 
 ### 2.2 AGENTS.md
 
@@ -55,10 +55,11 @@ MCP 例外：无 rank，同一 scope 内重名直接报错。
 | 300 | `custom` | 预设行 `customSkillDirs`（含 `dsh-doc`） |
 | 400 | `user-dsh` | `$DSH_HOME/skills` |
 | 500 | `user-agents` | `$DSH_AGENTS_HOME/skills`（默认 `~/.agents/skills`） |
-| 600 | `bundled` | `bundledSkillDir` 或 `$DSH_BUNDLED_SKILL_DIR` |
+| 600 | `bundled` | 插件包内置 assets（如 `@deepseek-ai/dsh-skill-office`）+ 可选的 `$DSH_BUNDLED_SKILL_DIR` |
 
-非磁盘技能：`office` / `official-plugins` / `personalized-pages`（rank 600）；runtime 注册 rank 250。
-DSH **不读** `${CODEX_HOME}/skills` 与 `/etc/codex/skills`。
+`bundled` 来源没有单一目录：各插件包通过 `ctx.skills.registerProvider` 注册自己的内置技能
+（`office` / `official-plugins` / `personalized-pages` 等），资源在该包内；runtime 注册的技能 rank 250。
+DSH **不读** `${CODEX_HOME}/skills` 与 `/etc/codex/skills`，插件同样不读。
 
 ### 2.4 MCP
 
@@ -79,11 +80,15 @@ DSH **不读** `${CODEX_HOME}/skills` 与 `/etc/codex/skills`。
 ### 3.1 技能
 
 - 读取走 `scopeParentOf(agent)`：覆盖 global + 预设层，同时避开插件自己在 agent 层的 mask provider。
-  直接传 `scope: agent` 会读到自己的 provider 并递归。父链已含 global 层，不再手动叠加。
+  直接传 `scope: agent` 会读到自己的 provider 并递归。父链已含 global 层，读取一次即可。
 - 面板目录与 mask 共用同一套读取函数，避免"目录读到 A、加载读到 B"。
 - 默认根只保留 DSH 没有的增量：cwd 逐层 `.agents/skills` + 用户自定义根。
-  不再重复扫描 DSH 已覆盖的 `~/.agents/skills`、`$DSH_HOME/skills`、`bundled`，也不读 Codex 目录。
+  不重复扫描 DSH 已覆盖的 `~/.agents/skills`、`$DSH_HOME/skills`、`bundled`，也不读 Codex 目录。
 - `openai-project`(150) 与 `openai-custom`(400) 的 rank 插在语义最接近的 DSH 档位之间。
+- 没有活跃会话时（配置页）按默认 Agent 预设的 scope 读取；解析根默认 `$DSH_HOME`，避免把
+  `dsh web` 的启动目录当项目根。需要核查项目级来源时，能力方案编辑器可指定「项目级技能解析目录」。
+- 目录按来源分组：组顺序取自 `sourceRoots()` 的 rank，配置页组说明用同一张来源表的 `note`；
+  「技能来源」页按 rank 列出全部来源，当前有技能的来源高亮，可展开查看该来源的全部技能与真实路径。
 
 ### 3.2 AGENTS.md
 
@@ -99,7 +104,11 @@ DSH **不读** `${CODEX_HOME}/skills` 与 `/etc/codex/skills`。
 - 会话面板对宿主已注册的 MCP 做会话级过滤：
   `tools.restrict({ deny })` 隐藏工具 schema，`tools.guard()` 兜底拒绝被禁工具的调用，
   `system-prompt/assemble` 将禁用 server 的 `mcp:<server>` / `mcp:<server>:tools` 段置空（保留名字以产生撤回写入）。
-- 目录列举与 deny 名单都按 agent 视图计算，因此预设层注册的 MCP 也可见、可管。
+- 目录列举与 deny 名单都按 agent 的**父 scope**（global + 预设层）视图计算：预设层注册的 MCP 也可见、可管，
+  且不会读到本插件自己注册的 restrict（否则被禁工具会从目录消失，恢复启用时也算不出要撤销的限制）。
+- server 名单：`servers` 非空为白名单、空表示不限，`disabled` 为停用名单且优先；「停用全部 server」
+  写成 `disabled`，不能写成 `servers: []`（后者语义是「不限」）。目录始终列出已注册工具，
+  含本会话已禁用的（`enabled=false`），便于重新勾选恢复。
 - 插件**不新增 server、不按会话挂载或卸载连接、不管理 OAuth/token 刷新**，也不读取
   `dsh-mcp-connector` 的 storage；连接与授权归宿主与 `dsh-mcp-connector`。
 - `on-demand` 已加载工具注册在 loader 自建 scope，`tools.restrict` 管不到，靠 `tools.guard()` 兜底调用。
@@ -111,16 +120,13 @@ DSH **不读** `${CODEX_HOME}/skills` 与 `/etc/codex/skills`。
 - `mcpSectionServer()` 必须剥掉 `:tools` 后缀再比对 server 名，否则禁用 server 后目录段残留。
 - `tools.restrict` 只接受全局可限制的名字；agent 自有 scope 的注册由 `tools.guard()` 兜底。
 - AGENTS.md 减法不改 `source` 字段，否则宿主下一轮会重新注入。
-- 技能根调整有顺序依赖：先接上父 scope 读取，再移除重复根，否则会出现空窗。
+- 技能读取基于父 scope（global + 预设层）；插件只补充 DSH 未覆盖的根（cwd 逐层 `.agents/skills`
+  与自定义根），不重复扫描已覆盖根，避免来源标签冲突与同名覆盖。
 
-## 5. 历史备注
-
-曾尝试按会话挂载 MCP 配置文件；该路径及对应验收脚本与夹具已移除。
-接入与 OAuth 归宿主及 `dsh-mcp-connector`，插件保留只读 MCP 目录与会话级过滤。
-
-## 6. 验收
+## 5. 验收
 
 - 单测与契约：`pnpm run typecheck`、`pnpm test`、`pnpm run test:client`。
 - 真机：`pnpm run accept`（隔离临时 `DSH_HOME` / `DSH_AGENTS_HOME`，不触碰用户实例）。
-  其中与 MCP 相关的检查是 `real-assembly`（段过滤）、`catalog.mcp`（只读目录）与会话面板的开关隔离；
-  `extra-roots` 只覆盖指令目录。
+  与 MCP 相关的检查是 `real-assembly`（段过滤）、`catalog.mcp`（只读目录）、`mcp-all-off`
+  （全部停用用 `disabled` 名单表达）与会话面板的开关隔离；`catalog` 断言无会话解析根为 `$DSH_HOME`
+  且带 `path` 的技能指向真实文件；`extra-roots` 只覆盖指令目录。

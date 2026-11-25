@@ -111,8 +111,8 @@
 | `system-prompt/assemble` 处理 | `install()` waterfall → `filterPresentation()` / `hiddenSection()` | 禁用 server 的 `mcp:<server>` / `mcp:<server>:tools` 段**置空而非删除**，保留名字让 DSH 发出撤回写入（`MCP_SERVERS` = 3100） |
 | `replace` 人设遮蔽 | `install()` 中 `syncPersonaShadow()`（由 `refresh()` 同步）+ `filterPresentation()` 兜底 | agent scope 同名空段遮蔽 `PERSONA_PREFIX_SECTION`（0）/ `PERSONA_SUFFIX_SECTION`（10200），去掉宿主 `complete` 标记；waterfall 对同名段置空兜住注册顺序差异 |
 | 工具隐藏与兜底 | `refresh()` 中 `tools.restrict()`、`scoped.tools.guard()` | 工具 schema 走 `toolOrder` 序列，不在 presentation 里 |
-| 最终预览 | `src/runtime/inspect.ts:136-139`、`:187-192` | 调真实 `assemble({ scope: agent, agent })` + `renderPrompt()`，不凭本地配置臆造 |
-| AGENTS.md 会话级减法 | `src/runtime/session-runtime.ts:798-804` | 属于 user 消息通道；按前缀切分同一 text block，且**不改 source 字段**，保住宿主 baseline 对账 |
+| 最终预览 | `src/runtime/inspect.ts` 的 `mcpCatalog()` / `previewPrompt()` | 调真实 `assemble({ scope: agent, agent })` + `renderPrompt()`，不凭本地配置臆造 |
+| AGENTS.md 会话级减法 | `src/runtime/session-runtime.ts` 的 `install()` → `agent/pre-step` → `filterInstructionMessages()` | 属于 user 消息通道；按前缀切分同一 text block，且**不改 source 字段**，保住宿主 baseline 对账 |
 | 生命周期 | 全部注册走 scope/effect | Agent/插件卸载即回收 |
 
 ## 4. 生命周期语义：如何正确"撤回"

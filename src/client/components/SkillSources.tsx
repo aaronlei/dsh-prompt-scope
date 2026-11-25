@@ -10,7 +10,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import type { ReactNode } from "react";
 import { catalog, settings as settingsApi } from "../api.ts";
-import type { SkillRootInfo, SkillSettingsValues, SkillSourcesInfo, Translate } from "../types.ts";
+import type { SkillRootInfo, SkillSettingsValues, SkillSourcesInfo, SkillSummary, Translate } from "../types.ts";
 import {
 	Button,
 	Checkbox,
@@ -20,14 +20,15 @@ import {
 	TextInput,
 	callApi,
 	failureText,
+	isAbsolutePath,
 	useAsync,
 	useLocked,
 	useToast,
 } from "./shared.tsx";
 
-/** 设置页加载结果：settings.get + 当前目录实际来源。 */
+/** 设置页加载结果：settings.get + 当前目录实际发现的技能（按来源分组用）。 */
 interface SourcesData extends SkillSourcesInfo {
-	catalogSources: string[];
+	catalogSkills: SkillSummary[];
 }
 
 /** 由 Host 返回推导草稿（用户设置部分）。 */
@@ -39,11 +40,6 @@ function draftOf(data: SourcesData): SkillSettingsValues {
 	};
 }
 
-/** 判断明显的绝对路径（前端预检；最终以 Host 校验为准）。 */
-function isAbsolutePath(value: string): boolean {
-	return value.startsWith("/") || /^[A-Za-z]:[\\/]/u.test(value) || value.startsWith("\\\\");
-}
-
 /**
  * 渲染一行来源说明：符号写法 + 真实目录 + 存在性 + 含义。
  *
@@ -51,13 +47,17 @@ function isAbsolutePath(value: string): boolean {
  */
 function SourceRow(props: {
 	root: SkillRootInfo;
+	/** 当前从该来源发现的技能；空数组表示这个来源暂时没有技能。 */
+	skills: readonly SkillSummary[];
 	t: Translate;
 	extra?: ReactNode;
 	trailing?: ReactNode;
 }): ReactNode {
-	const { root, t, extra, trailing } = props;
+	const { root, skills, t, extra, trailing } = props;
+	// 当前有技能来自该来源时高亮整张卡片：这是「这个分组真的在提供技能」的直接信号。
+	const classes = skills.length > 0 ? "dps-card dps-sourceCardActive" : "dps-card";
 	return (
-		<div className="dps-card">
+		<div className={classes}>
 			<div className="dps-cardBody dps-stack">
 				<div className="dps-rowWrap">
 					<span className="dps-faint">{t("sources.rank", { rank: root.rank })}</span>
@@ -67,9 +67,13 @@ function SourceRow(props: {
 					{extra}
 				</div>
 				{root.resolvedPath === undefined ? (
-					<div className="dps-faint">
-						{t("sources.unresolved")}：{root.unresolved ?? t("sources.unresolvedUnknown")}
-					</div>
+					skills.length > 0 ? (
+						<div className="dps-faint">{t("sources.noSingleDir", { count: skills.length })}</div>
+					) : (
+						<div className="dps-faint">
+							{t("sources.unresolved")}：{root.unresolved ?? t("sources.unresolvedUnknown")}
+						</div>
+					)
 				) : (
 					<div className="dps-rowWrap">
 						<span className="dps-faint">{t("sources.realPath")}</span>
@@ -80,6 +84,23 @@ function SourceRow(props: {
 					</div>
 				)}
 				<div className="dps-faint">{root.note}</div>
+				<details className="dps-details">
+					<summary className="dps-summary">{t("sources.skillsTitle", { count: skills.length })}</summary>
+					{skills.length === 0 ? (
+						<div className="dps-faint">{t("sources.skillsEmpty")}</div>
+					) : (
+						<div className="dps-detailsBody dps-stack">
+							{skills.map((skill) => (
+								<div key={skill.name} className="dps-rowWrap">
+									<span className="dps-mono">{skill.name}</span>
+									{typeof skill.path === "string" && skill.path !== "" ? (
+										<span className="dps-faint dps-mono dps-skillPath">{skill.path}</span>
+									) : null}
+								</div>
+							))}
+						</div>
+					)}
+				</details>
 			</div>
 		</div>
 	);
@@ -188,12 +209,7 @@ export function SkillSources(props: { t: Translate }): ReactNode {
 	const load = useCallback(async (): Promise<SourcesData> => {
 		const [settingsResult, catalogResult] = await Promise.all([settingsApi.skills(), catalog.skills()]);
 		if (!settingsResult.ok) throw new Error(failureText(settingsResult, t));
-		const catalogSources = catalogResult.ok
-			? catalogResult.items
-				.map((item) => item.source)
-				.filter((source): source is string => typeof source === "string" && source !== "")
-			: [];
-		return { ...settingsResult, catalogSources };
+		return { ...settingsResult, catalogSkills: catalogResult.ok ? catalogResult.items : [] };
 	}, [t]);
 	const state = useAsync(load, [load]);
 
@@ -203,17 +219,30 @@ export function SkillSources(props: { t: Translate }): ReactNode {
 		setDraft(draftOf(state.data));
 	}, [state.data]);
 
+	/** 当前目录发现的技能按来源分组；来源页据此展示每个来源的真实技能清单。 */
+	const skillsBySource = useMemo(() => {
+		const grouped = new Map<string, SkillSummary[]>();
+		for (const skill of state.data?.catalogSkills ?? []) {
+			const key = typeof skill.source === "string" ? skill.source : "";
+			const bucket = grouped.get(key);
+			if (bucket === undefined) grouped.set(key, [skill]);
+			else bucket.push(skill);
+		}
+		for (const items of grouped.values()) items.sort((left, right) => left.name.localeCompare(right.name));
+		return grouped;
+	}, [state.data?.catalogSkills]);
+
 	// 按 rank 升序展示：与 DSH 的优先级一致（数值小的先匹配）。
 	// 运行期才发现、表里没有的来源排在最后，按名字排，便于发现未覆盖的来源。
 	const sourceOptions = useMemo(() => {
 		const labels = new Set<string>([
 			...(state.data?.knownSources ?? []),
-			...(state.data?.catalogSources ?? []),
+			...[...skillsBySource.keys()].filter((source) => source !== ""),
 			...(draft?.disabledSkillSources ?? []),
 		]);
 		const rankOf = (source: string): number => state.data?.sourceRoots[source]?.rank ?? Number.MAX_SAFE_INTEGER;
 		return [...labels].sort((left, right) => rankOf(left) - rankOf(right) || left.localeCompare(right));
-	}, [state.data, draft?.disabledSkillSources]);
+	}, [state.data, draft?.disabledSkillSources, skillsBySource]);
 
 	/** 向一份路径列表追加一项；校验失败时不改动草稿。 */
 	const addPath = (key: "skillRoots" | "agentsRoots", raw: string, clear: () => void): void => {
@@ -283,6 +312,12 @@ export function SkillSources(props: { t: Translate }): ReactNode {
 					<div className="dps-panelSection">
 						<h3 className="dps-panelSectionTitle">{t("sources.all")}</h3>
 						<div className="dps-hint">{t("sources.allHint")}</div>
+						<div className="dps-hint">
+							{t("sources.summary", {
+								skills: state.data.catalogSkills.length,
+								sources: [...skillsBySource.keys()].filter((source) => source !== "").length,
+							})}
+						</div>
 						<div className="dps-stack">
 							{sourceOptions.map((source) => {
 								const info = state.data?.sourceRoots[source] ?? {
@@ -292,12 +327,14 @@ export function SkillSources(props: { t: Translate }): ReactNode {
 									note: t("sources.noNote"),
 									unresolved: t("sources.unresolvedUnknown"),
 								};
-								const inUse = (state.data?.catalogSources ?? []).includes(source);
+								const skills = skillsBySource.get(source) ?? [];
+								const inUse = skills.length > 0;
 								const ownedByDsh = DSH_SOURCES.has(source);
 								return (
 									<SourceRow
 										key={source}
 										root={info}
+										skills={skills}
 										t={t}
 										extra={(
 											<>

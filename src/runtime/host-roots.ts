@@ -150,6 +150,20 @@ const PROJECT_ROOT_CANDIDATES = {
 } as const;
 
 /**
+ * `bundled` 来源的真实目录。
+ *
+ * 该来源由两部分构成：可选的 `$DSH_BUNDLED_SKILL_DIR`，以及各插件包通过
+ * `ctx.skills.registerProvider` 注册的内置技能（资源在各包的 `assets/` 下，例如
+ * `@deepseek-ai/dsh-skill-office`）。后者没有统一目录，因此只在设置了环境变量时
+ * 给出单一绝对路径，否则如实说明「见技能清单里的真实路径」。
+ */
+function bundledRoot(): ResolvedRoot {
+	const configured = process.env.DSH_BUNDLED_SKILL_DIR?.trim();
+	if (configured !== undefined && configured !== "") return { path: configured };
+	return { reason: "$DSH_BUNDLED_SKILL_DIR 未设置；内置技能由各插件包自带，真实路径见下方该来源的技能清单" };
+}
+
+/**
  * 每个来源标签的完整说明。
  *
  * 结构服务于界面：`path` 是符号写法，`note` 讲它是什么，`resolved` 给出当前环境的
@@ -218,11 +232,11 @@ function sourceRoots(): SkillRootInfo[] {
 			{ path: join(agentsHome, "skills") },
 		),
 		rootInfo(
-			"$DSH_BUNDLED_SKILL_DIR",
+			"$DSH_BUNDLED_SKILL_DIR 或插件包内置 assets",
 			"bundled",
 			RANK_BUNDLED,
-			"DSH 发行版自带的内置技能。优先级最低，同名技能会被其他来源覆盖，通常无需改动。",
-			{ path: process.env.DSH_BUNDLED_SKILL_DIR?.trim() || undefined, reason: "$DSH_BUNDLED_SKILL_DIR 未设置" },
+			"DSH 发行版与插件包内置的技能（如 @deepseek-ai/dsh-skill-office 的 assets）。优先级最低，同名技能会被其他来源覆盖；没有单一目录，技能真实路径见该来源的可展开技能清单。",
+			bundledRoot(),
 		),
 	].sort((left, right) => left.rank - right.rank);
 }
@@ -245,6 +259,18 @@ export function skillSourceRoots(): Record<string, SkillRootInfo> {
 	const table: Record<string, SkillRootInfo> = {};
 	for (const root of sourceRoots()) table[root.source] = root;
 	return table;
+}
+
+/**
+ * 全部来源的目录说明，按 rank 升序。
+ *
+ * 技能列表按来源分组展示时，组顺序与组内说明都取自这里；返回数组而不是映射，
+ * 调用方无需再依赖对象的插入顺序。
+ *
+ * @returns 按 rank 升序的来源行。
+ */
+export function skillSourceList(): SkillRootInfo[] {
+	return sourceRoots();
 }
 
 /**

@@ -241,11 +241,19 @@ export function validateSkillOverride(value: unknown, label: string): { enabled?
 }
 
 /** 校验 MCP 名单覆盖对象。 */
-export function validateMcpOverride(value: unknown, label: string): { servers?: string[]; disabledTools?: Record<string, string[]>; knownTools?: Record<string, string[]> } {
+export function validateMcpOverride(value: unknown, label: string): { servers?: string[]; disabled?: string[]; disabledTools?: Record<string, string[]>; knownTools?: Record<string, string[]> } {
 	const record = assertRecord(value, label);
-	assertKnownKeys(record, ["servers", "disabledTools", "knownTools"], label);
-	const result: { servers?: string[]; disabledTools?: Record<string, string[]>; knownTools?: Record<string, string[]> } = {};
+	assertKnownKeys(record, ["servers", "disabled", "disabledTools", "knownTools"], label);
+	const result: { servers?: string[]; disabled?: string[]; disabledTools?: Record<string, string[]>; knownTools?: Record<string, string[]> } = {};
 	if (record.servers !== undefined) result.servers = normalizeStringList(record.servers, `${label}.servers`, { max: 200 });
+	if (record.disabled !== undefined) result.disabled = normalizeStringList(record.disabled, `${label}.disabled`, { max: 200 });
+	if (result.servers !== undefined && result.disabled !== undefined) {
+		const disabledSet = new Set(result.disabled);
+		const conflict = result.servers.filter((name) => disabledSet.has(name));
+		if (conflict.length > 0) {
+			throw badRequest(`${label} 中同一 server 不能同时启用和禁用：${conflict.join(", ")}`);
+		}
+	}
 	if (record.disabledTools !== undefined) result.disabledTools = validateToolMap(record.disabledTools, `${label}.disabledTools`);
 	if (record.knownTools !== undefined) result.knownTools = validateToolMap(record.knownTools, `${label}.knownTools`);
 	return result;

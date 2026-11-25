@@ -14,9 +14,11 @@ import { useCallback, useEffect, useState } from "react";
 import type { ReactNode } from "react";
 import { catalog, plans, prompts, sessions } from "../api.ts";
 import type { McpServerInfo, Translate } from "../types.ts";
-import { draftOf, overridesOf, sessionLayerOf, type PanelData, type PanelDraft } from "../session-draft.ts";
+import { draftOf, overridesOf, previewDraft, sessionLayerOf, type PanelData, type PanelDraft } from "../session-draft.ts";
+import { groupSkills, type SkillGroup } from "../skill-groups.ts";
 import { useActivePanel, usePanelOpen } from "../panel-state.ts";
 import { Preview } from "./Preview.tsx";
+import { SkillGroups } from "./SkillGroups.tsx";
 import {
 	Button,
 	Checkbox,
@@ -69,6 +71,13 @@ export function SessionOverlay(props: { t: Translate }): ReactNode {
 	return <SessionPanelBody t={t} sessionId={sessionId} onClose={close} />;
 }
 
+/** 组全选/取消：把组内技能的会话勾选态统一设为 `checked`。 */
+function toggleSkillGroup(current: Record<string, boolean>, group: SkillGroup, checked: boolean): Record<string, boolean> {
+	const next = { ...current };
+	for (const skill of group.skills) next[skill.name] = checked;
+	return next;
+}
+
 /** 浮层内容（打开时挂载，关闭即卸载以刷新数据）。 */
 function SessionPanelBody(props: { t: Translate; sessionId: string; onClose: () => void }): ReactNode {
 	const { t, sessionId, onClose } = props;
@@ -100,6 +109,7 @@ function SessionPanelBody(props: { t: Translate; sessionId: string; onClose: () 
 			plans: planResult.items,
 			prompts: promptResult.ok ? promptResult.items : [],
 			skills: skillResult.ok ? skillResult.items : [],
+			sources: skillResult.ok ? (skillResult.sources ?? []) : [],
 			servers: mcpResult.ok ? mcpResult.servers : [],
 			pending: pendingResult.ok ? pendingResult.items : [],
 			agents: agentResult.ok ? agentResult.items : [],
@@ -135,6 +145,19 @@ function SessionPanelBody(props: { t: Translate; sessionId: string; onClose: () 
 	const sourcePlanName = sessionLayer?.planId === null || sessionLayer?.planId === undefined
 		? t("session.planDefault")
 		: data?.plans.find((plan) => plan.id === sessionLayer.planId)?.name ?? sessionLayer.planId;
+	/** 已保存的能力方案：与草稿里的选择不同时说明当前是「切换预览」状态。 */
+	const savedPlanId = sessionLayer === null
+		? (data?.state.effective?.sources?.planId ?? "")
+		: (sessionLayer.planId ?? "");
+	/** 预览目标方案绑定的提示词档案名（方案未绑定档案时为 undefined）。 */
+	const previewPlan = draft === undefined || draft.planId === ""
+		? undefined
+		: data?.plans.find((plan) => plan.id === draft.planId);
+	const previewProfileName = previewPlan?.promptId === undefined || previewPlan.promptId === null
+		? undefined
+		: data?.prompts.find((prompt) => prompt.id === previewPlan.promptId)?.name ?? previewPlan.promptId;
+	// 技能按来源分组：组头可一键全选/取消，会话面板不展示组说明。
+	const skillGroups = groupSkills(data?.skills ?? [], data?.sources ?? []);
 
 	/** 保存会话覆盖项。 */
 	const saveDraft = async (): Promise<void> => {
@@ -240,13 +263,21 @@ function SessionPanelBody(props: { t: Translate; sessionId: string; onClose: () 
 								<h3 className="dps-panelSectionTitle">{t("session.plan")}</h3>
 								<Select
 									value={draft.planId}
-									onChange={(planId) => setDraft({ ...draft, planId })}
+									onChange={(planId) => setDraft(previewDraft(data, draft, planId))}
 								>
 									<option value="">{t("session.planDefault")}</option>
 									{data.plans.map((plan) => (
 										<option key={plan.id} value={plan.id}>{plan.name}</option>
 									))}
 								</Select>
+								{draft.planId === savedPlanId ? null : (
+									<div className="dps-hint">
+										{t("session.planPreviewHint")}
+										{previewProfileName === undefined
+											? null
+											: ` ${t("session.planPreviewProfile", { name: previewProfileName })}`}
+									</div>
+								)}
 								{sessionLayer === null ? <div className="dps-hint">{t("session.noLayerHint")}</div> : null}
 							</div>
 
@@ -270,27 +301,22 @@ function SessionPanelBody(props: { t: Translate; sessionId: string; onClose: () 
 										<h3 className="dps-panelSectionTitle">{t("session.skills")}</h3>
 										<div className="dps-hint">{t("session.skillsHint")}</div>
 										{data.skillsError === undefined ? null : <ErrorNotice message={data.skillsError} />}
-										{data.skills.length === 0 ? <EmptyState title={t("empty")} /> : (
-											<div className="dps-checkGrid">
-												{data.skills.map((skill) => (
-													<Checkbox
-														key={skill.name}
-														checked={draft.skillEnabled[skill.name] !== false}
-														label={(
-															<span>
-																<span className="dps-mono">{skill.name}</span>
-																{skill.source === undefined ? null : <span className="dps-faint"> · {skill.source}</span>}
-															</span>
-														)}
-														onChange={(checked) => setDraft({
-															...draft,
-															skillEnabled: { ...draft.skillEnabled, [skill.name]: checked },
-															dirty: { ...draft.dirty, skills: true },
-														})}
-													/>
-												))}
-											</div>
-										)}
+										<SkillGroups
+											t={t}
+											groups={skillGroups}
+											checkedOf={(name) => draft.skillEnabled[name] !== false}
+											onToggle={(name, checked) => setDraft({
+												...draft,
+												skillEnabled: { ...draft.skillEnabled, [name]: checked },
+												dirty: { ...draft.dirty, skills: true },
+											})}
+											onToggleGroup={(group, checked) => setDraft({
+												...draft,
+												skillEnabled: toggleSkillGroup(draft.skillEnabled, group, checked),
+												dirty: { ...draft.dirty, skills: true },
+											})}
+											empty={<EmptyState title={t("empty")} />}
+										/>
 									</div>
 
 									<div className="dps-panelSection">

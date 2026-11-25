@@ -16,9 +16,12 @@ import type {
 	PlanMcp,
 	PlanSaveInput,
 	PromptProfile,
+	SkillRootInfo,
 	SkillSummary,
 	Translate,
 } from "../types.ts";
+import { groupSkills, type SkillGroup } from "../skill-groups.ts";
+import { SkillGroups } from "./SkillGroups.tsx";
 import {
 	Button,
 	Checkbox,
@@ -33,6 +36,7 @@ import {
 	callApi,
 	failureText,
 	formatTime,
+	isAbsolutePath,
 	useAsync,
 	useLocked,
 	useToast,
@@ -69,6 +73,10 @@ interface PlanData {
 	plans: Plan[];
 	prompts: PromptProfile[];
 	skills: SkillSummary[];
+	/** 技能来源表：分组排序与组说明都取这里（旧版 Host 缺省时为空）。 */
+	sources: SkillRootInfo[];
+	/** Host 实际使用的技能解析根（配置页默认是中性根，不取 dsh web 的启动目录）。 */
+	skillCwd?: string;
 	servers: McpServerInfo[];
 	skillsError?: string;
 	mcpError?: string;
@@ -95,11 +103,14 @@ function skillDraftOf(plan: Plan | undefined, skills: SkillSummary[]): { skillMo
 	return { skillMode, skillPicked };
 }
 
-/** 由能力方案与 MCP 目录推导 server 勾选态。 */
+/** 由能力方案与 MCP 目录推导 server 勾选态：`disabled` 黑名单优先于 `servers` 白名单。 */
 function serverChecksOf(plan: Plan | undefined, servers: McpServerInfo[]): Record<string, boolean> {
 	const whitelist = plan?.mcp.servers ?? [];
+	const blacklist = new Set(plan?.mcp.disabled ?? []);
 	const checks: Record<string, boolean> = {};
-	for (const server of servers) checks[server.name] = whitelist.length === 0 || whitelist.includes(server.name);
+	for (const server of servers) {
+		checks[server.name] = !blacklist.has(server.name) && (whitelist.length === 0 || whitelist.includes(server.name));
+	}
 	return checks;
 }
 
@@ -125,7 +136,7 @@ function emptyDraft(): PlanDraft {
 		skillPicked: {},
 		serverChecks: {},
 		toolChecks: {},
-		rawMcp: { servers: [], disabledTools: {} },
+		rawMcp: { servers: [], disabled: [], disabledTools: {} },
 	};
 }
 
@@ -139,7 +150,11 @@ function draftOf(plan: Plan, skills: SkillSummary[], servers: McpServerInfo[]): 
 		...skillDraftOf(plan, skills),
 		serverChecks: serverChecksOf(plan, servers),
 		toolChecks: toolChecksOf(plan, servers),
-		rawMcp: { servers: [...plan.mcp.servers], disabledTools: { ...plan.mcp.disabledTools } },
+		rawMcp: {
+			servers: [...plan.mcp.servers],
+			disabled: [...(plan.mcp.disabled ?? [])],
+			disabledTools: { ...plan.mcp.disabledTools },
+		},
 	};
 }
 
@@ -153,7 +168,6 @@ function saveInputOf(draft: PlanDraft, skills: SkillSummary[], servers: McpServe
 	const disabled: string[] = [];
 
 	const checkedServers = servers.filter((server) => draft.serverChecks[server.name] !== false).map((server) => server.name);
-	const allChecked = servers.length > 0 && checkedServers.length === servers.length;
 	const disabledTools: Record<string, string[]> = {};
 	for (const server of servers) {
 		const hidden = server.tools.filter((tool) => draft.toolChecks[server.name]?.[tool.name] === false).map((tool) => tool.name);
@@ -170,8 +184,28 @@ function saveInputOf(draft: PlanDraft, skills: SkillSummary[], servers: McpServe
 		description: draft.description,
 		promptId: draft.promptId === "" ? null : draft.promptId,
 		skills: { enabled, disabled },
-		mcp: { servers: allChecked ? [] : checkedServers, disabledTools },
+		mcp: mcpOf(draft, servers, checkedServers, disabledTools),
 	};
+}
+
+/**
+ * 组装能力方案的 MCP 名单。
+ *
+ * 勾选集合用 `servers` 白名单表达；一个都不勾选时改用 `disabled` 黑名单——
+ * 空白名单的语义是「不限」，无法表达「全部停用」，这正是此前取消 MCP
+ * 保存不生效的原因。全部停用时把目录内与原配置里出现过的 server 都列进去。
+ */
+function mcpOf(
+	draft: PlanDraft,
+	servers: readonly McpServerInfo[],
+	checked: string[],
+	disabledTools: Record<string, string[]>,
+): PlanMcp {
+	if (checked.length > 0) return { servers: checked, disabled: [], disabledTools };
+	const known = new Set<string>(servers.map((server) => server.name));
+	for (const name of draft.rawMcp.servers) known.add(name);
+	for (const name of draft.rawMcp.disabled ?? []) known.add(name);
+	return { servers: [], disabled: [...known], disabledTools };
 }
 
 /** 技能目录为空时保留原 MCP，只更新技能名单。 */
@@ -182,8 +216,19 @@ function withSkills(draft: PlanDraft, enabled: string[], disabled: string[]): Pl
 		description: draft.description,
 		promptId: draft.promptId === "" ? null : draft.promptId,
 		skills: { enabled, disabled },
-		mcp: { servers: [...draft.rawMcp.servers], disabledTools: { ...draft.rawMcp.disabledTools } },
+		mcp: {
+			servers: [...draft.rawMcp.servers],
+			disabled: [...(draft.rawMcp.disabled ?? [])],
+			disabledTools: { ...draft.rawMcp.disabledTools },
+		},
 	};
+}
+
+/** 组全选/取消：把组内技能的勾选态统一设为 `checked`。 */
+function pickGroup(current: Record<string, boolean>, group: SkillGroup, checked: boolean): Record<string, boolean> {
+	const next = { ...current };
+	for (const skill of group.skills) next[skill.name] = checked;
+	return next;
 }
 
 /** 能力方案页签。 */
@@ -191,6 +236,8 @@ export function PlanEditor(props: { t: Translate }): ReactNode {
 	const { t } = props;
 	const locked = useLocked();
 	const [draft, setDraft] = useState<PlanDraft | null>(null);
+	const [skillCwdInput, setSkillCwdInput] = useState("");
+	const [appliedSkillCwd, setAppliedSkillCwd] = useState("");
 	const [saving, setSaving] = useState(false);
 	const [actionError, setActionError] = useState<string | undefined>(undefined);
 	const [confirm, setConfirm] = useState<{ id: string; name: string } | undefined>(undefined);
@@ -201,7 +248,7 @@ export function PlanEditor(props: { t: Translate }): ReactNode {
 		const [planResult, promptResult, skillResult, mcpResult] = await Promise.all([
 			plans.list(),
 			prompts.list(),
-			catalog.skills(),
+			catalog.skills(undefined, appliedSkillCwd === "" ? undefined : appliedSkillCwd),
 			catalog.mcp(),
 		]);
 		if (!planResult.ok) throw new Error(failureText(planResult, t));
@@ -210,11 +257,13 @@ export function PlanEditor(props: { t: Translate }): ReactNode {
 			plans: planResult.items,
 			prompts: promptResult.items,
 			skills: skillResult.ok ? skillResult.items : [],
+			sources: skillResult.ok ? (skillResult.sources ?? []) : [],
+			...(skillResult.ok && skillResult.cwd !== undefined ? { skillCwd: skillResult.cwd } : {}),
 			servers: mcpResult.ok ? mcpResult.servers : [],
 			...(skillResult.ok ? {} : { skillsError: failureText(skillResult, t) }),
 			...(mcpResult.ok ? {} : { mcpError: failureText(mcpResult, t) }),
 		};
-	}, [t]);
+	}, [t, appliedSkillCwd]);
 	const state = useAsync(load, [load]);
 
 	const data = state.data;
@@ -223,6 +272,26 @@ export function PlanEditor(props: { t: Translate }): ReactNode {
 		for (const prompt of data?.prompts ?? []) names.set(prompt.id, prompt.name);
 		return names;
 	}, [data?.prompts]);
+	// 技能按来源分组：组头可一键全选/取消，组说明来自来源表的 note。
+	const skillGroups = useMemo(
+		() => groupSkills(data?.skills ?? [], data?.sources ?? []),
+		[data?.skills, data?.sources],
+	);
+
+	/** 应用项目级技能解析目录：留空回到全局/用户级视图；非空必须是绝对路径。 */
+	const applySkillCwd = (): void => {
+		const value = skillCwdInput.trim();
+		setActionError(undefined);
+		if (value === "") {
+			setAppliedSkillCwd("");
+			return;
+		}
+		if (!isAbsolutePath(value)) {
+			setActionError(t("plan.skillCwdInvalid"));
+			return;
+		}
+		setAppliedSkillCwd(value);
+	};
 
 	/** 保存草稿（新建或更新）。 */
 	const saveDraft = async (): Promise<void> => {
@@ -337,24 +406,37 @@ export function PlanEditor(props: { t: Translate }): ReactNode {
 									<option value="only">{t("plan.skillModeOnly")}</option>
 								</Select>
 							</Field>
+							<Field label={t("plan.skillCwd")} hint={t("plan.skillCwdHint")}>
+								<div className="dps-rowWrap">
+									<TextInput
+										className="dps-grow"
+										value={skillCwdInput}
+										onChange={setSkillCwdInput}
+										placeholder={t("plan.skillCwdPlaceholder")}
+									/>
+									<Button size="small" onClick={applySkillCwd}>{t("plan.skillCwdApply")}</Button>
+								</div>
+							</Field>
+							{data?.skillCwd === undefined ? null : (
+								<div className="dps-hint">{t("plan.skillCwdCurrent", { cwd: data.skillCwd })}</div>
+							)}
 							{data?.skillsError === undefined ? null : <ErrorNotice message={data.skillsError} />}
-							<div className="dps-stack">
-								{(data?.skills ?? []).map((skill) => (
-									<div key={skill.name} className="dps-inline">
-										<Checkbox
-											checked={draft.skillPicked[skill.name] === true}
-											disabled={draft.skillMode !== "only"}
-											label={<span className="dps-mono">{skill.name}</span>}
-											onChange={(checked) => setDraft({
-												...draft,
-												skillPicked: { ...draft.skillPicked, [skill.name]: checked },
-											})}
-										/>
-										{skill.source === undefined ? null : <span className="dps-faint">{skill.source}</span>}
-									</div>
-								))}
-								{(data?.skills ?? []).length === 0 ? <div className="dps-muted">{t("empty")}</div> : null}
-							</div>
+							<SkillGroups
+								t={t}
+								groups={skillGroups}
+								checkedOf={(name) => draft.skillPicked[name] === true}
+								onToggle={(name, checked) => setDraft({
+									...draft,
+									skillPicked: { ...draft.skillPicked, [name]: checked },
+								})}
+								onToggleGroup={(group, checked) => setDraft({
+									...draft,
+									skillPicked: pickGroup(draft.skillPicked, group, checked),
+								})}
+								disabled={draft.skillMode !== "only"}
+								showHints
+								empty={<div className="dps-muted">{t("empty")}</div>}
+							/>
 						</div>
 
 						<div className="dps-subsection">
@@ -419,7 +501,12 @@ export function PlanEditor(props: { t: Translate }): ReactNode {
 					const skillCount = plan.skills.enabled.length > 0
 						? t("plan.skillModeOnly") + ": " + String(plan.skills.enabled.length)
 						: t("plan.skillModeAll");
-					const mcpCount = plan.mcp.servers.length === 0 ? t("stateDefault") : String(plan.mcp.servers.length);
+					const disabledServerCount = plan.mcp.disabled?.length ?? 0;
+					const mcpCount = plan.mcp.servers.length > 0
+						? String(plan.mcp.servers.length)
+						: disabledServerCount > 0
+							? t("plan.mcpDisabled", { count: disabledServerCount })
+							: t("stateDefault");
 					return (
 						<li key={plan.id} className="dps-listItem">
 							<div className="dps-listMain">

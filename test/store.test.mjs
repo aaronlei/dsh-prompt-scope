@@ -679,3 +679,27 @@ test("store: 旧 settings.json 缺少 agentsRoots 时按空列表读取", (t) =>
 	assert.deepEqual(read.agentsRoots, []);
 	assert.deepEqual(read.disabledSkillSources, ["bundled"]);
 });
+
+test("store: 能力方案与会话覆盖支持 MCP server 停用名单", (t) => {
+	const { store } = setup(t);
+	const saved = store.savePlan({
+		name: "停用 MCP",
+		mcp: { servers: [], disabled: ["dw"], disabledTools: {} },
+	});
+	assert.deepEqual(saved.mcp.disabled, ["dw"]);
+	const layer = store.setLayer({
+		scope: "session",
+		key: "mcp-off",
+		planId: null,
+		overrides: { mcp: { servers: [], disabled: ["dw", "gh"] } },
+	});
+	assert.deepEqual(layer.overrides.mcp.disabled, ["dw", "gh"]);
+});
+
+test("store: 同一 server 不能同时出现在 MCP 白名单与停用名单", (t) => {
+	const { store } = setup(t);
+	assertStoreError(
+		() => store.savePlan({ name: "冲突", mcp: { servers: ["dw"], disabled: ["dw"] } }),
+		"bad-request",
+	);
+});

@@ -14,13 +14,14 @@ DeepSeek Harness（DSH）插件：**按会话**管理模型收到的系统提示
 
 | 能力 | 说明 |
 |---|---|
-| 会话级技能开关 | **与 DSH 可见范围完全一致**：global 层 + Agent 预设层的技能都能列出、都能按会话开关；技能目录、`skill` 工具与 `/` 菜单三处同时过滤；保存后 `/` 菜单立即刷新 |
-| 会话级 MCP 开关 | DSH 已注册的 server/工具：server 级启停 + 工具级勾选；模型 schema 中隐藏、instructions 段与 on-demand 目录段移除、调用兜底拒绝，不影响其他会话 |
+| 会话级技能开关 | **与 DSH 可见范围完全一致**：global 层、Agent 预设层（含预设 `customSkillDirs`，如 `dsh-doc`）与内置 `bundled` 技能都能列出、都能按会话开关；技能目录、`skill` 工具与 `/` 菜单三处同时过滤；保存后 `/` 菜单立即刷新。技能按来源分组，组头可一键全选/取消 |
+| 会话级 MCP 开关 | DSH 已注册的 server/工具：server 级启停 + 工具级勾选；模型 schema 中隐藏、instructions 段与 on-demand 目录段移除、调用兜底拒绝，不影响其他会话。取消全部 server 时写入停用名单（空白名单语义是「不限」） |
 | MCP 目录查看（只读） | 插件卡片页的 MCP 页签列出宿主已接入的 server 与工具，便于查看当前接入情况；不新增 server、不挂载连接、不管理 OAuth |
-| 技能来源设置 | 添加多个自定义技能根、按来源排除；默认集合与 DSH 一致（不额外读 Codex 目录）；保存后热失效目录 |
+| 技能来源设置 | 添加自定义技能根与指令文件目录、按来源排除；默认集合与 DSH 一致（不额外读 Codex 目录）；来源页按 rank 列出全部来源，可展开查看每个来源实际发现的技能与真实路径，有技能的来源高亮；保存后热失效目录 |
 | AGENTS.md 会话级禁用 | 列出宿主读取的全部指令文件（user-global + 项目链），可按会话禁用其中任意一份 |
 | 提示词库 | 多套档案 CRUD、复制、软删除进回收站、导入/导出 JSON、`{{cwd}}` 等模板变量、追加/替换两种注入方式 |
-| 能力方案 | 提示词 + 技能名单 + MCP 名单打包，绑定到三层作用域 |
+| 能力方案 | 提示词 + 技能名单 + MCP 名单打包，绑定到三层作用域；编辑器内技能按来源分组，可指定「项目级技能解析目录」核查项目级来源 |
+| 方案切换即时预览 | 会话抽屉切换能力方案时，下方技能/MCP/AGENTS.md/临时追加文本立即按目标方案显示（未保存改动参与预览，切回即恢复），保存结果与预览一致 |
 | 最终提示词预览 | 按**真实装配**展示段落（名称/顺序/来源/字数/token 估算/只读标记）与渲染全文，支持编辑预演 |
 | 对话前选择 | 新建会话前选择能力方案，会话创建时按 cwd 消费一次 |
 | 子 agent 继承 | spawn / fork / team 子 agent 创建时复制父会话的 session 层，提示词、技能开关与 MCP 名单与父会话一致；子会话之后可独立修改 |
@@ -28,7 +29,7 @@ DeepSeek Harness（DSH）插件：**按会话**管理模型收到的系统提示
 
 ## 与官方 Agent 预设的关系
 
-DSH 0.2.2 的官方「Agent 预设」是一组 Cordis 子插件行（工具、persona、skill provider、MCP client 等），
+DSH 0.2.2 起的官方「Agent 预设」是一组 Cordis 子插件行（工具、persona、skill provider、MCP client 等），
 作用在 **preset scope**：新会话创建时绑定，空白会话可切换，开聊后锁定。它决定会话**有没有**某类能力，
 可以整体增减。
 
@@ -63,8 +64,8 @@ dsh --profile web --dump-config   # 确认只多出 prompt-scope 一行
 
 ## 使用
 
-- **插件卡片页**：设置 → 插件 → 本插件卡片，直接就是完整管理界面——概览 + **提示词库 / 能力方案 / 作用域 / 技能来源** 四个页签（新建/编辑/复制/删除/导入导出/回收站/预览；技能来源管理扫描根与排除项）。
-- **输入框左侧按钮**：打开右侧会话抽屉——切换能力方案/提示词、勾选技能、勾选 MCP server 与工具、预览最终提示词、恢复默认。保存后提示「下一轮请求生效（prompt cache 将失效）」。
+- **插件卡片页**：设置 → 插件 → 本插件卡片，直接就是完整管理界面——概览 + **提示词库 / 能力方案 / 作用域 / 技能来源** 四个页签（新建/编辑/复制/删除/导入导出/回收站/预览；技能来源管理扫描根与排除项，每张来源卡片可展开查看该来源实际发现的技能与真实路径）。
+- **输入框左侧按钮**：打开右侧会话抽屉——切换能力方案/提示词、勾选技能（按来源分组，组头全选/取消）、勾选 MCP server 与工具、预览最终提示词、恢复默认。切换能力方案时下方配置即时预览；保存后提示「下一轮请求生效（prompt cache 将失效）」。
 - **对话开始前**：未运行会话的抽屉内可用「会话前选择」写入待消费能力方案；对应工作区的新会话创建时自动应用。
 
 ## 技能来源
@@ -77,11 +78,17 @@ dsh --profile web --dump-config   # 确认只多出 prompt-scope 一行
 | 用户 `~/.agents/skills` | DSH | 同上（不重复扫描） |
 | 用户 `$DSH_HOME/skills` | DSH | 同上（不重复扫描） |
 | 预设 `customSkillDirs`（含 `dsh-doc`） | DSH Agent 预设 | 同上（不重复扫描） |
-| 内置 `bundled`（如 `office`） | DSH 插件 | 同上 |
+| 内置 `bundled`（如 `office`） | DSH 内置技能包（插件 assets + 可选 `$DSH_BUNDLED_SKILL_DIR`） | 同上 |
 | cwd 逐层向上 `.agents/skills` | **本插件补充** | DSH 只扫最近项目根一层，插件补更上层 |
 | 用户自定义根（多个） | **本插件补充** | 显式添加，只增不减 |
 
 DSH **不读** `${CODEX_HOME}/skills` 与 `/etc/codex/skills`，插件默认同样不读。
+
+- **配置页的解析根**：没有活跃会话时 `catalog.skills` 使用中性根 `$DSH_HOME`，不把 `dsh web` 的
+  启动目录当项目根；需要核查某个工作区的项目级技能时，在能力方案编辑器填写「项目级技能解析目录」。
+- **来源页**：按 rank 列出全部已知来源（符号位置、真实目录或解析原因、归属、当前技能数），当前有
+  技能的来源用主色边框高亮；每张卡片可展开查看该来源的全部技能及真实路径。`bundled` 由
+  `$DSH_BUNDLED_SKILL_DIR` 与插件包内置 assets 组成，没有单一目录，按技能路径核对。
 
 - 技能形态：`<name>/SKILL.md`（YAML frontmatter 的 `name` + `description`，正文为指令）或平铺 `<name>.md`；
   可选 `disable-model-invocation` / `user-invocable` 控制模型与 `/` 菜单可见性。
@@ -112,6 +119,7 @@ DSH **不读** `${CODEX_HOME}/skills` 与 `/etc/codex/skills`，插件默认同�
 | `sessionCacheMax` | `200` | 会话状态缓存上限（保留位，当前按需读文件） |
 | `disabledSkillSources` | `[]` | 从技能目录中排除的来源（如 `user-agents`） |
 | `extraSkillRoots` | `[]` | 追加的用户技能目录（绝对路径） |
+| `extraAgentsRoots` | `[]` | 追加的指令文件目录（绝对路径；读取顶层 `AGENTS.md` / `CLAUDE.md`） |
 | `pendingSelectionTtlMs` | `120000` | 会话前选择记录的有效期 |
 
 「技能来源」页签把 `skillRoots` / `disabledSkillSources` 写入
@@ -124,7 +132,7 @@ DSH **不读** `${CODEX_HOME}/skills` 与 `/etc/codex/skills`，插件默认同�
 - **技能读取**：走 `skills.snapshot({ cwd, scope: scopeParentOf(agent) })`。父 scope 覆盖 global 层与 Agent 预设层（DSH 的全部技能根都在其中），同时避开插件自己在 agent 层注册的 mask provider —— 直接传 `scope: agent` 会读到自己并递归。
 - **技能过滤**：agent 作用域注册 skill provider：① 宿主可见技能中被本会话禁用的返回同名 mask 候选（`modelInvocable=false` / `userInvocable=false`）；② DSH 未覆盖的补充目录（cwd 逐层 `.agents/skills`、用户自定义根）作为补充候选返回，并按会话开关决定是否 mask。`dsh-tool-skill` 的目录、`skill` 工具与 `/` 菜单都以该字段为准，因此三处同时过滤，且无需改写宿主提示词。
 - **目录缓存失效**：保存/恢复会话能力或修改技能来源后，Host 清扫描缓存、让活跃会话的 skill provider 失效，并发出 `agent-preset/selected`，让 Web Client 丢弃按会话缓存的 `skills/list`，`/` 菜单无需刷新页面即可反映新名单。
-- **MCP 过滤**：`system-prompt/assemble` waterfall 将禁用 server 的 `mcp:<server>` 与 `mcp:<server>:tools` 段置空（保留段名以产生撤回写入）；agent scope `tools.restrict({ deny })` 隐藏禁用工具 schema；`tools.guard()` 兜底拒绝被禁工具的调用。面板列举与 deny 名单都按 agent 视图计算，因此预设层注册的 MCP 也可见、可管。插件不挂载或卸载 MCP server。
+- **MCP 过滤**：`system-prompt/assemble` waterfall 将禁用 server 的 `mcp:<server>` 与 `mcp:<server>:tools` 段置空（保留段名以产生撤回写入）；agent scope `tools.restrict({ deny })` 隐藏禁用工具 schema；`tools.guard()` 兜底拒绝被禁工具的调用。面板列举与 deny 名单都按 agent 的父 scope（global + 预设层）视图计算，因此预设层注册的 MCP 也可见、可管，且不会读到本插件自己的 restrict。插件不挂载或卸载 MCP server。
 - **子 agent 继承**：在 `agent/created` 识别 `origin=subagent` 的会话（spawn / fork / team 成员），若其没有自己的 session 层，则复制直接父会话的 session 层（`planId` + `overrides`）。父会话若本身是子 agent，创建时已复制过上一层，因此整条链自然传递；子会话之后再保存配置会写入自己的层并独立。复制发生在 scoped 注册之前，首次装配与 MCP 工具 restrict 即可用。`session.prepare` 的待消费选择只属于顶层新会话，不会被同 cwd 的子 agent 消费。
 - **预览**：路由处理器内调用真实 `ctx.systemPrompt.assemble({ scope: agent, agent })`，不凭本地配置臆造；`AGENTS.md` 等 durable user 消息从会话历史补入（可关闭）。
 - **生命周期**：全部注册走 scope/effect，Agent 卸载与插件卸载时无残留。
@@ -155,7 +163,6 @@ pnpm run accept       # 真机全量验收（隔离临时 profile，约 2~3 分�
 ## 已知限制
 
 - MCP 只做会话级减法（工具 schema / instructions / 调用拦截），不接入 MCP：不新增 server、不按会话挂载或卸载 MCP 进程，也不管理 OAuth；未在 profile 或 Agent 预设配置的 server 不会出现。
-- 官方 Agent 预设的技能根（典型 `dsh-doc`、`~/.dsh/skills`）默认不在本插件面板/开关范围；可在「技能来源」页把 `~/.dsh/skills` 等目录加为自定义根，让本插件发现并在会话里开关，但这不改变官方预设的扫描行为。
 - `minimal` 这类不挂 `tool-skill` 的预设下，本插件技能勾选不影响模型可见能力。
 - 最终提示词预览需要该会话处于运行状态（真实装配依赖活跃 Agent）；未运行会话可预览单个提示词档案。
 - 对话前选择基于内存 pending 记录（同 cwd 新会话先到先得），多并发新建同一工作区会话可能错配，建议一个工作区同一时间只做一个新会话选择。

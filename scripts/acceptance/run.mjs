@@ -70,7 +70,7 @@ const SETUP_CHECK_IDS = ["preflight", "profile", "dump-baseline", "plugin-add", 
 /** 需要 `ping` 就绪的 API 检查 id。 */
 const API_CHECK_IDS = new Set([
 	"real-assembly", "real-session-api",
-	"catalog", "settings-sources", "client-bundle", "overview", "prompt-crud", "plan-crud", "layer-scope",
+	"catalog", "mcp-all-off", "settings-sources", "client-bundle", "overview", "prompt-crud", "plan-crud", "layer-scope",
 	"session-isolation", "preview-guard", "preview-modes", "pending-selection",
 	"request-validation", "data-purge",
 ]);
@@ -794,9 +794,58 @@ async function checkCatalog(ctx) {
 		asRecord(item, "catalog.skills item");
 		assert(typeof item.name === "string" && item.name.length > 0, "技能条目必须有 name");
 	}
+	assert(skills.cwd === PROJECT_ROOT, `显式 cwd 应原样用于解析，实际 ${String(skills.cwd)}`);
+	// 技能发现必须落到真实文件：bundled 等来源没有单一目录，只能逐条核对 path。
+	for (const item of items) {
+		if (typeof item.path === "string" && item.path !== "") {
+			assert(existsSync(item.path), `技能 ${String(item.name)} 的 path 不存在：${item.path}`);
+		}
+	}
+	// 无会话且未指定 cwd 时使用中性根（$DSH_HOME），不能把 dsh web 的启动目录当成项目根。
+	const neutral = expectOk(await postOp(state.origin, state.cookie, "catalog.skills", {}), "catalog.skills(中性根)");
+	assert(
+		neutral.cwd === resolveDshHome(),
+		`无会话未指定 cwd 时应使用中性根 $DSH_HOME，实际 ${String(neutral.cwd)}`,
+	);
+	assert(Array.isArray(neutral.items), "中性视图必须返回 items 数组");
 	const mcp = expectOk(await postOp(state.origin, state.cookie, "catalog.mcp", {}), "catalog.mcp");
 	assert(Array.isArray(mcp.servers), "catalog.mcp 必须返回 servers 数组");
 	state.skillCount = items.length;
+
+	// 来源表：技能分组排序（rank）与配置页组说明（note）都依赖它。
+	const sources = asRecord(skills, "catalog.skills 响应").sources;
+	assert(Array.isArray(sources) && sources.length > 0, "catalog.skills 必须返回来源表 sources");
+	const knownSources = new Set();
+	for (const source of sources) {
+		const entry = asRecord(source, "catalog.skills source");
+		assert(typeof entry.source === "string" && entry.source.length > 0, "来源表条目必须有 source");
+		assert(typeof entry.rank === "number", "来源表条目必须有 rank");
+		assert(typeof entry.note === "string" && entry.note.trim() !== "", "来源表条目必须有说明 note");
+		knownSources.add(entry.source);
+	}
+	for (const item of items) {
+		if (typeof item.source !== "string" || item.source === "") continue;
+		assert(knownSources.has(item.source), `来源表缺少技能来源 ${item.source}`);
+	}
+	for (let index = 1; index < sources.length; index += 1) {
+		const previous = asRecord(sources[index - 1], "source");
+		const current = asRecord(sources[index], "source");
+		assert(Number(previous.rank) <= Number(current.rank), "来源表必须按 rank 升序");
+	}
+
+	// 无会话（配置页）也要列出默认 Agent 预设的技能：与活跃会话目录里预设来源的
+	// 技能集对比。修复前无会话只读 global 层，预设 customSkillDirs（如 dsh-doc）会缺。
+	const probeSessionId = state.probeResult?.sessionA;
+	if (typeof probeSessionId === "string") {
+		const sessionSkills = expectOk(await postOp(state.origin, state.cookie, "catalog.skills", { sessionId: probeSessionId }), "catalog.skills(session)");
+		const sessionItems = asRecord(sessionSkills, "catalog.skills 会话响应").items;
+		const visible = new Set(items.map((item) => item.name));
+		for (const item of sessionItems) {
+			const skill = asRecord(item, "catalog.skills 会话 item");
+			if (skill.source !== "custom") continue;
+			assert(visible.has(skill.name), `配置页目录缺少默认预设技能 ${String(skill.name)}`);
+		}
+	}
 
 	// AGENTS.md 清单：需要活跃会话才能解析 cwd；探针建过会话，取其中一个。
 	const sessionId = state.probeResult?.sessionA;
@@ -812,6 +861,56 @@ async function checkCatalog(ctx) {
 	// 无 sessionId 时不应报错（返回空清单）
 	const noSession = expectOk(await postOp(state.origin, state.cookie, "catalog.agents", {}), "catalog.agents(no session)");
 	assert(Array.isArray(noSession.items), "catalog.agents 无会话时应返回空数组");
+}
+
+// ---------------------------------------------------------------------------
+// 检查 10a：MCP server 全部停用（空白名单=不限，必须用停用名单表达）
+// ---------------------------------------------------------------------------
+
+/**
+ * 回归：空 `servers` 白名单的语义是「不限」，因此「取消全部 MCP」必须写成
+ * `disabled` 停用名单；否则 UI 勾掉所有 server 再保存会被当成全部启用。
+ */
+async function checkMcpAllOff(ctx) {
+	const { state } = ctx;
+	requireHost(ctx);
+	const call = (op, args) => postOp(state.origin, state.cookie, op, args);
+	const sessionId = state.probeResult?.sessionA;
+	if (typeof sessionId !== "string") {
+		skip("缺少探针会话（需 real-assembly 先运行），跳过 MCP 全部停用检查");
+	}
+	const before = expectOk(await call("session.state", { sessionId }), "session.state(mcp-all-off)");
+	const original = asRecord(before.layers?.session?.overrides ?? {}, "会话层覆盖");
+	const originalPlan = before.layers?.session?.planId ?? null;
+	const catalog = expectOk(await call("catalog.mcp", { sessionId }), "catalog.mcp(mcp-all-off)");
+	const servers = Array.isArray(catalog.servers) ? catalog.servers : [];
+	assert(servers.length > 0, "MCP 全部停用检查需要至少一个已注册 server");
+	const names = servers.map((server) => asRecord(server, "catalog.mcp server").name);
+	try {
+		expectOk(await call("session.set", {
+			sessionId,
+			planId: originalPlan,
+			overrides: { ...original, mcp: { servers: [], disabled: names, disabledTools: {} } },
+		}), "session.set(mcp-all-off)");
+		const after = expectOk(await call("session.state", { sessionId }), "session.state(after mcp-all-off)");
+		const disabled = after.effective?.mcp?.disabled ?? [];
+		assert(
+			JSON.stringify(disabled) === JSON.stringify(names),
+			`停用名单未进入生效配置：${JSON.stringify(after.effective?.mcp)}`,
+		);
+		const afterCatalog = expectOk(await call("catalog.mcp", { sessionId }), "catalog.mcp(after mcp-all-off)");
+		for (const raw of afterCatalog.servers ?? []) {
+			const server = asRecord(raw, "catalog.mcp server");
+			assert(server.enabled === false, `server ${String(server.name)} 应显示停用`);
+			for (const tool of server.tools ?? []) {
+				assert(asRecord(tool, "catalog.mcp tool").enabled === false, `停用 server 的工具 ${String(tool.name)} 应显示禁用`);
+			}
+		}
+	}
+	finally {
+		// 恢复探针写入的原始覆盖，避免影响后续检查。
+		expectOk(await call("session.set", { sessionId, planId: originalPlan, overrides: original }), "session.set(恢复探针覆盖)");
+	}
 }
 
 // ---------------------------------------------------------------------------
@@ -1576,6 +1675,7 @@ const CHECKS = [
 	{ id: "real-assembly", title: "真实装配：提示词/隔离/技能 mask/MCP 过滤", fn: checkRealAssembly },
 	{ id: "real-session-api", title: "真实会话 API：state/preview 三模式/agents", fn: checkRealSessionApi },
 	{ id: "catalog", title: "能力目录 skills/mcp", fn: checkCatalog },
+	{ id: "mcp-all-off", title: "MCP server 全部停用（停用名单语义）", fn: checkMcpAllOff },
 	{ id: "settings-sources", title: "技能来源设置与热生效", fn: checkSettingsSources },
 	{ id: "agents-md", title: "AGENTS.md 会话级禁用", fn: checkAgentsMd },
 	{ id: "extra-roots", title: "追加指令目录", fn: checkExtraRoots },

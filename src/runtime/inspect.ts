@@ -47,7 +47,9 @@ function sectionReadonly(name: string): boolean {
  * 技能目录项：宿主可见的技能（global + Agent 预设层）+ 插件补充发现的目录技能。
  *
  * 宿主那部分走 `runtime.globalSkills(agent, ...)`，与 mask provider 用同一套读取函数，
- * 避免"面板列到的"与"能开关的"出现两套口径。
+ * 避免"面板列到的"与"能开关的"出现两套口径。没有活跃 Agent（配置页）时走
+ * `runtime.hostSkillsGlobalView`，按默认 Agent 预设的 scope 读取，保证预设
+ * `customSkillDirs`（如 dsh-doc）同样出现在列表里。
  */
 export async function skillsCatalog(
 	runtime: SessionRuntime,
@@ -124,13 +126,17 @@ export async function mcpCatalog(runtime: SessionRuntime, agent: Agent | undefin
 		}
 		return entry;
 	};
-	// 按 agent 视图列举：预设层与祖先 scope 里的 MCP client 才可见（无 agent 时退化为全局）。
-	const definitions = agent === undefined ? ctx.tools.definitions() : ctx.tools.definitions(agent);
-	for (const definition of definitions) {
-		const parsed = SessionRuntime.parseMcpToolName(definition.name);
+	// 按 agent 的父 scope 视图列举：预设层与祖先 scope 里的 MCP client 才可见
+	// （无 agent 时退化为全局）。不能直接用 agent 视图：插件自己的 restrict 也是
+	// 注册在该 scope 上，会把「已被本会话禁用」的工具从目录里抹掉，面板就无法再启用它。
+	const toolNames = agent === undefined
+		? ctx.tools.definitions().map((definition) => definition.name)
+		: runtime.mcpToolNames(agent);
+	for (const name of toolNames) {
+		const parsed = SessionRuntime.parseMcpToolName(name);
 		if (parsed === undefined) continue;
 		const entry = ensure(parsed.server);
-		entry.toolNames.set(parsed.raw, { name: parsed.raw, publicName: definition.name, enabled: true });
+		entry.toolNames.set(parsed.raw, { name: parsed.raw, publicName: name, enabled: true });
 	}
 	try {
 		const assembly = agent === undefined

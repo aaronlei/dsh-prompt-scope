@@ -81,6 +81,66 @@
   store 与 runtime 两套合并逻辑同步。
 - 已知限制：文本切分属有损操作，若某个指令文件正文恰好包含同前缀行会被误判段界。
 
+### 改进：技能按来源分组，配置页也能看到预设技能
+
+- **配置页技能列表补齐预设层**：无活跃会话时 `catalog.skills` 此前只读 global 层，默认 Agent 预设
+  `skill-filesystem` 的 `customSkillDirs`（如 `dsh-doc`）既列不出、也进不了能力方案白名单。
+  现在向预设注册表临时租用默认预设的 scope 读一次快照，读完立即释放引用计数；宿主没有
+  `agentPresets` 服务、或版本不支持 `acquireScope()` 时仍回退只读 global 视图。
+- **技能按来源分组**：能力方案编辑器与会话面板的技能区改为按 `source` 分组展示，组顺序沿用
+  来源表 rank（越低越优先）。配置页在组头下显示该来源的说明（与「技能来源」页同一张
+  `sourceRoots` 表），会话面板只分组、不显示说明。
+- **组头支持整组全选/取消**：组头复选框是三态（全选 / 部分选中 / 未选），点一次补齐或清空整组；
+  能力方案「全部启用」模式下组头与组内勾选保持禁用（此时勾选无意义）。
+- `catalog.skills` 响应新增 `sources` 字段（按 rank 升序的来源表）；旧客户端缺省时按来源名降级排序。
+
+### 改进：会话面板切换能力方案即时预览
+
+- 切换「能力方案」下拉后，下方临时追加文本、技能、AGENTS.md 与 MCP 立即按
+  「目标方案 + 三层作用域覆盖」重算，不再需要先保存才能看到方案内容；切回原方案即恢复。
+- 未保存的字段改动（dirty）会作为待提交覆盖参与预览，显示值与点击「保存并应用」后的结果一致。
+- 下拉下方给出「正在预览」提示；目标方案绑定了提示词档案时一并显示档案名。
+- **修复临时追加文本的显示来源**：此前只取会话层覆盖，工作区/全局层的追加文本在面板里显示为空。
+
+### 修复：取消 MCP server 保存不生效
+
+- **根因**：`mcp.servers` 的空白名单语义是「不限（全部启用）」，而设置页与会话面板在
+  「取消全部 server」时提交的正是 `servers: []`，Host 因此把它解释成全部启用；
+  只有一个 MCP server 时，取消它等于取消全部，表现就是「勾掉 MCP 保存没反应」。
+- **数据模型**：MCP 名单新增 `disabled: string[]` server 停用名单，与技能的 `disabled`
+  一致——`disabled` 优先，`servers` 非空时是白名单、空表示不限。`disabled` 随三层覆盖
+  整份替换，`EffectiveConfig.mcp` 一并返回，旧数据缺省视为空名单。
+- **写入**：设置页与会话面板的勾选集合仍用 `servers` 白名单表达；一个都不勾选时改写为
+  `disabled`（目录内与既有配置里出现过的 server 全部列出）。同一 server 同时出现在
+  `servers` 与 `disabled` 时校验报 `bad-request`。
+- **生效面**：`isMcpServerEnabled` 先查停用名单，server 停用后 instructions 段置空、
+  工具 schema 隐藏、面板目录显示为停用；`catalog.mcp` 的 `enabled` 同步。
+- **修复 MCP 目录读到自身限制**：`catalog.mcp` 与 deny 计算此前把 `agent` 对象直接传给
+  `tools.definitions(agent)`——而插件的 agent scope key 正是这个 `agent` 对象，于是读到本插件
+  刚注册的 restrict：被本会话禁用的工具从目录里消失（无法重新勾选恢复），恢复启用时也算不出
+  要撤销的名单。现在改用 agent 的**父 scope（预设层）视图**，目录始终列出被禁工具（`enabled=false`）。
+- **修复工具限制的重入残留**：restrict 的注册/移除会同步触发 `tools/change`，监听器重入
+  `refresh()` 会读到半更新状态，旧限制可能残留在 agent scope，表现为「恢复启用后模型仍看不到
+  工具」。现在 refresh 先更新签名再移除旧限制，并用重入防护直接跳过嵌套调用。
+- 新增真机验收检查 `mcp-all-off`：保存「全部停用」后生效配置与目录都应是停用，再恢复探针覆盖。
+
+### 改进：技能来源与分组的归属修正
+
+- **配置页不再把 `dsh web` 的启动目录当成项目根**：无会话时 `catalog.skills` 此前用
+  `process.cwd()` 解析项目级来源。`dsh web` 的 cwd 常是用户主目录（如 `/home/<user>`），
+  于是 `~/.agents/skills` 的技能被错标成 `project-agents`，`user-agents` 反而显示「当前没有
+  技能来自这里」。现在无会话且未显式指定 cwd 时使用中性根 `$DSH_HOME`；需要核查项目级技能时，
+  能力方案编辑器新增「项目级技能解析目录」——填工作区绝对路径后按该 cwd 解析
+  `.dsh/skills` / `.agents/skills`，留空则只列全局/用户级/内置技能。
+- **技能分组与「技能来源」页签对齐**：组标题带上来源 rank（如 `rank 300 custom`），组顺序按
+  rank 升序，配置页的组说明沿用同一张来源表的 `note`；来源表之外的标签单独成组并给出兜底说明。
+- **技能来源页可核查发现结果**：当前有技能来自某个来源时，该来源卡片用蓝色主色边框高亮
+  （与 DSH 选中态一致）；每张来源卡片可展开查看当前从该来源发现的全部技能及其真实路径
+  （默认折叠）；顶部显示「已发现 N 个技能 / M 个来源」。
+- **`bundled` 不再谎称「无法定位真实目录」**：该来源由可选的 `$DSH_BUNDLED_SKILL_DIR` 与各
+  插件包内置 assets（如 `@deepseek-ai/dsh-skill-office`）组成，没有单一目录；当来源下有技能时
+  改为「无单一目录，真实路径见该来源技能清单」，只有确实没有任何落点时才显示无法解析原因。
+
 ### 定位调整
 
 - 插件定位是**「默认减法 + 技能增量」**：对 DSH 已读到的技能与 MCP 只做会话级减法；
@@ -90,6 +150,17 @@
 
 - 新增 `scripts/acceptance/verify-alignment.mjs`：真机对比宿主 `skill-catalog` 与插件 `catalog.skills`，
   断言集合覆盖与 `source` 一致。
+- `catalog` 检查新增：来源表按 rank 升序且覆盖技能出现的每个来源；无会话的配置页目录必须包含
+  活跃会话可见的默认预设技能（`custom` 来源），防止「配置页看不到预设技能」回归。
+- 新增 `mcp-all-off` 检查：`servers: []` 是「不限」，全部停用必须走 `disabled` 名单；
+  保存后 `session.state` 与 `catalog.mcp` 都要显示停用（防止「取消 MCP 保存不生效」回归）。
+- `catalog` 检查新增：显式 `cwd` 原样回显；无会话未指定 cwd 时解析根必须是 `$DSH_HOME`
+  （不再是 `dsh web` 的启动目录）；所有带 `path` 的技能条目必须指向真实存在的文件
+  （覆盖 `bundled` 等无单一目录来源的发现核查）。
+- 修正 `real-assembly` 探针的 MCP 断言：MCP 段按设计「置空保留段名」，探针改为只统计仍有正文的
+  段，与实现语义一致（此前按「段被删除」断言，refactor 后恒失败）。
+- 修复 `assembly-check` 的 `catalog.mcp` 工具列表为空：根因是 MCP 目录读到插件自身的 restrict
+  （见上文「修复 MCP 目录读到自身限制」）；探针同时输出工具视图诊断，便于回归定位。
 - 新增 `scripts/acceptance/verify-scope.mjs` 与对应探针，隔离临时 `DSH_HOME` / `DSH_AGENTS_HOME`，
   不触碰用户实例与真实目录。
 

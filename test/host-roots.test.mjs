@@ -5,7 +5,7 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { hostSkillRoots, skillSourceOrder, skillSourceRoots } from "../src/runtime/host-roots.ts";
+import { hostSkillRoots, skillSourceList, skillSourceOrder, skillSourceRoots } from "../src/runtime/host-roots.ts";
 import { mergeSkillSourceLabels } from "../src/runtime/settings.ts";
 
 /** 断言一行来源说明字段完整：要么有真实目录，要么说明为什么没有。 */
@@ -28,6 +28,14 @@ test("skillSourceRoots: 面板列出的每个来源标签都有目录说明", ()
 		const root = table[label];
 		assert.ok(root !== undefined, `来源标签 ${label} 缺少目录说明`);
 		assertRootShape(root, label);
+	}
+});
+
+test("skillSourceList: 返回按 rank 升序的来源数组（技能分组的排序依据）", () => {
+	const list = skillSourceList();
+	assert.deepEqual(list.map((root) => root.source), skillSourceOrder());
+	for (let index = 1; index < list.length; index += 1) {
+		assert.ok(list[index - 1].rank <= list[index].rank, "来源列表必须按 rank 升序");
 	}
 });
 
@@ -58,6 +66,12 @@ test("skillSourceRoots: 项目级来源给出候选写法并说明随会话解�
 		assert.equal(root.resolvedPath, undefined, `${source} 不应给出固定的绝对路径`);
 		assert.match(root.unresolved, /cwd/, `${source} 应说明随会话 cwd 解析`);
 	}
+});
+
+test("skillSourceRoots: bundled 说明插件包内置技能，不谎称只有一个目录", () => {
+	const root = skillSourceRoots().bundled;
+	assert.match(root.note, /插件包/, "bundled 应说明内置技能来自插件包");
+	assert.match(root.path, /DSH_BUNDLED_SKILL_DIR/, "bundled 仍应保留环境变量写法");
 });
 
 test("skillSourceRoots: runtime 明确说明没有磁盘目录", () => {

@@ -127,10 +127,27 @@ export function apply(ctx) {
 				// 模拟工具表变化，让运行时重算 agent scope 的 restrict。
 				ctx.emit("tools/change");
 			};
+			// 诊断：tools 目录的全局视图、以及传 Agent 对象当 scope 时的视图差异。
+			const toolNames = (definitions) => definitions.map((item) => item.name).filter((name) => name.startsWith("mcp__")).sort();
+			result.toolDefinitions = {
+				global: toolNames(ctx.tools.definitions()),
+				agentObject: (() => {
+					try {
+						return toolNames(ctx.tools.definitions(agentA));
+					}
+					catch (error) {
+						return String(error?.message ?? error);
+					}
+				})(),
+			};
 			const mcpView = async () => {
 				const assembly = await ctx.systemPrompt.assemble({ scope: agentA, agent: agentA });
 				return {
-					sections: assembly.sections.map((s) => s.name).filter((name) => name.startsWith("mcp:")),
+					// 被禁用的 MCP 段按设计「置空保留段名」（用于向 DSH 发出撤回写入），
+					// 因此这里只统计仍有正文的 mcp 段，等价于模型实际可见的 instructions。
+					sections: assembly.sections
+						.filter((section) => section.name.startsWith("mcp:") && section.text.trim() !== "")
+						.map((section) => section.name),
 					tools: assembly.tools.map((tool) => tool.name).filter((name) => name.startsWith("mcp__")).sort(),
 				};
 			};
