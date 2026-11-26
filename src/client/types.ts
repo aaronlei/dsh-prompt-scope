@@ -65,14 +65,26 @@ export interface PluginContext {
 
 // --- 数据模型（docs/design.md §2） -----------------------------------------
 
-/** 提示词注入方式：叠加在宿主提示词后 / 屏蔽宿主人设段。 */
-export type PromptMode = "append" | "replace";
+/** 提示词注入方式（历史四态，仅兼容显示；新逻辑用 placement）。 */
+export type PromptMode = "append" | "replace-prefix" | "replace-suffix" | "replace-both";
+
+/** 人设位操作。 */
+export type PersonaAction = "keep" | "remove" | "custom";
+
+/** 三个系统提示词定制位（order 0 / 3050 / 10200），可同时配置。 */
+export interface PromptPlacement {
+	prefix: { action: PersonaAction; body: string };
+	profile: { enabled: boolean; body: string };
+	suffix: { action: PersonaAction; body: string };
+}
 
 /** 提示词档案。 */
 export interface PromptProfile {
 	id: string;
 	name: string;
 	description: string;
+	/** 三段定制位（新权威字段）。 */
+	placement: PromptPlacement;
 	body: string;
 	mode: PromptMode;
 	tags: string[];
@@ -372,8 +384,7 @@ export interface PingInfo {
 export interface PromptCreateInput {
 	name: string;
 	description?: string;
-	body: string;
-	mode?: PromptMode;
+	placement: PromptPlacement;
 	tags?: string[];
 }
 
@@ -381,8 +392,7 @@ export interface PromptCreateInput {
 export interface PromptPatch {
 	name?: string;
 	description?: string;
-	body?: string;
-	mode?: PromptMode;
+	placement?: PromptPlacement;
 	tags?: string[];
 }
 

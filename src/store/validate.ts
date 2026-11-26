@@ -9,6 +9,7 @@
 import { existsSync, statSync } from "node:fs";
 import { isAbsolute, resolve, sep } from "node:path";
 import type { PromptMode } from "../config.ts";
+import { placementFromLegacyMode, type PersonaAction, type PromptPlacement } from "../placement.ts";
 import { workspaceKey } from "./merge.ts";
 import type { Overrides, PlanInput, PromptInput, PromptPatch, Scope, ScopeLayerInput, SkillSettingsInput, TrashKind } from "./types.ts";
 
@@ -130,9 +131,53 @@ export function assertEnum<T extends string>(value: unknown, allowed: readonly T
 	return value as T;
 }
 
-/** 提示词注入方式。 */
+/** 合法的注入方式枚举（新写入只接受这四种）。 */
+const PROMPT_MODES = ["append", "replace-prefix", "replace-suffix", "replace-both"] as const;
+
+/**
+ * 校验并归一化注入方式。
+ *
+ * 旧数据/旧客户端的 `replace` 视为 `replace-both`，在边界处直接归一，
+ * 让内部只流转四态枚举。
+ */
 export function assertPromptMode(value: unknown): PromptMode {
-	return assertEnum(value, ["append", "replace"] as const, "mode");
+	if (value === "replace") return "replace-both";
+	return assertEnum(value, PROMPT_MODES, "mode");
+}
+
+/** 人设位操作枚举。 */
+function assertPersonaAction(value: unknown, label: string): PersonaAction {
+	return assertEnum(value, ["keep", "remove", "custom"] as const, label);
+}
+
+/**
+ * 校验三段定制配置。三个位置各自独立；每段正文都有长度上限。
+ * `custom` / profile.enabled=true 时正文必须先在 UI 填好，这里不强制非空
+ * （允许空段作为合法的"自定义为空"，例如希望某位置留白）。
+ */
+export function validatePlacement(value: unknown): PromptPlacement {
+	const record = assertRecord(value, "placement");
+	assertKnownKeys(record, ["prefix", "profile", "suffix"], "placement");
+	const prefix = assertRecord(record.prefix, "placement.prefix");
+	assertKnownKeys(prefix, ["action", "body"], "placement.prefix");
+	const suffix = assertRecord(record.suffix, "placement.suffix");
+	assertKnownKeys(suffix, ["action", "body"], "placement.suffix");
+	const profile = assertRecord(record.profile, "placement.profile");
+	assertKnownKeys(profile, ["enabled", "body"], "placement.profile");
+	return {
+		prefix: {
+			action: assertPersonaAction(prefix.action, "placement.prefix.action"),
+			body: assertText(prefix.body, "placement.prefix.body", { max: LIMITS.body }),
+		},
+		profile: {
+			enabled: assertBoolean(profile.enabled, "placement.profile.enabled"),
+			body: assertText(profile.body, "placement.profile.body", { max: LIMITS.body }),
+		},
+		suffix: {
+			action: assertPersonaAction(suffix.action, "placement.suffix.action"),
+			body: assertText(suffix.body, "placement.suffix.body", { max: LIMITS.body }),
+		},
+	};
 }
 
 /** 校验技能名/MCP server 名/工具名：非空、无控制字符、长度受限。 */
@@ -333,14 +378,21 @@ export function validateLayerSetInput(value: unknown): ScopeLayerInput {
 	};
 }
 
-/** 校验新建提示词档案的入参。 */
+/** 校验新建提示词档案的入参。新客户端传 placement；旧客户端传 body/mode。 */
 export function validatePromptInput(value: unknown): PromptInput {
 	const record = assertRecord(value, "prompt");
-	assertKnownKeys(record, ["name", "description", "body", "mode", "tags"], "prompt");
-	const result: PromptInput = {
-		name: assertName(record.name, "prompt.name"),
-		body: assertText(record.body, "prompt.body", { max: LIMITS.body }),
-	};
+	assertKnownKeys(record, ["name", "description", "body", "mode", "placement", "tags"], "prompt");
+	const name = assertName(record.name, "prompt.name");
+	let placement: PromptPlacement;
+	if (record.placement !== undefined) {
+		placement = validatePlacement(record.placement);
+	}
+	else {
+		// 旧客户端：body 必填，按 mode 派生三段配置。
+		const body = assertText(record.body, "prompt.body", { max: LIMITS.body });
+		placement = placementFromLegacyMode(record.mode === undefined ? undefined : assertPromptMode(record.mode), body);
+	}
+	const result: PromptInput = { name, placement, body: placement.profile.body };
 	if (record.description !== undefined) {
 		result.description = assertText(record.description, "prompt.description", { max: LIMITS.description });
 	}
@@ -354,12 +406,15 @@ export function validatePromptInput(value: unknown): PromptInput {
 /** 校验提示词更新补丁；空补丁拒绝。 */
 export function validatePromptPatch(value: unknown): PromptPatch {
 	const record = assertRecord(value, "patch");
-	assertKnownKeys(record, ["name", "description", "body", "mode", "tags"], "patch");
+	assertKnownKeys(record, ["name", "description", "body", "mode", "placement", "tags"], "patch");
 	if (Object.keys(record).length === 0) throw badRequest("patch 不能为空");
 	const result: PromptPatch = {};
 	if (record.name !== undefined) result.name = assertName(record.name, "patch.name");
 	if (record.description !== undefined) {
 		result.description = assertText(record.description, "patch.description", { max: LIMITS.description });
+	}
+	if (record.placement !== undefined) {
+		result.placement = validatePlacement(record.placement);
 	}
 	if (record.body !== undefined) result.body = assertText(record.body, "patch.body", { max: LIMITS.body });
 	if (record.mode !== undefined) result.mode = assertPromptMode(record.mode);

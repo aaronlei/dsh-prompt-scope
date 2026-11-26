@@ -7,6 +7,7 @@
  * @module dsh-prompt-scope/store/types
  */
 import type { PromptMode } from "../config.ts";
+import type { PromptPlacement } from "../placement.ts";
 
 /** 作用域层级；优先级 session > workspace > global。 */
 export type Scope = "global" | "workspace" | "session";
@@ -19,9 +20,17 @@ export interface PromptProfile {
 	name: string;
 	/** 说明，0..500，默认空串。 */
 	description: string;
-	/** Markdown 正文，0..200_000。 */
+	/**
+	 * 三段定制位（order 0 / 3050 / 10200）。新档案的权威字段。
+	 * 旧档案可能缺失，由 store 加载时依据 mode+body 迁移补齐。
+	 */
+	placement: PromptPlacement;
+	/** Markdown 正文，0..200_000；始终是 `placement.profile.body` 的镜像，兼容旧读取方。 */
 	body: string;
-	/** append=叠加在宿主提示词后；replace=替换宿主人设段。 */
+	/**
+	 * 旧注入方式（append/replace-*）；仅作历史兼容保留，新写入不再依赖它。
+	 * 旧值 `replace` 已在加载时归一为 `replace-both`；读取方始终能拿到值（缺省按 append）。
+	 */
 	mode: PromptMode;
 	/** 标签，最多 10 个，每个 1..32。 */
 	tags: string[];
@@ -137,7 +146,10 @@ export interface EffectiveConfig {
 export interface PromptInput {
 	name: string;
 	description?: string;
-	body: string;
+	/** 权威的三段配置。 */
+	placement: PromptPlacement;
+	/** 兼容旧客户端：仅传 body 时据此派生 placement.profile。 */
+	body?: string;
 	mode?: PromptMode;
 	tags?: string[];
 }
@@ -146,6 +158,8 @@ export interface PromptInput {
 export interface PromptPatch {
 	name?: string;
 	description?: string;
+	placement?: PromptPlacement;
+	/** 兼容旧客户端。 */
 	body?: string;
 	mode?: PromptMode;
 	tags?: string[];

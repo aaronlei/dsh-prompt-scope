@@ -68,6 +68,74 @@ export function apply(ctx) {
 			result.baseSections = base.sections.map((s) => ({ name: s.name, chars: s.text.length }));
 			result.baseHasProfileSection = base.sections.some((s) => s.name === "prompt-scope:profile");
 
+			// 2.5) 三段 placement 专项：在独立会话上依次切换不同 placement，观测真实装配。
+			//      用独立 session（不与主探针的 prompt/layer 冲突），通过 session 层覆盖 promptId。
+			const placementHandle = await ctx.agents.create({
+				sessionId: `probe-placement-${stamp}`,
+				meta: { cwd: workDir },
+			});
+			const placementAgent = placementHandle.agent;
+			result.placementSession = String(placementAgent.id);
+			await sleep(200);
+			mkdirSync(join(dataDir, "prompts"), { recursive: true });
+			mkdirSync(join(dataDir, "layers"), { recursive: true });
+			const sectionText = async () => {
+				const assembly = await ctx.systemPrompt.assemble({ scope: placementAgent, agent: placementAgent });
+				const pick = (name) => assembly.sections.find((s) => s.name === name)?.text ?? null;
+				return {
+					prefix: pick("deployment:persona-prefix"),
+					profile: pick("prompt-scope:profile"),
+					suffix: pick("deployment:persona-suffix"),
+				};
+			};
+			const writePlacementPrompt = (id, placement) => {
+				writeFileSync(join(dataDir, "prompts", `${id}.json`), JSON.stringify({
+					id, name: id, description: "placement probe", body: placement.profile.body,
+					placement, mode: "append", tags: [], createdAt: nowP, updatedAt: nowP,
+				}, null, "\t"));
+			};
+			const bindPlacementPrompt = (id) => {
+				writeFileSync(join(dataDir, "layers", `session-${String(placementAgent.id)}.json`), JSON.stringify({
+					scope: "session", key: String(placementAgent.id), planId: null, cwd: workDir,
+					overrides: { promptId: id }, updatedAt: nowP,
+				}, null, "\t"));
+				ctx.emit("tools/change");
+			};
+			const nowP = new Date().toISOString();
+			try {
+				// (a) keep/不填：宿主 persona 原值生效，无 3050 段。
+				bindPlacementPrompt(null);
+				await sleep(60);
+				result.placementKeep = await sectionText();
+				// (b) custom 三处都写：三个段分别是各自的正文。
+				const full = {
+					prefix: { action: "custom", body: "PLACEMENT-PREFIX-{{model}}" },
+					profile: { enabled: true, body: "PLACEMENT-PROFILE-{{cwd}}" },
+					suffix: { action: "custom", body: "PLACEMENT-SUFFIX" },
+				};
+				writePlacementPrompt("probe-placement-full", full);
+				bindPlacementPrompt("probe-placement-full");
+				await sleep(60);
+				result.placementCustom = await sectionText();
+				// (c) remove 两处人设 + 不填独立段：两处为空串、3050 段消失。
+				const removed = {
+					prefix: { action: "remove", body: "" },
+					profile: { enabled: false, body: "" },
+					suffix: { action: "remove", body: "" },
+				};
+				writePlacementPrompt("probe-placement-removed", removed);
+				bindPlacementPrompt("probe-placement-removed");
+				await sleep(60);
+				result.placementRemoved = await sectionText();
+				// (d) 切回 keep：宿主原值自动恢复。
+				bindPlacementPrompt(null);
+				await sleep(60);
+				result.placementRestored = await sectionText();
+			}
+			catch (error) {
+				result.placementError = String(error?.stack ?? error);
+			}
+
 			// 3) 技能全集与 mask 验证。
 			const cwd = workDir;
 			const skills = await ctx.skills.snapshot({ cwd });
@@ -112,8 +180,13 @@ export function apply(ctx) {
 				updatedAt: now,
 			};
 			writeFileSync(join(dataDir, "layers", `session-${String(agentA.id)}.json`), JSON.stringify(layerA, null, "\t"));
+			// 三段定制位在会话创建时按当时配置注册；这里直接写文件模拟 UI 的 session.set，
+			// 需发一次 tools/change 让运行时 refreshSession（重新计算三段注册状态）。
+			ctx.emit("tools/change");
+			await sleep(50);
 
 			const patchedA = await ctx.systemPrompt.assemble({ scope: agentA, agent: agentA });
+			result.patchedSections = patchedA.sections.map((s) => ({ name: s.name, chars: s.text.length }));
 			const profileSection = patchedA.sections.find((s) => s.name === "prompt-scope:profile");
 			result.profileSectionText = profileSection?.text ?? null;
 			result.renderedTail = patchedA.sections.slice(-2).map((s) => ({ name: s.name, text: s.text.slice(0, 200) }));

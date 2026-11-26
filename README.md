@@ -19,7 +19,7 @@ DeepSeek Harness（DSH）插件：**按会话**管理模型收到的系统提示
 | MCP 目录查看（只读） | 插件卡片页的 MCP 页签列出宿主已接入的 server 与工具，便于查看当前接入情况；不新增 server、不挂载连接、不管理 OAuth |
 | 技能来源设置 | 添加自定义技能根与指令文件目录、按来源排除；默认集合与 DSH 一致（不额外读 Codex 目录）；来源页按 rank 列出全部来源，可展开查看每个来源实际发现的技能与真实路径，有技能的来源高亮；保存后热失效目录 |
 | AGENTS.md 会话级禁用 | 列出宿主读取的全部指令文件（user-global + 项目链），可按会话禁用其中任意一份 |
-| 提示词库 | 多套档案 CRUD、复制、软删除进回收站、导入/导出 JSON、`{{cwd}}` 等模板变量、追加/替换两种注入方式 |
+| 提示词库 | 多套档案 CRUD、复制、软删除进回收站、导入/导出 JSON、`{{cwd}}` 等模板变量、**三个可同时配置的定制位**（见下「系统提示词定制位」） |
 | 能力方案 | 提示词 + 技能名单 + MCP 名单打包，绑定到三层作用域；编辑器内技能按来源分组，可指定「项目级技能解析目录」核查项目级来源 |
 | 方案切换即时预览 | 会话抽屉切换能力方案时，下方技能/MCP/AGENTS.md/临时追加文本立即按目标方案显示（未保存改动参与预览，切回即恢复），保存结果与预览一致 |
 | 最终提示词预览 | 按**真实装配**展示段落（名称/顺序/来源/字数/token 估算/只读标记）与渲染全文，支持编辑预演 |
@@ -111,7 +111,7 @@ DSH **不读** `${CODEX_HOME}/skills` 与 `/etc/codex/skills`，插件默认同�
 | 字段 | 默认 | 说明 |
 |---|---|---|
 | `storageDir` | `""` | 数据目录；留空用 `$DSH_HOME/prompt-scope`，必须是绝对路径 |
-| `promptMode` | `append` | 无提示词档案时的默认注入方式（`append` / `replace`） |
+| `promptMode` | `append` | 旧版注入方式的兼容回退值；新提示词用档案里的三段 `placement` 配置 |
 | `exposeTools` | `false` | 保留位：是否向模型暴露管理工具（当前未实现，见限制） |
 | `maxBackups` | `5` | 每个数据文件保留的备份份数（0..100） |
 | `locked` | `false` | 只读模式：面板可查看，写操作被拒绝 |
@@ -126,9 +126,23 @@ DSH **不读** `${CODEX_HOME}/skills` 与 `/etc/codex/skills`，插件默认同�
 `$DSH_HOME/prompt-scope/settings.json`：排除项覆盖部署配置，自定义根追加到
 `extraSkillRoots` 之后（去重）；保存时校验绝对路径、目录存在性与来源标签，并热失效目录。
 
+## 系统提示词定制位
+
+一个提示词档案不再只有一个"注入方式"开关，而是**三个可同时配置、各自独立的定制位**。每处有自己的正文（模板变量 `{{cwd}}` 等同样支持）：
+
+| 位置 | section / order | 可选状态 | 含义 |
+|---|---|---|---|
+| 人设开头 | `deployment:persona-prefix` / **0** | 不动 / 去掉 / 自定义 | 覆盖 DSH 开头的身份声明（web 部署默认是 `You are a coding agent powered by the {{model}} model.`） |
+| 独立段 | `prompt-scope:profile` / **3050** | 不填 / 填 | 插件自有的一段全新系统提示词，位于工具说明之后、MCP 段之前 |
+| 人设结尾 | `deployment:persona-suffix` / **10200** | 不动 / 去掉 / 自定义 | 覆盖 DSH 结尾的人设补充说明（默认空） |
+
+- **不动** = 不注册同名段，DSH 原值生效；**去掉** = 注册同名空段撤回该位置；**自定义/填** = 注册同名段写入该位置自己的正文。
+- 三个位置**互不影响、可同时生效**；改动只对当前会话生效，其他会话不变，切回"不动"即自动恢复 DSH 原值。
+- 旧版四态 `mode` 在加载时幂等迁移到这套配置（正文进 3050 独立段，按原 mode 设置 0/10200 的去掉状态），行为不变。
+
 ## 实现机制
 
-- **提示词段**：在 agent 作用域（`createScope(pluginCtx, agent)`）注册 `system-prompt.section()`；文本每次装配实时读取会话配置，切换/停用即时生效。`replace` 模式通过装配过滤移除宿主 `deployment:persona-*` 段。
+- **系统提示词定制位**：DSH 按 order 装配系统提示词。每个会话可在 agent 作用域同时定制三个独立位置（见上节），各位置文本每次装配实时读取，改动下一轮生效。实现方式均为 `systemPrompt.section()` 同名覆盖：`keep`=不注册（宿主原值生效）、`remove`=同名空段（撤回该段）、`custom`/`填`=同名段带该位置自己的正文。其余段（身份、工具说明、MCP）不变。编号依据见 `docs/system-prompt-customization.md` §2.1 与 §3.4。
 - **技能读取**：走 `skills.snapshot({ cwd, scope: scopeParentOf(agent) })`。父 scope 覆盖 global 层与 Agent 预设层（DSH 的全部技能根都在其中），同时避开插件自己在 agent 层注册的 mask provider —— 直接传 `scope: agent` 会读到自己并递归。
 - **技能过滤**：agent 作用域注册 skill provider：① 宿主可见技能中被本会话禁用的返回同名 mask 候选（`modelInvocable=false` / `userInvocable=false`）；② DSH 未覆盖的补充目录（cwd 逐层 `.agents/skills`、用户自定义根）作为补充候选返回，并按会话开关决定是否 mask。`dsh-tool-skill` 的目录、`skill` 工具与 `/` 菜单都以该字段为准，因此三处同时过滤，且无需改写宿主提示词。
 - **目录缓存失效**：保存/恢复会话能力或修改技能来源后，Host 清扫描缓存、让活跃会话的 skill provider 失效，并发出 `agent-preset/selected`，让 Web Client 丢弃按会话缓存的 `skills/list`，`/` 菜单无需刷新页面即可反映新名单。

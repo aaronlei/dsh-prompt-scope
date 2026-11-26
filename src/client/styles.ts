@@ -274,6 +274,35 @@ body[data-ds-dark-theme] .dps-root {
 	background: var(--dps-surface-2); border: 1px solid var(--dps-border); border-radius: var(--dps-radius); padding: 10px;
 }
 
+/* --- 三段定制位编辑器 ----------------------------------------------------- */
+.dps-placement { display: flex; flex-direction: column; gap: 12px; }
+.dps-placementIntro { margin: 0 0 2px; line-height: 1.5; }
+.dps-slotCard {
+	display: flex; flex-direction: column; gap: 8px; padding: 12px 14px;
+	border: 1px solid var(--dps-border); border-radius: var(--dps-radius); background: var(--dps-surface);
+	transition: border-color 0.15s ease, opacity 0.15s ease;
+}
+.dps-slotCardMuted { opacity: 0.72; }
+.dps-slotHead { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.dps-slotTitle { font-size: 14px; font-weight: 600; color: var(--dps-text); }
+.dps-slotBadge {
+	font-family: var(--dsh-font-family-mono, ui-monospace, monospace); font-size: 11px;
+	padding: 1px 7px; border-radius: 999px; color: var(--dps-muted);
+	background: var(--dps-surface-2); border: 1px solid var(--dps-border); white-space: nowrap;
+}
+.dps-slotHint { margin: 0; font-size: 12px; color: var(--dps-faint); line-height: 1.5; }
+/* 三态分段控件：一眼可见当前选择，操作只需一次点击。 */
+.dps-seg { display: inline-flex; flex-wrap: wrap; gap: 0; border: 1px solid var(--dps-border); border-radius: var(--dps-radius); overflow: hidden; align-self: flex-start; }
+.dps-segBtn {
+	appearance: none; border: none; border-right: 1px solid var(--dps-border); background: var(--dps-surface-2);
+	color: var(--dps-muted); font: inherit; font-size: 13px; padding: 5px 12px; cursor: pointer;
+}
+.dps-segBtn:last-child { border-right: none; }
+.dps-segBtn:hover:not(:disabled) { color: var(--dps-text); }
+.dps-segBtnOn { background: var(--dps-primary); color: var(--dps-primary-text); }
+.dps-segBtnOn:hover:not(:disabled) { color: var(--dps-primary-text); filter: brightness(1.06); }
+.dps-segBtn:disabled { opacity: 0.55; cursor: not-allowed; }
+
 @media (max-width: 640px) {
 	.dps-settings { padding: 0 0 24px; }
 	.dps-fieldRow > .dps-field { flex-basis: 100%; }

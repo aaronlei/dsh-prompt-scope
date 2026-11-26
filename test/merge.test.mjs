@@ -63,10 +63,10 @@ test("merge: workspaceKey 是 sha1(cwd) 前 16 位且随路径变化", () => {
 });
 
 test("merge: 无任何层时返回默认值", () => {
-	const result = merge([], { promptMode: "replace" });
+	const result = merge([], { promptMode: "replace-both" });
 	assert.deepEqual(result, {
 		promptId: null,
-		promptMode: "replace",
+		promptMode: "replace-both",
 		promptAppend: "",
 		skills: { enabled: [], disabled: [] },
 		mcp: { servers: [], disabled: [], disabledTools: {} },
@@ -116,10 +116,10 @@ test("merge: 最具体层 planId=null 表示显式无能力方案", () => {
 test("merge: promptMode 来自档案，无档案时用回退值", () => {
 	const withProfile = merge([layer("global", "global", "p1")], {
 		plans: [plan("p1", { promptId: "prompt-replace" })],
-		prompts: [prompt("prompt-replace", "replace")],
+		prompts: [prompt("prompt-replace", "replace-prefix")],
 		promptMode: "append",
 	});
-	assert.equal(withProfile.promptMode, "replace");
+	assert.equal(withProfile.promptMode, "replace-prefix");
 	const dangling = merge([layer("global", "global", "p1")], {
 		plans: [plan("p1", { promptId: "missing-prompt" })],
 		prompts: [],

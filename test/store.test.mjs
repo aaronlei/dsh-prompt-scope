@@ -90,6 +90,72 @@ test("store: createPrompt 填默认值并持久化到 prompts/<id>.json", (t) =>
 	assert.equal(reopened.getPrompt("alpha").body, "# 你好");
 });
 
+test("store: 旧 mode=replace 在加载时幂等迁移为 replace-both（活动档案与回收站）", (t) => {
+	const dataDir = mkdtempSync(join(tmpdir(), "pscope-migrate-mode-"));
+	t.after(() => rmSync(dataDir, { recursive: true, force: true }));
+	const legacy = {
+		id: "legacy", name: "Legacy", description: "", body: "old body", mode: "replace",
+		tags: [], createdAt: "2026-01-01T00:00:00.000Z", updatedAt: "2026-01-01T00:00:00.000Z",
+	};
+	const legacyTrash = { ...legacy, id: "trashed", deletedAt: "2026-02-01T00:00:00.000Z" };
+	mkdirSync(join(dataDir, "prompts"), { recursive: true });
+	mkdirSync(join(dataDir, "trash"), { recursive: true });
+	writeFileSync(join(dataDir, "prompts", "legacy.json"), JSON.stringify(legacy));
+	writeFileSync(join(dataDir, "trash", "prompt-trashed-1000.json"), JSON.stringify(legacyTrash));
+
+	// 只读模式下迁移仍执行（数据格式升级不受 locked 限制）。
+	const store = new PromptScopeStore(dataDir, { ...BASE_CONFIG, locked: true });
+	assert.equal(store.getPrompt("legacy").mode, "replace-both");
+	assert.equal(store.listPrompts(true).find((item) => item.id === "trashed").mode, "replace-both");
+	assert.equal(JSON.parse(readFileSync(join(dataDir, "prompts", "legacy.json"), "utf8")).mode, "replace-both");
+
+	// 二次加载不产生新备份、值稳定。
+	const reopened = new PromptScopeStore(dataDir, { ...BASE_CONFIG });
+	assert.equal(reopened.getPrompt("legacy").mode, "replace-both");
+});
+
+test("store: 三段 placement 独立持久化；旧 mode+body 幂等迁移为 placement", (t) => {
+	const { store, dataDir } = setup(t);
+	const placement = {
+		prefix: { action: "custom", body: "PREFIX {{model}}" },
+		profile: { enabled: true, body: "PROFILE" },
+		suffix: { action: "remove", body: "" },
+	};
+	const item = store.createPrompt({ name: "Segments", placement });
+	assert.deepEqual(item.placement, placement);
+	assert.equal(item.body, "PROFILE");
+	const reopened = new PromptScopeStore(dataDir, { ...BASE_CONFIG });
+	assert.deepEqual(reopened.getPrompt("segments").placement, placement);
+
+	// 旧档案（无 placement）：按 mode+body 派生。replace-prefix → prefix remove，正文进 profile。
+	const legacyDir = mkdtempSync(join(tmpdir(), "pscope-legacy-placement-"));
+	t.after(() => rmSync(legacyDir, { recursive: true, force: true }));
+	mkdirSync(join(legacyDir, "prompts"), { recursive: true });
+	writeFileSync(join(legacyDir, "prompts", "old.json"), JSON.stringify({
+		id: "old", name: "Old", description: "", body: "OLD BODY", mode: "replace-prefix",
+		tags: [], createdAt: "2026-01-01T00:00:00.000Z", updatedAt: "2026-01-01T00:00:00.000Z",
+	}));
+	const migrated = new PromptScopeStore(legacyDir, { ...BASE_CONFIG });
+	const old = migrated.getPrompt("old");
+	assert.deepEqual(old.placement, {
+		prefix: { action: "remove", body: "" },
+		profile: { enabled: true, body: "OLD BODY" },
+		suffix: { action: "keep", body: "" },
+	});
+});
+
+test("store: placement 非法字段被拒绝", (t) => {
+	const { store } = setup(t);
+	assert.throws(() => store.createPrompt({
+		name: "Bad",
+		placement: {
+			prefix: { action: "bogus", body: "" },
+			profile: { enabled: true, body: "" },
+			suffix: { action: "keep", body: "" },
+		},
+	}), (error) => error instanceof StoreError && error.code === "bad-request");
+});
+
 test("store: createPrompt 从名称生成唯一 slug，同名追加序号，中文名用时间兜底", (t) => {
 	const { store } = setup(t);
 	const first = store.createPrompt({ name: "Code Review", body: "" });
@@ -491,6 +557,22 @@ test("ops: registerStoreOps 注册全部存储层 op，且不含 session/catalog
 		"trash.restore",
 	]);
 	assert.equal(opsTypes.registerStoreOps, registerStoreOps);
+});
+
+test("ops: prompt.create/update 透传 placement 三段配置", (t) => {
+	const { call } = setupOps(t);
+	const placement = {
+		prefix: { action: "custom", body: "PREFIX" },
+		profile: { enabled: true, body: "MAIN" },
+		suffix: { action: "remove", body: "" },
+	};
+	const created = call("prompt.create", { name: "Seg", placement }).item;
+	assert.deepEqual(created.placement, placement);
+	const updated = call("prompt.update", {
+		id: created.id,
+		patch: { placement: { ...placement, suffix: { action: "keep", body: "" } } },
+	}).item;
+	assert.deepEqual(updated.placement.suffix, { action: "keep", body: "" });
 });
 
 test("ops: 提示词/能力方案/作用域/回收站 op 端到端", (t) => {

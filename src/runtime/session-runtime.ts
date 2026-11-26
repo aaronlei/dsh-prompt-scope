@@ -35,6 +35,12 @@ import type {} from "@deepseek-ai/dsh-system-prompt";
 import type {} from "@deepseek-ai/dsh-tools";
 import type { Config } from "../config.ts";
 import { isMcpServerEnabled, isMcpToolEnabled, isSkillEnabled, mergeEffective } from "./merge.ts";
+import {
+	filterMcpResourceSection,
+	MCP_RESOURCE_SECTION,
+	MCP_RESOURCE_TOOLS,
+	resourceToolServer,
+} from "./mcp-resource-scope.ts";
 import { invalidateClientSkillCatalog } from "./notify.ts";
 import {
 	discoverOpenAiSkills,
@@ -54,6 +60,22 @@ import { errorMessage, nowIso, renderTemplate, workspaceKey, type TemplateVars }
 
 /** 插件注入的提示词段名。 */
 export const PROFILE_SECTION = "prompt-scope:profile";
+
+/**
+ * 三段定制位渲染后的文本。
+ *
+ * 每个位置独立决定"写什么"，返回 undefined 表示该位置不注册任何段
+ * （keep=让宿主原值生效；profile.enabled=false=该段不存在）。
+ * remove 返回空串（注册同名空段撤回指令）；custom/填 返回该段自己的正文。
+ */
+export interface RenderedPlacement {
+	/** order 0：keep→undefined；remove→""；custom→prefix.body。 */
+	prefix: string | undefined;
+	/** order 3050：不填→undefined；填→profile.body。 */
+	profile: string | undefined;
+	/** order 10200：keep→undefined；remove→""；custom→suffix.body。 */
+	suffix: string | undefined;
+}
 
 /** 指令文件候选名；与宿主 `agent-instructions` 的默认一致。 */
 const INSTRUCTION_FILE_NAMES = ["AGENTS.md", "CLAUDE.md"] as const;
@@ -351,18 +373,41 @@ export class SessionRuntime {
 		}
 	}
 
-	/** 渲染一个会话的提示词正文（变量已替换）。 */
-	promptText(agent: Agent, effective?: EffectiveContext): string {
+	/**
+	 * 渲染会话的三个定制位（模板变量已替换）。
+	 *
+	 * profile 段还会追加会话级临时文本 `promptAppend`（下一轮生效）。
+	 * 若档案没有 placement（ migration 前的极端情况），退回 append 行为：
+	 * 正文放 profile。
+	 */
+	renderSegments(agent: Agent, effective?: EffectiveContext): RenderedPlacement {
 		const context = effective ?? this.effective(agent);
 		const vars = this.templateVars(agent, context.cwd);
-		const parts: string[] = [];
-		if (context.prompt !== undefined) {
-			parts.push(renderTemplate(context.prompt.body, vars));
+		const placement = context.prompt?.placement;
+		if (placement === undefined) {
+			const body = context.prompt === undefined ? "" : renderTemplate(context.prompt.body, vars);
+			const append = renderTemplate(context.config.promptAppend, vars).trim();
+			return {
+				prefix: undefined,
+				profile: [body, append].filter((part) => part.trim() !== "").join("\n\n").trim() || undefined,
+				suffix: undefined,
+			};
 		}
-		if (context.config.promptAppend.trim() !== "") {
-			parts.push(renderTemplate(context.config.promptAppend, vars));
-		}
-		return parts.join("\n\n").trim();
+		const render = (body: string): string => renderTemplate(body, vars);
+		const append = render(context.config.promptAppend).trim();
+		const prefix = placement.prefix.action === "keep" ? undefined
+			: placement.prefix.action === "remove" ? "" : render(placement.prefix.body);
+		let profile = placement.profile.enabled ? render(placement.profile.body) : undefined;
+		if (profile !== undefined && append !== "") profile = [profile, append].filter((p) => p.trim() !== "").join("\n\n").trim();
+		else if (profile === undefined && append !== "") profile = append;
+		const suffix = placement.suffix.action === "keep" ? undefined
+			: placement.suffix.action === "remove" ? "" : render(placement.suffix.body);
+		return { prefix, profile, suffix };
+	}
+
+	/** 兼容旧调用：返回 profile 段文本。 */
+	promptText(agent: Agent, effective?: EffectiveContext): string {
+		return this.renderSegments(agent, effective).profile ?? "";
 	}
 
 	/** 模板变量。 */
@@ -737,45 +782,43 @@ export class SessionRuntime {
 
 	/** 在 agent 作用域注册全部贡献，返回派生注册的刷新函数。 */
 	private install(agent: Agent, scoped: Context): () => void {
-		// 1) 提示词段：文本每次装配实时读取，档案切换/停用即时生效。
-		//    自有编号 3050 位于一方 TOOL_COMPUTER_USE(3000) 与 MCP_SERVERS(3100) 之间，
-		//    不与一方段撞号，也不依赖名字序碰巧落在 MCP 之前。
-		scoped.systemPrompt.section({
-			name: PROFILE_SECTION,
-			order: 3050,
-			interpolate: false,
-			text: () => this.promptText(agent),
-		});
-
-		// replace 模式的人设撤回：在 agent 层用同名空段遮蔽宿主 persona 定义。
-		// 仅从 waterfall 删除已准入段不会产生撤回写入；同名空段还能去掉宿主
-		// complete 标记，否则 DSH 会在 waterfall 后强制恢复 complete 段。
-		let personaShadowDispose: (() => void) | undefined;
-		let personaShadowReplace: boolean | undefined;
-		const syncPersonaShadow = (replace: boolean): void => {
-			if (personaShadowReplace === replace) return;
-			personaShadowReplace = replace;
-			personaShadowDispose?.();
-			personaShadowDispose = undefined;
-			if (!replace) return;
-			const disposers = [
-				scoped.systemPrompt.section({
-					name: PERSONA_PREFIX_SECTION,
-					order: scoped.systemPrompt.getSectionOrder("DEPLOYMENT_PERSONA_PREFIX"),
-					interpolate: false,
-					text: "",
-				}),
-				scoped.systemPrompt.section({
-					name: PERSONA_SUFFIX_SECTION,
-					order: scoped.systemPrompt.getSectionOrder("DEPLOYMENT_PERSONA_SUFFIX"),
-					interpolate: false,
-					text: "",
-				}),
-			];
-			personaShadowDispose = () => {
-				for (const dispose of disposers) dispose();
-			};
+		// 1) 三段定制位：0 / 3050 / 10200 各自独立注册/退役。
+		//    - profile(3050)：本插件自有段，enabled 时注册带正文；否则不注册（段不存在）。
+		//    - prefix(0)/suffix(10200)：用同名 section 覆盖宿主 persona。
+		//      keep=不注册（宿主原值生效）；remove=同名空段（撤回）；custom=同名段带该段正文。
+		//    同名空段/覆盖还能去掉宿主 complete 标记，避免 waterfall 后被强制恢复。
+		// 每个位置只维护「是否已注册」，不缓存文本。text 用回调实时读取当前 placement：
+		// DSH 约定会变化的指令用同步 text 回调（cookbook §2），这样会话中途改正文/
+		// 改配置无需 dispose 重注册也能在下一轮装配生效，预览与真实装配读到同一值。
+		const sectionState = {
+			prefix: { dispose: undefined as (() => void) | undefined, active: false },
+			profile: { dispose: undefined as (() => void) | undefined, active: false },
+			suffix: { dispose: undefined as (() => void) | undefined, active: false },
 		};
+		type Slot = keyof typeof sectionState;
+		const readText = (slot: Slot): string | undefined => this.renderSegments(agent)[slot];
+		const syncSection = (slot: Slot, name: string, order: number, shouldRegister: boolean): void => {
+			const state = sectionState[slot];
+			if (state.active === shouldRegister) return;
+			state.active = shouldRegister;
+			state.dispose?.();
+			state.dispose = undefined;
+			if (!shouldRegister) return;
+			state.dispose = scoped.systemPrompt.section({
+				name,
+				order,
+				interpolate: false,
+				// 返回 "" 合法（remove），不会因空串而退出注册。
+				text: () => readText(slot) ?? "",
+			});
+		};
+		const syncSegments = (): void => {
+			const segments = this.renderSegments(agent);
+			syncSection("prefix", PERSONA_PREFIX_SECTION, scoped.systemPrompt.getSectionOrder("DEPLOYMENT_PERSONA_PREFIX"), segments.prefix !== undefined);
+			syncSection("profile", PROFILE_SECTION, 3050, segments.profile !== undefined);
+			syncSection("suffix", PERSONA_SUFFIX_SECTION, scoped.systemPrompt.getSectionOrder("DEPLOYMENT_PERSONA_SUFFIX"), segments.suffix !== undefined);
+		};
+		syncSegments();
 
 		// 2) 技能：宿主技能的会话级 mask + OpenAI 标准目录的补充技能。
 		//    被禁用的技能以同名候选覆盖（modelInvocable/userInvocable=false），
@@ -863,6 +906,16 @@ export class SessionRuntime {
 			}
 		});
 
+		// 3.6) 共享 MCP 资源工具兜底：这三个工具按 `server` 参数分发，不走
+		//      `mcp__<server>__` 命名，tools.restrict() 无法按会话隐藏宿主侧的某个 server。
+		//      guard 在 agent scope 上执行，能读到本会话配置。
+		scoped.tools.guard((execution) => {
+			if (!MCP_RESOURCE_TOOLS.includes(execution.name as (typeof MCP_RESOURCE_TOOLS)[number])) return undefined;
+			const server = resourceToolServer(execution.arguments);
+			if (server === undefined || this.isServerEnabled(this.effective(agent).config, server)) return undefined;
+			return `[prompt-scope] 本会话已禁用 MCP server ${server}；如需使用请在会话能力面板中启用。`;
+		});
+
 		// 4) 工具级过滤：按当前配置动态维护 agent scope 的 restrict。
 		let restrictionDispose: (() => void) | undefined;
 		let restrictedNames = "";
@@ -873,12 +926,12 @@ export class SessionRuntime {
 			if (refreshing) return;
 			refreshing = true;
 			try {
-				// 人设遮蔽必须在工具限制的早退之前同步：只切模式时 deny 名单不变。
+				// 三段定制位必须在工具限制的早退之前同步：只切配置时 deny 名单可能不变。
 				try {
-					syncPersonaShadow(this.effective(agent).prompt?.mode === "replace");
+					syncSegments();
 				}
 				catch (error) {
-					this.deps.logger.warn(`[prompt-scope] 刷新人设遮蔽失败（${String(agent.id)}）：${errorMessage(error)}`);
+					this.deps.logger.warn(`[prompt-scope] 刷新提示词段失败（${String(agent.id)}）：${errorMessage(error)}`);
 				}
 				// 配置可能变化：先让技能 registry 的目录缓存失效（幂等）。
 				// 必须放在工具限制的早退之前——技能开关变化不改变工具 deny 列表。
@@ -1017,17 +1070,32 @@ export class SessionRuntime {
 		return { ...record, content: content.filter((block) => block !== null) } as unknown as StepMessage;
 	}
 
-	/** 处理一次真实装配的 presentation：被禁用的段置空，保留段名以产生撤回写入。 */
+	/**
+	 * 处理一次真实装配的 presentation：禁用 MCP 段置空，保留段名以产生撤回写入。
+	 *
+	 * persona 段（0/10200）与 profile 段（3050）的文本由同名 section 直接在
+	 * agent scope 提供（custom 带正文 / remove 空段 / keep 不注册），装配结果
+	 * 已经是期望值，这里不再干预，否则会把 custom 正文误置空。
+	 */
 	private filterPresentation(agent: Agent, presentation: PromptPresentation): PromptPresentation {
 		const effective = this.effective(agent);
-		const replace = effective.prompt?.mode === "replace";
 		let changed = false;
 		const sections = presentation.sections.map((section) => {
-			const hidden = replace && (section.name === PERSONA_PREFIX_SECTION || section.name === PERSONA_SUFFIX_SECTION)
-				|| this.hiddenSection(section, effective.config);
-			if (!hidden || section.text === "") return section;
-			changed = true;
-			return { ...section, text: "" };
+			if (this.hiddenSection(section, effective.config) && section.text !== "") {
+				changed = true;
+				return { ...section, text: "" };
+			}
+			if (section.name === MCP_RESOURCE_SECTION) {
+				const text = filterMcpResourceSection(
+					section.text,
+					(server) => isMcpServerEnabled(effective.config.mcp, server),
+				);
+				if (text !== section.text) {
+					changed = true;
+					return { ...section, text };
+				}
+			}
+			return section;
 		});
 		if (!changed) return presentation;
 		return { ...presentation, sections };

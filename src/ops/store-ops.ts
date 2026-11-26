@@ -56,7 +56,7 @@ export function registerStoreOps(registry: OpRegistry, deps: StoreOpDeps): void 
 			return { item: store.getPrompt(assertSlug(input.id, "id")) };
 		},
 		"prompt.create": (args) => {
-			const input = argsOf(args, ["name", "description", "body", "mode", "tags"], "prompt.create");
+			const input = argsOf(args, ["name", "description", "body", "mode", "placement", "tags"], "prompt.create");
 			return { item: store.createPrompt(validatePromptInput(input)) };
 		},
 		"prompt.update": (args) => {

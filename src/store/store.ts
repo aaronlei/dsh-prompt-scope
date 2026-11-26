@@ -10,6 +10,7 @@
 import { existsSync, readdirSync, renameSync, rmdirSync, rmSync, unlinkSync } from "node:fs";
 import { resolve } from "node:path";
 import type { Config } from "../config.ts";
+import { placementFromLegacyMode } from "../placement.ts";
 import { atomicWriteJson, ensureDataDir, listJsonFiles, readJson } from "../storage.ts";
 import { cloneToolMap } from "./merge.ts";
 import type {
@@ -92,13 +93,32 @@ function isToolMap(value: unknown): value is Record<string, string[]> {
 	return isPlainObject(value) && Object.values(value).every((tools) => isStringArray(tools));
 }
 
+/** 磁盘上可接受的 mode：缺省、四态枚举 + 旧值 `replace`（迁移前）。 */
+function isStoredPromptMode(value: unknown): boolean {
+	return value === undefined || value === "append" || value === "replace"
+		|| value === "replace-prefix" || value === "replace-suffix" || value === "replace-both";
+}
+
+/** placement 的基本结构校验（完整字段校验由 validatePlacement 负责）。 */
+function isPlacementShape(value: unknown): boolean {
+	if (!isPlainObject(value)) return false;
+	const prefix = value.prefix;
+	const suffix = value.suffix;
+	const profile = value.profile;
+	const actionOk = (a: unknown): boolean => a === "keep" || a === "remove" || a === "custom";
+	return isPlainObject(prefix) && actionOk(prefix.action) && typeof prefix.body === "string"
+		&& isPlainObject(suffix) && actionOk(suffix.action) && typeof suffix.body === "string"
+		&& isPlainObject(profile) && typeof profile.enabled === "boolean" && typeof profile.body === "string";
+}
+
 function isPromptProfile(value: unknown): value is PromptProfile {
 	if (!isPlainObject(value)) return false;
 	return typeof value.id === "string"
 		&& typeof value.name === "string"
 		&& typeof value.description === "string"
 		&& typeof value.body === "string"
-		&& (value.mode === "append" || value.mode === "replace")
+		&& isStoredPromptMode(value.mode)
+		&& (value.placement === undefined || isPlacementShape(value.placement))
 		&& isStringArray(value.tags)
 		&& typeof value.createdAt === "string"
 		&& typeof value.updatedAt === "string"
@@ -242,6 +262,48 @@ export class PromptScopeStore {
 				this.warnCorrupt(source);
 			}
 		}
+
+		this.migratePromptModes();
+	}
+
+	/**
+	 * 迁移旧提示词档案（活动 + 回收站）：
+	 *   1. 旧注入方式 `replace` → `replace-both`；
+	 *   2. 缺失 `placement` 的档案按 `mode` + `body` 补齐三段配置。
+	 *
+	 * 幂等、区别于 `config.locked`：这是数据格式升级，只读模式下也要完成。
+	 * 其他字段损坏的文件交给正常读取路径告警，不在此处理。
+	 */
+	private migratePromptModes(): void {
+		for (const directory of [DIRS.prompts, DIRS.trash]) {
+			for (const file of listJsonFiles(this.dirOf(directory))) {
+				const raw = readJson<unknown>(file, undefined);
+				if (!isPlainObject(raw)) continue;
+				const validModes = ["append", "replace-prefix", "replace-suffix", "replace-both"] as const;
+				const mode = raw.mode === "replace" ? "replace-both"
+					: (typeof raw.mode === "string" && (validModes as readonly string[]).includes(raw.mode)
+						? raw.mode : "append");
+				const needsMode = raw.mode === undefined || raw.mode === "replace";
+				const needsPlacement = raw.placement === undefined && typeof raw.body === "string";
+				if (!needsMode && !needsPlacement) continue;
+				const next: Record<string, unknown> = { ...raw, mode };
+				if (needsPlacement) {
+					next.placement = placementFromLegacyMode(
+						mode === "append" || mode === "replace-prefix" || mode === "replace-suffix" || mode === "replace-both"
+							? mode : undefined,
+						raw.body as string,
+					);
+				}
+				try {
+					atomicWriteJson(file, next, this.config.maxBackups, {
+						backupRoot: this.dirOf(DIRS.backups),
+					});
+				}
+				catch {
+					this.warnCorrupt(file);
+				}
+			}
+		}
 	}
 
 	// ---------------------------------------------------------------- 提示词
@@ -280,7 +342,8 @@ export class PromptScopeStore {
 			id,
 			name: clean.name,
 			description: clean.description ?? "",
-			body: clean.body,
+			placement: clean.placement,
+			body: clean.placement.profile.body,
 			mode: clean.mode ?? "append",
 			tags: clean.tags !== undefined ? [...clean.tags] : [],
 			createdAt: timestamp,
@@ -295,12 +358,18 @@ export class PromptScopeStore {
 		this.assertWritable();
 		const current = this.getPrompt(id);
 		const clean = validatePromptPatch(patch);
+		let placement = clean.placement ?? current.placement;
+		// 旧客户端只传 body：同步到 profile 段，保持 body 与 placement 一致。
+		if (clean.placement === undefined && clean.body !== undefined) {
+			placement = { ...placement, profile: { ...placement.profile, body: clean.body } };
+		}
 		const item: PromptProfile = {
 			id: current.id,
 			name: clean.name ?? current.name,
 			description: clean.description ?? current.description,
-			body: clean.body ?? current.body,
-			mode: clean.mode ?? current.mode,
+			placement,
+			body: placement.profile.body,
+			mode: clean.mode ?? "append",
 			tags: clean.tags !== undefined ? [...clean.tags] : [...current.tags],
 			createdAt: current.createdAt,
 			updatedAt: nowIso(),
@@ -318,7 +387,12 @@ export class PromptScopeStore {
 			id: this.allocateId(DIRS.prompts, `${source.id}-copy`, "prompt"),
 			name: withCopySuffix(source.name),
 			description: source.description,
-			body: source.body,
+			placement: {
+				prefix: { ...source.placement.prefix },
+				profile: { ...source.placement.profile },
+				suffix: { ...source.placement.suffix },
+			},
+			body: source.placement.profile.body,
 			mode: source.mode,
 			tags: [...source.tags],
 			createdAt: timestamp,
@@ -755,7 +829,7 @@ export class PromptScopeStore {
 		const clean = validatePromptInput({
 			name: raw.name,
 			description: raw.description,
-			body: raw.body,
+			...(raw.placement !== undefined ? { placement: raw.placement } : { body: raw.body, mode: raw.mode }),
 			mode: raw.mode,
 			tags: raw.tags,
 		});
@@ -763,7 +837,8 @@ export class PromptScopeStore {
 			id,
 			name: clean.name,
 			description: clean.description ?? "",
-			body: clean.body,
+			placement: clean.placement,
+			body: clean.placement.profile.body,
 			mode: clean.mode ?? "append",
 			tags: clean.tags !== undefined ? [...clean.tags] : [],
 			createdAt: raw.createdAt,

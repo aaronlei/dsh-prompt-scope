@@ -9,8 +9,12 @@
 import { isAbsolute } from "node:path";
 import Schema from "@deepseek-ai/schemastery";
 
-/** 提示词注入方式：叠加在宿主既有提示词之后，或替换人设段。 */
-export type PromptMode = "append" | "replace";
+/**
+ * 提示词注入方式：都以 `prompt-scope:profile`（order 3050）插入自己的段，
+ * 并按需要遮蔽宿主 persona 前缀（order 0）/ 后缀（order 10200）。
+ * `replace` 是旧数据里 `replace-both` 的同义词，加载时迁移，不参与新写入。
+ */
+export type PromptMode = "append" | "replace-prefix" | "replace-suffix" | "replace-both";
 
 /** 插件配置：全部可调值集中于此。 */
 export interface Config {
@@ -44,7 +48,7 @@ export interface Config {
 /** Schemastery schema：Cordis 在加载期用它校验配置并填充默认值。 */
 export const Config: Schema<Config> = Schema.object({
 	storageDir: Schema.string().default(""),
-	promptMode: Schema.union(["append", "replace"]).default("append"),
+	promptMode: Schema.union(["append", "replace-prefix", "replace-suffix", "replace-both"]).default("append"),
 	exposeTools: Schema.boolean().default(false),
 	maxBackups: Schema.natural().default(5),
 	locked: Schema.boolean().default(false),

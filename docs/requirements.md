@@ -8,6 +8,10 @@
 > **术语**：用户界面的「能力方案」= 一套「提示词档案 + 技能名单 + MCP 名单」。代码、HTTP op 与磁盘
 > 布局统一使用 `plan`（`plan.*`、`plans/<id>.json`、`planId`），与界面术语「能力方案」一一对应。
 > 「Agent 预设」专指 DSH 官方的组合级功能（`@deepseek-ai/dsh-agent-preset`），与本插件的能力方案无关。
+>
+> **更新说明（2026-11-26）**：本文 §4/§7 中提示词注入方式仍按最初的 `append`/`replace` 二态描述，
+> 属历史需求基线。现行契约已改为**三个可同时配置的定制位**（order 0 / 3050 / 10200，各有独立正文），
+> 以 [design.md](design.md) §2、§4 与 [system-prompt-customization.md](system-prompt-customization.md) §3.4 为准。
 
 ---
 
@@ -451,6 +455,6 @@
 
 ## 11. 参考
 
-- 当前安装：`/home/zl/.nvm/versions/node/v26.12.1/lib/node_modules/@deepseek-ai/dsh`（0.2.3-alpha.2）
-- 源码与文档：`/home/zl/dsh/deepseek-harness`（`docs/subsystems/`、`packages/core/system-prompt`、`packages/skill`、`packages/mcp`）
+- 当前安装：`~/.nvm/versions/node/v26.12.1/lib/node_modules/@deepseek-ai/dsh`（0.2.3-alpha.2）
+- 源码与文档：`~/dsh/deepseek-harness`（`docs/subsystems/`、`packages/core/system-prompt`、`packages/skill`、`packages/mcp`）
 - 只以上述官方源码与文档为准；不要搜索或参考任何第三方插件仓库。

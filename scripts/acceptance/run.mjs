@@ -683,7 +683,8 @@ async function checkRealAssembly(ctx) {
 	assert(result.sessionA !== result.sessionB, "探针必须创建两个不同会话");
 
 	// 1) 提示词段注入与变量渲染（会话 A）。
-	assert(result.baseHasProfileSection === true, "基础装配必须包含 prompt-scope:profile 段（空段）");
+	// 新语义：未配置时 3050 独立段不注册（不再有空段）；写入配置并刷新后才出现。
+	assert(result.baseHasProfileSection === false, "未配置的基础装配不应包含 prompt-scope:profile 段（新语义：不填即不存在）");
 	const profileText = String(result.profileSectionText ?? "");
 	assert(profileText.includes("你是探针会话"), `会话 A 的提示词未进入真实装配：${truncate(profileText)}`);
 	assert(profileText.includes(`cwd=${state.probe.workDir}`), `{{cwd}} 未渲染：${truncate(profileText)}`);
@@ -718,6 +719,25 @@ async function checkRealAssembly(ctx) {
 	assertSortedEqual(result.mcpKnownEmpty?.tools, [], "knownTools 为空：未显式勾选的新工具必须默认隐藏");
 
 	assert(result.agentsList.includes(result.sessionA) && result.agentsList.includes(result.sessionB), "宿主 agents 列表缺少探针会话");
+
+	// 9b.1) 三段 placement 专项：keep/remove/custom 在真实装配中的表现。
+	assert(result.placementError === undefined, `placement 探针异常：${truncate(String(result.placementError))}`);
+	assert(typeof result.placementSession === "string" && result.placementSession.length > 0, "placement 探针未创建独立会话");
+	const kept = result.placementKeep ?? {};
+	assert(typeof kept.prefix === "string" && kept.prefix.includes("coding agent"), `keep：persona-prefix 应为宿主默认正文，实际 ${truncate(String(kept.prefix))}`);
+	assert(kept.profile === null, `keep：不填时 3050 段应不存在，实际 ${truncate(String(kept.profile))}`);
+	const custom = result.placementCustom ?? {};
+	assert(String(custom.prefix).includes("PLACEMENT-PREFIX"), `custom：prefix 未写入正文，实际 ${truncate(String(custom.prefix))}`);
+	assert(String(custom.profile).includes("PLACEMENT-PROFILE"), `custom：profile 未写入正文，实际 ${truncate(String(custom.profile))}`);
+	assert(String(custom.suffix).includes("PLACEMENT-SUFFIX"), `custom：suffix 未写入正文，实际 ${truncate(String(custom.suffix))}`);
+	assert(String(custom.profile).includes(state.probe.workDir), "custom：profile 的 {{cwd}} 未渲染");
+	const removed = result.placementRemoved ?? {};
+	assert(removed.prefix === "" || removed.prefix === null, `remove：prefix 应为空/不存在，实际 ${truncate(String(removed.prefix))}`);
+	assert(removed.suffix === "" || removed.suffix === null, `remove：suffix 应为空/不存在，实际 ${truncate(String(removed.suffix))}`);
+	assert(removed.profile === null, `remove+不填：3050 段应不存在，实际 ${truncate(String(removed.profile))}`);
+	const restored = result.placementRestored ?? {};
+	assert(typeof restored.prefix === "string" && restored.prefix.includes("coding agent"), `切回 keep：宿主 prefix 应自动恢复，实际 ${truncate(String(restored.prefix))}`);
+	assert(restored.profile === null, "切回 keep：3050 段应保持不存在");
 }
 
 // ---------------------------------------------------------------------------
@@ -759,7 +779,8 @@ async function checkRealSessionApi(ctx) {
 	assert(sectionA !== undefined, "真实装配预览缺少 prompt-scope:profile 段");
 	assert(sectionA.text === result.profileSectionText, "预览段落文本与真实装配不一致");
 	assert(String(previewA.rendered).includes("你是探针会话"), "预览 rendered 缺少注入的提示词");
-	assert(JSON.stringify(previewA.sections.map((section) => section.name)) === JSON.stringify(result.baseSections.map((section) => section.name)), "预览段落集合/顺序与真实装配不一致");
+	// 段落基准必须取「配置后」的装配：新语义下配置会新增 3050 段，配置前的 baseSections 不含它。
+	assert(JSON.stringify(previewA.sections.map((section) => section.name)) === JSON.stringify(result.patchedSections.map((section) => section.name)), "预览段落集合/顺序与真实装配不一致");
 
 	// 3) 会话 B 的预览不含 A 的文本（隔离）。
 	const previewB = expectOk(await call("preview.prompt", { sessionId: result.sessionB }), "preview.prompt(会话 B)");

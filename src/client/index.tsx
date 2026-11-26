@@ -20,6 +20,7 @@ import { CONVERSATION_ORDER, ID, NS } from "./consts.ts";
 import { en, zh } from "./locale.ts";
 import { injectStyles } from "./styles.ts";
 import { overview } from "./api.ts";
+import { modeLabelKey } from "./modes.ts";
 import type { OverviewInfo, PluginContext, SlotProps } from "./types.ts";
 import { PlanEditor } from "./components/PlanEditor.tsx";
 import { PromptLibrary } from "./components/PromptLibrary.tsx";
@@ -74,7 +75,7 @@ function OverviewBar(props: { t: SlotProps["t"]; data: OverviewInfo; onRefresh?:
 				</span>
 				<span className="dps-statusItem">
 					{t("prompt.mode")}:
-					<span>{data.promptMode === "replace" ? t("prompt.mode.replace") : t("prompt.mode.append")}</span>
+					<span>{t(modeLabelKey(data.promptMode))}</span>
 				</span>
 			</div>
 		</div>

@@ -40,12 +40,22 @@ interface PromptProfile {
   name: string                 // 1..80
   description: string          // 0..500，默认 ""
   body: string                 // Markdown，0..200_000
-  mode: 'append' | 'replace'   // append=叠加在宿主提示词后；replace=屏蔽宿主 persona 段
+  placement: PromptPlacement   // 三段定制位（新权威字段，见下）
+  mode?: PromptMode            // 旧注入方式，仅兼容保留；加载期迁移到 placement
   tags: string[]               // 0..10，每个 1..32
   createdAt: string
   updatedAt: string
   deletedAt?: string           // 软删除（回收站）
 }
+
+/** 三段定制位：三个位置各自独立、可同时生效。 */
+interface PromptPlacement {
+  prefix:  { action: 'keep' | 'remove' | 'custom'; body: string }  // order 0
+  profile: { enabled: boolean; body: string }                      // order 3050
+  suffix:  { action: 'keep' | 'remove' | 'custom'; body: string }  // order 10200
+}
+// 运行时：keep=不注册同名段（宿主原值生效）；remove=同名空段（撤回）；
+// custom/填=同名段带该位置正文。切换时 dispose 旧注册，宿主原值自动恢复。
 
 /** 能力方案组合。 */
 interface Plan {
@@ -94,7 +104,7 @@ interface Overrides {
 /** 合并结果（会话实际生效配置）。 */
 interface EffectiveConfig {
   promptId: string | null
-  promptMode: 'append' | 'replace'   // 来自档案；无档案时 config.promptMode
+  promptMode: 'append' | 'replace-prefix' | 'replace-suffix' | 'replace-both'   // 来自档案；无档案时 config.promptMode
   promptAppend: string
   skills: { enabled: string[]; disabled: string[] }
   mcp: {
@@ -152,7 +162,9 @@ $DSH_HOME/prompt-scope/          # config.storageDir 可覆盖，必须绝对路
 
 写入：`tmp + rename` 原子替换；写前备份；`readJson` 损坏时回退并记录警告。
 兼容：`PromptScopeStore` 构造时执行一次幂等迁移——`presets/` 文件搬到 `plans/`，层文件字段
-`presetId` 改写为 `planId`，`trash/preset-*` 重命名为 `trash/plan-*`；冲突或损坏的原文件保留并告警。
+`presetId` 改写为 `planId`，`trash/preset-*` 重命名为 `trash/plan-*`；提示词档案（活动与回收站快照）的
+`mode: "replace"` 改写为 `mode: "replace-both"`，并补齐三段 `placement`（旧 mode+body 映射：
+正文进 profile，replace-* 的位设为 remove）；冲突或损坏的原文件保留并告警。
 迁移属于数据格式升级，不受 `config.locked` 只读开关影响。
 路径安全：所有 id 先校验 slug，`..`/`/`/`\\`/NUL 一律拒绝；读文件前 `resolve` 后必须仍在数据目录内。
 
@@ -176,8 +188,10 @@ persona 等），可以整体增减。本插件注册在 **agent scope**，只�
   规则，它能覆盖 global 与预设层的同名技能。因此预设 `customSkillDirs`（如 `dsh-doc`）、`~/.dsh/skills`
   与内置 `bundled` 技能都能在面板列出并按会话开关。没有活跃会话时（配置页）按默认预设的 scope 读取；
   解析根默认 `$DSH_HOME`，避免把 `dsh web` 的启动目录当项目根。
-- **提示词**：append 模式与官方预设的 persona 段共存；本插件提示词档案为 `replace` 时，
-  assemble 过滤会移除 `deployment:persona-prefix` / `deployment:persona-suffix`，即覆盖官方预设的人设段。
+- **提示词**：三个位置独立配置、可同时生效：keep=不注册同名段（官方 persona 原值生效）；
+  remove=注册同名空段（去掉宿主 `complete` 标记、产生撤回写入）；custom/填=注册同名段带该位置
+  正文（官方 `dsh-persona` 的 `text: config.prefix` 范式）。切回 keep 时 dispose 注册，宿主原值
+  由退役机制自动恢复，不改写历史。
 - **MCP**：只过滤当前 profile/preset 已注册的 server/工具/instructions；不能新增 MCP 连接，
   也不能把 preset 未挂载的 `dsh-mcp-client` 行动态加入会话。
 - **切换**：官方预设切换只允许空白会话，走 scope 父链 `rebind`，不重建 Agent；本插件的 agent scope
@@ -191,8 +205,9 @@ persona 等），可以整体增减。本插件注册在 **agent scope**，只�
 2. **提示词段**：`scope.ctx.systemPrompt.section({ name: 'prompt-scope:profile', order: 3050,
    text: () => 当前渲染文本 })`。3050 位于一方 `TOOL_COMPUTER_USE`(3000) 与 `MCP_SERVERS`(3100)
    之间，不与一方编号撞号。文本实时读取会话状态，改名/停用即时生效（注册/撤销都 emit
-   `system-prompt/change`）。`mode=replace` 时另注册 shadower：与宿主 persona 段同名的空段（仅
-   当档案声明 replace 时）；waterfall 对同名段也置空兜底，不删除名字，以保证已准入指令被撤回。
+   `system-prompt/change`）。三处位置统一用 `syncSection()`：`renderSegments()` 按 placement 渲染
+   每处文本，undefined=不注册（keep/不填），remove=同名空串段（撤回），custom/填=同名段带该位置
+   正文。0/10200 用宿主 persona 同名段覆盖，3050 用本插件自有段；同名覆盖去掉宿主 complete 标记。
 3. **技能**：`scope.ctx.skills.registerProvider()` 返回的 provider 负责两件事：
    - **mask**：`list()` 调用 `skills.snapshot({ cwd, scope: scopeParentOf(agent) })` 读父 scope
      （global + 预设层）取宿主候选，对被禁用技能返回同名 candidate 但 `invocation` 置 false，
@@ -211,7 +226,7 @@ persona 等），可以整体增减。本插件注册在 **agent scope**，只�
    - sections：禁用 server 的 `mcp:<server>` / `mcp:<server>:tools` 段置空（保留名字以产生撤回写入）；
    - tools：`tools.restrict({ deny })` 隐藏 public 名前缀为 `mcp__<server>__` 的工具
      （server 级关闭或工具级未勾选；server 新工具默认不勾选 → 隐藏）；
-   - persona 段：档案 mode=replace 时同样置空 `deployment:persona-prefix` / `deployment:persona-suffix`。
+   persona/profile 段不由 waterfall 干预（文本由同名 section 直接提供，置空会误伤 custom 正文）。
    兜底：`scope.ctx.tools.guard()` 对禁用 MCP 工具的调用返回拒绝原因（防幻觉调用）。
    deny 名单与目录都按 agent 的**父 scope**（global + 预设层）视图计算，不传 `tools.definitions(agent)`
    ——agent 对象正是本插件注册的 agent scope key，传它会把插件自己的 restrict 读回来，导致被禁工具

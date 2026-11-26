@@ -2,6 +2,19 @@
 
 ## 0.2.3 — 未发布
 
+### 系统提示词三段定制位（取代原注入方式下拉）
+
+- 提示词档案不再用单一 `mode` 下拉，而是**三个可同时配置、各自独立的定制位**：
+  人设开头 `deployment:persona-prefix`（order 0，不动/去掉/自定义）、
+  独立段 `prompt-scope:profile`（order 3050，不填/填）、
+  人设结尾 `deployment:persona-suffix`（order 10200，不动/去掉/自定义）。
+  三个位置各有自己的正文，可同时生效；依据 DSH 官方同名 section 覆盖范式
+  （`dsh-persona` 的 `text: config.prefix`）实现，而非填空隐藏。
+- 数据模型新增 `placement` 字段；旧 `mode` + `body` 在加载时幂等迁移到 placement
+  （正文进 3050，replace-* 的位设为 remove），旧客户端入参继续兼容。
+- UI 改为三段模块化编辑器（分段按钮 + 复选框 + 按需显示的正文框），遵循 DSH 主题 token。
+- 详见 `docs/system-prompt-customization.md` §3.4；order 无须独占，官方明确支持第三方同号按名排序。
+
 ### MCP 边界
 
 - MCP 页签是**只读目录**：列出宿主已接入的 server 与工具。

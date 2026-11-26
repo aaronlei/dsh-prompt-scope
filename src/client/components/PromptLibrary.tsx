@@ -9,7 +9,8 @@
 import { useCallback, useMemo, useRef, useState } from "react";
 import type { ChangeEvent, ReactNode } from "react";
 import { prompts, trash } from "../api.ts";
-import type { PromptMode, PromptProfile, PromptPatch, TrashEntry, Translate } from "../types.ts";
+import { clonePlacement, defaultPlacement, placementFromLegacy, placementOf, placementSummary } from "../modes.ts";
+import type { PromptPatch, PromptPlacement, PromptProfile, TrashEntry, Translate } from "../types.ts";
 import {
 	Button,
 	ConfirmDialog,
@@ -17,8 +18,6 @@ import {
 	ErrorNotice,
 	Field,
 	Loading,
-	Select,
-	TextArea,
 	TextInput,
 	callApi,
 	downloadJson,
@@ -30,14 +29,14 @@ import {
 	useToast,
 } from "./shared.tsx";
 import { Preview } from "./Preview.tsx";
+import { PlacementEditor } from "./PlacementEditor.tsx";
 
 /** 编辑中的提示词草稿。`id` 缺省表示新建。 */
 interface PromptDraft {
 	id?: string;
 	name: string;
 	description: string;
-	body: string;
-	mode: PromptMode;
+	placement: PromptPlacement;
 	tagsText: string;
 }
 
@@ -61,8 +60,7 @@ function serializePrompt(prompt: PromptProfile): Record<string, unknown> {
 	return {
 		name: prompt.name,
 		description: prompt.description,
-		body: prompt.body,
-		mode: prompt.mode,
+		placement: placementOf(prompt),
 		tags: prompt.tags,
 	};
 }
@@ -80,16 +78,19 @@ function importedPromptList(value: unknown): unknown[] {
 }
 
 /** 把一条导入数据规整成 `prompt.create` 入参；不合法时返回 undefined。 */
-function importedPromptInput(value: unknown): { name: string; description: string; body: string; mode: PromptMode; tags: string[] } | undefined {
+function importedPromptInput(value: unknown): { name: string; description: string; placement: PromptPlacement; tags: string[] } | undefined {
 	if (value === null || typeof value !== "object") return undefined;
 	const record = value as Record<string, unknown>;
 	if (typeof record.name !== "string" || record.name.trim() === "") return undefined;
 	const tags = Array.isArray(record.tags) ? record.tags.filter((tag): tag is string => typeof tag === "string") : [];
+	// 新格式带 placement：原样采用（字段由 Host 再校验）；旧格式按 mode+body 派生。
+	const placement = record.placement !== undefined
+		? clonePlacement(record.placement as PromptPlacement)
+		: placementFromLegacy(record.mode as PromptProfile["mode"], typeof record.body === "string" ? record.body : "");
 	return {
 		name: record.name.trim(),
 		description: typeof record.description === "string" ? record.description : "",
-		body: typeof record.body === "string" ? record.body : "",
-		mode: record.mode === "replace" ? "replace" : "append",
+		placement,
 		tags,
 	};
 }
@@ -143,7 +144,7 @@ export function PromptLibrary(props: { t: Translate }): ReactNode {
 		const tags = parseTags(draft.tagsText);
 		setSaving(true);
 		setActionError(undefined);
-		const common = { name, description: draft.description, body: draft.body, mode: draft.mode, tags };
+		const common = { name, description: draft.description, placement: draft.placement, tags };
 		const result = draft.id === undefined
 			? await callApi(prompts.create(common), (failure) => setActionError(failureText(failure, t)))
 			: await callApi(
@@ -230,8 +231,7 @@ export function PromptLibrary(props: { t: Translate }): ReactNode {
 		const payload = {
 			name: draft.name,
 			description: draft.description,
-			body: draft.body,
-			mode: draft.mode,
+			placement: draft.placement,
 			tags: parseTags(draft.tagsText),
 		};
 		downloadJson(`prompt-${draft.name.trim().replace(/\s+/g, "-") || "untitled"}.json`, payload);
@@ -261,7 +261,7 @@ export function PromptLibrary(props: { t: Translate }): ReactNode {
 					title={locked ? t("session.locked") : undefined}
 					onClick={() => {
 						setActionError(undefined);
-						setDraft({ name: "", description: "", body: "", mode: "append", tagsText: "" });
+						setDraft({ name: "", description: "", placement: defaultPlacement(), tagsText: "" });
 					}}
 				>
 					{t("prompt.new")}
@@ -314,15 +314,6 @@ export function PromptLibrary(props: { t: Translate }): ReactNode {
 									placeholder={t("prompt.name")}
 								/>
 							</Field>
-							<Field label={t("prompt.mode")} hint={t("prompt.modeHint")}>
-								<Select
-									value={draft.mode}
-									onChange={(mode) => setDraft({ ...draft, mode: mode === "replace" ? "replace" : "append" })}
-								>
-									<option value="append">{t("prompt.mode.append")}</option>
-									<option value="replace">{t("prompt.mode.replace")}</option>
-								</Select>
-							</Field>
 						</div>
 						<Field label={t("prompt.description")}>
 							<TextInput
@@ -334,12 +325,12 @@ export function PromptLibrary(props: { t: Translate }): ReactNode {
 						<Field label={t("prompt.tags")}>
 							<TextInput value={draft.tagsText} onChange={(tagsText) => setDraft({ ...draft, tagsText })} />
 						</Field>
-						<Field label={t("prompt.body")}>
-							<TextArea
-								value={draft.body}
-								onChange={(body) => setDraft({ ...draft, body })}
-								rows={12}
-								placeholder={"# System prompt\n\nYou are …"}
+						<Field label={t("placement.title")} hint={t("placement.sectionHint")}>
+							<PlacementEditor
+								placement={draft.placement}
+								onChange={(placement) => setDraft({ ...draft, placement })}
+								t={t}
+								disabled={locked}
 							/>
 						</Field>
 					</div>
@@ -357,7 +348,7 @@ export function PromptLibrary(props: { t: Translate }): ReactNode {
 							<span className="dps-listName">{prompt.name}</span>
 							{prompt.description === "" ? null : <span className="dps-listDesc">{prompt.description}</span>}
 							<span className="dps-listMeta">
-								<span>{prompt.mode === "replace" ? t("prompt.mode.replace") : t("prompt.mode.append")}</span>
+								<span>{placementSummary(prompt, t)}</span>
 								<span>{t("updatedAt")} {formatTime(prompt.updatedAt, t)}</span>
 								<span className="dps-mono">{prompt.id}</span>
 							</span>
@@ -377,8 +368,7 @@ export function PromptLibrary(props: { t: Translate }): ReactNode {
 									id: prompt.id,
 									name: prompt.name,
 									description: prompt.description,
-									body: prompt.body,
-									mode: prompt.mode,
+									placement: clonePlacement(placementOf(prompt)),
 									tagsText: tagsToText(prompt.tags),
 								});
 							}}

@@ -10,14 +10,18 @@
 /** 作用域名。 */
 export type ScopeName = "global" | "workspace" | "session";
 
-/** 提示词注入方式。 */
-export type PromptMode = "append" | "replace";
+import type { PromptPlacement } from "../placement.ts";
+
+/** 提示词注入方式（四态；旧值 `replace` 加载时迁移为 `replace-both`；仅兼容保留）。 */
+export type PromptMode = "append" | "replace-prefix" | "replace-suffix" | "replace-both";
 
 /** 提示词档案。 */
 export interface PromptRecord {
 	id: string;
 	name: string;
 	description: string;
+	/** 三段定制位（order 0 / 3050 / 10200）。 */
+	placement: PromptPlacement;
 	body: string;
 	mode: PromptMode;
 	tags: string[];

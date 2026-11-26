@@ -13,6 +13,7 @@
 import { useCallback, useEffect, useState } from "react";
 import type { ReactNode } from "react";
 import { catalog, plans, prompts, sessions } from "../api.ts";
+import { modeLabelKey } from "../modes.ts";
 import type { McpServerInfo, Translate } from "../types.ts";
 import { draftOf, overridesOf, previewDraft, sessionLayerOf, type PanelData, type PanelDraft } from "../session-draft.ts";
 import { groupSkills, type SkillGroup } from "../skill-groups.ts";
@@ -247,7 +248,7 @@ function SessionPanelBody(props: { t: Translate; sessionId: string; onClose: () 
 							<div className="dps-notice">
 								<div><strong>{t("session.effective")}</strong></div>
 								<div>{t("session.profile")}: {profileName}</div>
-								<div>{t("session.promptMode")}: {data.state.effective?.promptMode === "replace" ? t("prompt.mode.replace") : t("prompt.mode.append")}</div>
+								<div>{t("session.promptMode")}: {t(modeLabelKey(data.state.effective?.promptMode))}</div>
 								<div>{t("session.sourcePlan")}: {sourcePlanName}</div>
 								<div className="dps-faint">{t("session.nextTurn")}</div>
 							</div>

@@ -109,11 +109,92 @@
 |---|---|---|
 | 提示词档案段 `prompt-scope:profile` | `install()` 中 `PROFILE_SECTION` | 自有 order **3050**（`TOOL_COMPUTER_USE` 3000 与 `MCP_SERVERS` 3100 之间），不与一方段撞号 |
 | `system-prompt/assemble` 处理 | `install()` waterfall → `filterPresentation()` / `hiddenSection()` | 禁用 server 的 `mcp:<server>` / `mcp:<server>:tools` 段**置空而非删除**，保留名字让 DSH 发出撤回写入（`MCP_SERVERS` = 3100） |
+| 共享资源 server 名单过滤 | `filterPresentation()` → `filterMcpResourceSection()` | `mcp-resource-servers` 是共享段（同用 `MCP_SERVERS` = 3100），server 名在正文的 JSON 数组里；按会话禁用名单移除 server，名单为空时整段置空，保留段名以正确撤回已准入指令 |
 | `replace` 人设遮蔽 | `install()` 中 `syncPersonaShadow()`（由 `refresh()` 同步）+ `filterPresentation()` 兜底 | agent scope 同名空段遮蔽 `PERSONA_PREFIX_SECTION`（0）/ `PERSONA_SUFFIX_SECTION`（10200），去掉宿主 `complete` 标记；waterfall 对同名段置空兜住注册顺序差异 |
-| 工具隐藏与兜底 | `refresh()` 中 `tools.restrict()`、`scoped.tools.guard()` | 工具 schema 走 `toolOrder` 序列，不在 presentation 里 |
+| 工具隐藏与兜底 | `refresh()` 中 `tools.restrict()`、`scoped.tools.guard()` | 工具 schema 走 `toolOrder` 序列，不在 presentation 里；共享资源工具（3 个）按 `server` 参数在 agent scope guard 中拒绝，绕过 `mcp__<server>__` 命名规则 |
 | 最终预览 | `src/runtime/inspect.ts` 的 `mcpCatalog()` / `previewPrompt()` | 调真实 `assemble({ scope: agent, agent })` + `renderPrompt()`，不凭本地配置臆造 |
 | AGENTS.md 会话级减法 | `src/runtime/session-runtime.ts` 的 `install()` → `agent/pre-step` → `filterInstructionMessages()` | 属于 user 消息通道；按前缀切分同一 text block，且**不改 source 字段**，保住宿主 baseline 对账 |
 | 生命周期 | 全部注册走 scope/effect | Agent/插件卸载即回收 |
+
+### 3.4 可定制面盘点（对照 monorepo 源码核实）
+
+> 依据：`deepseek-harness` 源码 checkout（与 §0 同版本约束）。
+> 目的是澄清 §2.1 表格里"定制含义"一列的真实边界——编号表里有名字，
+> 不等于该位置"可定制"。核实方式：全仓 `getSectionOrder()` 调用点、
+> `SystemPrompt` 构造期注册、以及 `system-prompt/assemble` 的撤回/准入语义。
+
+#### 3.4.1 三种完全不同的"定制"
+
+§2.1 的格子实际混合了三类东西，不能一概而论：
+
+1. **部署配置层**：改 `cordis.yml` / 插件配置，全局生效、不能按会话改。
+2. **同名遮蔽层**（真正的"主定制位"）：在子 scope 用**同名** section 覆盖，最近 scope / 同 scope 最新注册胜出；`dispose` 后显露下层旧定义。
+3. **编号占位**：只在编号表与测试里出现、当前没有任何注册的空号——不是可定制位，只是可用编号。
+
+关键机制：**order 只决定排序，同名才决定谁生效**。遮蔽靠"同名 + 更近 scope"，不是靠 order。
+
+#### 3.4.2 `HARNESS_IDENTITY`（−1000）：只有全局开关，文本写死
+
+`SystemPrompt` 构造期注册（monorepo 源码 `packages/core/system-prompt/src/index.ts:509-519`）：
+
+```ts
+if (config.includeHarnessIdentity ?? true) {
+  this.section({
+    name: 'harness:identity',
+    order: this.getSectionOrder('HARNESS_IDENTITY'),
+    text: 'You are an AI agent powered by DeepSeek Harness.',
+  })
+}
+```
+
+- 文本写死，没有 `text(context)` 回调，也没有配置文本字段；唯一开关是 `includeHarnessIdentity: false`（README 明确：仅在兼容性部署拥有完整系统提示词时设 false）。
+- 全仓无任何包用同名 section 覆盖它；测试把 `harness:identity` 当"每份装配都自带的内置项"（`BUILT_IN` 常量）。
+- 技术上 agent scope 注册同名空段能遮蔽，但**属于越界**：身份句是 DSH 自称，归属方是宿主，不应按会话改写。
+
+**结论**：可部署级关闭，不可按会话定制文本。
+
+#### 3.4.3 `TOOL_REPORT`（2900）：空号，可回收利用但非稳定契约
+
+- `TOOL_REPORT` 只在编号表（`index.ts:218`）与测试列表（`tests/system-prompt.spec.ts:23`）出现；
+- 全仓无 `getSectionOrder('TOOL_REPORT')` 调用、无 `tool:report` 段、无 report 工具包（grep 命中的只是测试里名为 "report" 的文件）。
+
+**结论**：当前往 2900 注册自己的段不会顶掉任何东西，但它是**一方预留编号**——将来 DSH 若在 2900 注册真正的段，同号不同名只会按名字排序共存，顺序可能与己方段交错。回收利用可以，别当成稳定契约。
+
+#### 3.4.4 完整盘点
+
+| 档位 | 位置 | 可定制性 | 源码依据 / 理由 |
+|---|---|---|---|
+| **部署配置** | `HARNESS_IDENTITY`(−1000) | 仅 `includeHarnessIdentity` 开关，文本写死 | `index.ts:513-518`；README：仅兼容性部署设 false |
+| | `DEPLOYMENT_PERSONA_PREFIX`(0) / `SUFFIX`(10200) 默认文本 | `personaPrefix` / `personaSuffix` 配置 | `index.ts:520-530` 构造期注册 |
+| | persona `complete` 标记 | `dsh-persona` 的 `complete` 配置 | `dsh-persona/lib/index.js`；`complete` 段在 waterfall 后强制独占恢复 |
+| | runtime context 各项 | `includeRuntimeContext` / `suppressRuntimeContext()`；`required` 项（cwd、subagent identity、PLUGIN_CLIS）不可抑制 | `index.ts:531`、测试"retains required user context" |
+| | 工具顺序 | `toolOrder` 配置（独立序列，须含 `<unlisted-tools>`） | `validateToolOrder` |
+| **同名遮蔽（主定制位）** | `deployment:persona-prefix`(0) / `suffix`(10200) | **可**：子 scope 注册同名 section | `dsh-persona`、`subagent/src/child-agent.ts:219`（官方自己按会话覆写 persona）、本插件 `syncPersonaShadow()` |
+| | `plan:status`(501) | 同理可同名覆盖 | `plan-mode/src/index.ts` 在 500、501 各注册一条 |
+| **共享 order（并存，按名过滤）** | `MCP_SERVERS`(3100) | 不可整槽替换；按 server 名置空/过滤 | `mcp-client`、`connector/*`、`mcp-resources` 共用此 order；本插件 waterfall 按 server 置空 |
+| | `TOOL_COMPUTER_USE`(3000) | 同号不同名并存 | cua / browser-use-stagehand / computer-use-cua-driver-native 三个实验包同号 |
+| | 高阶工具段（2800 等） | 每工具一名，按工具语义注册 | `tool-subagent`、`tool-workflow` 等 |
+| **一方独占（不应改）** | 工具习惯段（1000–2700）、`DELIVERABLE_FILE_REFERENCES`(9000)、`STRUCTURED_OUTPUT`(9900)、`HARNESS_SOURCE`(10000)、`WEB_SURFACE`(10100) | 技术可遮蔽，但不应覆盖 | 承载工具协议与安全约定（web 内容不可信、退出码检查、结构化输出等）；工具已加载却遮蔽说明段 = 给了工具删说明书，且 `complete` 段在 waterfall 后强制恢复 |
+
+#### 3.4.5 为什么这样设计
+
+1. **所有权原则**：提示词中的每个事实恰好有一个归属方（见 §0）。身份归 DSH、persona 归部署、工具习惯归工具插件、MCP 段归各 server；正确边界是"只贡献自己拥有的事实"，因此只有 persona 被设计成可同名覆盖的主定制位。
+2. **撤回语义**：改文本发替换、空文本发撤回、dispose 发退役、waterfall 过滤对已准入段无效、`complete` 段在 waterfall 后强制恢复（见 §4 与安装版 `system-prompt/lib/index.js:383-410`）。这正是本插件 `replace` 必须用同名空段（让生效定义不再带 `complete`）而非 waterfall 过滤的原因。
+3. **编号纪律**：测试强制一方编号"整数、唯一、相邻至少差 10"（`tests/system-prompt.spec.ts:158-167`），第三方须用自有有限编号（本插件选 3050，卡在 3000 与 3100 之间）；"蹭编号"会与一方段交错。
+
+#### 3.4.6 本插件的最终落地形态（三段定制位）
+
+单一 `mode` 下拉无法表达"同时定制多个位置"，已废弃。现改为三个可同时配置、各自独立的定制位：
+
+| 位置 | 状态 | 运行时动作（同名 section 覆盖） |
+|---|---|---|
+| `deployment:persona-prefix` (0) | 不动 / 去掉 / 自定义 | 不注册 / 注册同名空段 / 注册同名段带该位置正文 |
+| `prompt-scope:profile` (3050) | 不填 / 填 | 不注册 / 注册自有段带正文 |
+| `deployment:persona-suffix` (10200) | 不动 / 去掉 / 自定义 | 同 prefix |
+
+"自定义/填"用官方 `dsh-persona` 范式（`text: config.prefix`）把正文写进该位置，而非填空隐藏——
+这正是 §3.4 反复强调的"定制位"正解。切回"不动/不填"时 dispose 注册，宿主原值由退役机制自动恢复。
+order 无须独占：官方明确外部插件可用任意有限数字，同号按名字确定性排序（见 §3.4.5 编号纪律）。
 
 ## 4. 生命周期语义：如何正确"撤回"
 
