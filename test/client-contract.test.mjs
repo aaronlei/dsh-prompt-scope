@@ -19,6 +19,8 @@ const root = new URL("..", import.meta.url).pathname;
 const packageJson = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
 const name = packageJson.name;
 const clientSource = readFileSync(join(root, "src", "client", "index.tsx"), "utf8");
+const sharedSource = readFileSync(join(root, "src", "client", "components", "shared.tsx"), "utf8");
+const scopeSource = readFileSync(join(root, "src", "client", "components", "ScopeManager.tsx"), "utf8");
 const localeSource = readFileSync(join(root, "src", "client", "locale.ts"), "utf8");
 const stylesSource = readFileSync(join(root, "src", "client", "styles.ts"), "utf8");
 const bundlePath = join(root, "lib", "client.js");
@@ -66,12 +68,36 @@ test("client bundle: 只 require baseline 模块", () => {
 	}
 });
 
-test("client 注册: 三个槽位与注册键声明齐全", () => {
+test("client 注册: 五处槽位与注册键声明齐全", () => {
+	assert.match(clientSource, /name:\s*"sidebar\.panellist",\s*id:\s*ID/, "主侧栏 sidebar.panellist 入口缺失");
+	assert.match(clientSource, /name:\s*"sidebar\.panellist"[\s\S]*?label:\s*\(\)\s*=>\s*t\("title"\)/, "主侧栏入口缺少动态标签");
+	assert.match(clientSource, /name:\s*"main",\s*key:\s*ID/, "main 主面板注册缺失");
 	assert.match(clientSource, /name:\s*"plugins\.bundle\.config",\s*key:\s*ID/, "plugins.bundle.config 注册缺失");
 	assert.match(clientSource, /name:\s*"conversation\.input\.left",\s*id:\s*ID/, "conversation.input.left 注册缺失");
 	assert.match(clientSource, /name:\s*"shell\.overlay",\s*id:\s*ID/, "shell.overlay 注册缺失");
 	assert.match(clientSource, /locale:\s*NS/, "槽位未绑定 locale 命名空间");
-	assert.doesNotMatch(clientSource, /settings\.section/, "不再注册 settings.section（管理界面放在插件卡片页）");
+});
+
+test("管理页签: 统一容器与五页签介绍", () => {
+	assert.match(sharedSource, /export function TabPage\(/, "缺少五个页签共用的容器组件");
+	assert.match(clientSource, /dps-tabIntro/, "页签下方未统一渲染介绍文案");
+	assert.equal((clientSource.match(/introKey:\s*"/g) ?? []).length, 5, "并非五个页签都配置了介绍文案");
+	for (const key of ["tab.intro.prompts", "tab.intro.plans", "tab.intro.scopes", "sources.hint", "mcp.hint"]) {
+		assert.ok(localeSource.includes(`"${key}"`), `缺少介绍文案：${key}`);
+	}
+});
+
+test("作用域列表: 标签切换、会话标题、紧凑行与分页", () => {
+	assert.match(scopeSource, /dps-scopeTabs/, "作用域列表未使用标签切换");
+	assert.match(scopeSource, /SCOPE_ORDER\.map\(/, "未按层级生成标签");
+	assert.match(scopeSource, /dps-scopeRowLine/, "记录未使用两行紧凑布局");
+	assert.match(scopeSource, /dps-scopePager/, "缺少分页控件");
+	assert.match(scopeSource, /buildPages\(currentPage, totalPages\)/, "未生成分页页码");
+	assert.match(scopeSource, /useSessionList\(sessions\)/, "未订阅宿主会话列表");
+	assert.match(scopeSource, /openSession\(layer\.key\)/, "会话层未接入打开会话回调");
+	assert.match(scopeSource, /workspaceByPath\.get\(/, "工作区层未匹配宿主工作区");
+	assert.match(scopeSource, /openWorkspaceFor\(workspace\.workspaceId\)/, "工作区层未接入打开工作区回调");
+	assert.match(scopeSource, /activeSessionIds\.has\(layer\.key\)/, "未标记当前运行会话");
 });
 
 test("client 注册: 数据访问只走 postOp(/api/prompt-scope)", () => {
@@ -89,6 +115,7 @@ test("styles: CSS 注入函数存在且模块体无副作用", () => {
 	assert.match(stylesSource, /export function injectStyles\(\)/, "缺少 injectStyles 导出");
 	assert.ok(stylesSource.includes("data-plugin-css"), "缺少样式标签幂等标识");
 	assert.ok(stylesSource.includes("var(--dsh-color-text, #"), "颜色未提供主题变量回退");
+	assert.match(stylesSource, /\.dps-settings\s*\{[^}]*overflow-y:\s*auto/, "管理面板缺少纵向滚动容器");
 	assert.match(clientSource, /ctx\.effect\(\(\)\s*=>\s*injectStyles\(\)/, "样式注入未放在 apply() 的 effect 内");
 });
 

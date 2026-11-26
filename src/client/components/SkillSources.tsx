@@ -17,6 +17,7 @@ import {
 	EmptyState,
 	ErrorNotice,
 	Loading,
+	TabPage,
 	TextInput,
 	callApi,
 	failureText,
@@ -294,7 +295,7 @@ export function SkillSources(props: { t: Translate }): ReactNode {
 	};
 
 	return (
-		<div className="dps-panelSection">
+		<TabPage>
 			{state.loading && state.data === undefined ? <Loading t={t} /> : null}
 			{state.error === undefined ? null : (
 				<>
@@ -307,8 +308,6 @@ export function SkillSources(props: { t: Translate }): ReactNode {
 
 			{state.data === undefined || draft === undefined ? null : (
 				<>
-					<div className="dps-notice">{t("sources.hint")}</div>
-
 					<div className="dps-panelSection">
 						<h3 className="dps-panelSectionTitle">{t("sources.all")}</h3>
 						<div className="dps-hint">{t("sources.allHint")}</div>
@@ -405,6 +404,6 @@ export function SkillSources(props: { t: Translate }): ReactNode {
 					{toast === undefined ? null : <div className="dps-toast">{toast}</div>}
 				</>
 			)}
-		</div>
+		</TabPage>
 	);
 }

@@ -1,5 +1,5 @@
 /**
- * 作用域管理（设置页「作用域」页签）。
+ * 作用域管理（管理界面「作用域」页签）。
  *
  * 三层作用域 global / workspace / session，优先级 session > workspace > global
  * （requirements FR-4）。页面展示 Host 的 `overview` 结果，编辑与清除分别走
@@ -8,10 +8,21 @@
  *
  * @module dsh-prompt-scope/client/components/ScopeManager
  */
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { layers, overview, plans } from "../api.ts";
-import type { AgentSession, Overrides, Plan, ScopeKind, ScopeLayer, Translate } from "../types.ts";
+import type {
+	AgentSession,
+	Overrides,
+	Plan,
+	ScopeKind,
+	ScopeLayer,
+	SessionsService,
+	SessionListState,
+	Translate,
+	WorkspacesService,
+	WorkspaceListState,
+} from "../types.ts";
 import {
 	Button,
 	ConfirmDialog,
@@ -20,6 +31,7 @@ import {
 	Field,
 	Loading,
 	Select,
+	TabPage,
 	TextArea,
 	TextInput,
 	callApi,
@@ -30,8 +42,76 @@ import {
 	useToast,
 } from "./shared.tsx";
 
-/** 作用域下拉的显示顺序：由具体到通用。 */
+/** 作用域下拉与列表分组的顺序：由具体到通用。 */
 const SCOPE_ORDER: ScopeKind[] = ["session", "workspace", "global"];
+
+/** 分组说明文案。 */
+const GROUP_HINT_KEY: Record<ScopeKind, string> = {
+	session: "scope.group.sessionHint",
+	workspace: "scope.group.workspaceHint",
+	global: "scope.group.globalHint",
+};
+
+/** 分页页码序列：首页、末页、当前页附近，省略处用 … 表示。 */
+function buildPages(current: number, total: number): (number | "…")[] {
+	const keep = new Set<number>([1, 2, 3, 4, 5, total - 1, total, current - 2, current - 1, current, current + 1, current + 2]);
+	const pages = [...keep].filter((page) => page >= 1 && page <= total).sort((left, right) => left - right);
+	const result: (number | "…")[] = [];
+	let previous = 0;
+	for (const page of pages) {
+		if (previous !== 0 && page - previous > 1) result.push("…");
+		result.push(page);
+		previous = page;
+	}
+	return result;
+}
+
+/** 空列表常量：服务缺失时保持稳定引用。 */
+const EMPTY_SESSION_LIST: SessionListState = { ids: [], byId: {} };
+const EMPTY_WORKSPACE_LIST: WorkspaceListState = { items: [] };
+const EMPTY_AGENTS: AgentSession[] = [];
+const EMPTY_LAYERS: ScopeLayer[] = [];
+
+/** 读取会话列表快照并在宿主列表变化时刷新。 */
+function useSessionList(sessions: SessionsService | undefined): SessionListState {
+	const [version, setVersion] = useState(0);
+	useEffect(() => {
+		if (sessions === undefined) return;
+		return sessions.list.subscribe(() => setVersion((value) => value + 1));
+	}, [sessions]);
+	void version;
+	return sessions?.list.getSnapshot() ?? EMPTY_SESSION_LIST;
+}
+
+/** 读取工作区列表快照并在宿主列表变化时刷新。 */
+function useWorkspaceList(workspaces: WorkspacesService | undefined): WorkspaceListState {
+	const [version, setVersion] = useState(0);
+	useEffect(() => {
+		if (workspaces === undefined) return;
+		return workspaces.list.subscribe(() => setVersion((value) => value + 1));
+	}, [workspaces]);
+	void version;
+	return workspaces?.list.getSnapshot() ?? EMPTY_WORKSPACE_LIST;
+}
+
+/** 去掉目录尾部斜杠，便于把作用域 cwd 与工作区 path 对齐。 */
+function normalizeDirectory(path: string | undefined): string | undefined {
+	if (path === undefined) return undefined;
+	const trimmed = path.replace(/\/+$/, "");
+	return trimmed === "" ? "/" : trimmed;
+}
+
+/** 可打开目标的标题按钮。 */
+function ScopeTitleButton(props: { title: string; hint: string; onClick: () => void }): ReactNode {
+	return (
+		<button type="button" className="dps-scopeTitleLink" title={props.hint} onClick={props.onClick}>
+			<span className="dps-scopeRowTitle">{props.title}</span>
+			<svg width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+				<path d="M6 3h7v7M13 3 4 12" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" />
+			</svg>
+		</button>
+	);
+}
 
 /** 编辑中的作用域层草稿。 */
 interface LayerDraft {
@@ -57,7 +137,13 @@ const SCOPE_LABEL_KEY: Record<ScopeKind, string> = {
 function parseOverrides(text: string): Overrides | undefined {
 	const trimmed = text.trim();
 	if (trimmed === "") return {};
-	const parsed: unknown = JSON.parse(trimmed);
+	let parsed: unknown;
+	try {
+		parsed = JSON.parse(trimmed);
+	}
+	catch {
+		return undefined;
+	}
 	if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) return undefined;
 	return parsed as Overrides;
 }
@@ -91,8 +177,14 @@ function emptyDraft(scope: ScopeKind): LayerDraft {
 }
 
 /** 作用域页签。 */
-export function ScopeManager(props: { t: Translate }): ReactNode {
-	const { t } = props;
+export function ScopeManager(props: {
+	t: Translate;
+	sessions?: SessionsService;
+	workspaces?: WorkspacesService;
+	openSession?: (sessionId: string) => void;
+	openWorkspace?: (workspaceId: string) => Promise<void>;
+}): ReactNode {
+	const { t, sessions, workspaces, openSession, openWorkspace } = props;
 	const locked = useLocked();
 	const [draft, setDraft] = useState<LayerDraft | null>(null);
 	const [saving, setSaving] = useState(false);
@@ -100,6 +192,10 @@ export function ScopeManager(props: { t: Translate }): ReactNode {
 	const [confirm, setConfirm] = useState<{ scope: ScopeKind; key: string } | undefined>(undefined);
 	const [busy, setBusy] = useState(false);
 	const [toast, showToast] = useToast();
+	const [scopeTab, setScopeTab] = useState<ScopeKind>("session");
+	const [page, setPage] = useState(1);
+	const [pageSize, setPageSize] = useState(10);
+	const [jump, setJump] = useState("1");
 
 	const load = useCallback(async (): Promise<{ layers: ScopeLayer[]; agents: AgentSession[]; plans: Plan[] }> => {
 		const [overviewResult, planResult] = await Promise.all([overview(), plans.list()]);
@@ -125,6 +221,41 @@ export function ScopeManager(props: { t: Translate }): ReactNode {
 		for (const layer of data?.layers ?? []) if (layer.cwd !== undefined) cwds.add(layer.cwd);
 		return [...cwds];
 	}, [data?.agents, data?.layers]);
+	const sessionList = useSessionList(sessions);
+	const sessionTitles = useMemo(() => {
+		const titles = new Map<string, string>();
+		for (const id of sessionList.ids) {
+			const row = sessionList.byId[id];
+			if (row !== undefined) titles.set(id, row.displayTitle ?? row.title ?? id);
+		}
+		return titles;
+	}, [sessionList]);
+	const agents = data?.agents ?? EMPTY_AGENTS;
+	const activeSessionIds = useMemo(
+		() => new Set(agents.map((agent) => agent.sessionId)),
+		[agents],
+	);
+	const titleOfSession = useCallback(
+		(id: string): string => sessionTitles.get(id) ?? id,
+		[sessionTitles],
+	);
+	const workspaceList = useWorkspaceList(workspaces);
+	const workspaceByPath = useMemo(() => {
+		const rows = new Map<string, { workspaceId: string; title?: string }>();
+		for (const row of workspaceList.items) {
+			const path = normalizeDirectory(row.path);
+			if (path === undefined) continue;
+			rows.set(path, { workspaceId: row.workspaceId, title: row.title });
+		}
+		return rows;
+	}, [workspaceList]);
+	const openWorkspaceFor = (workspaceId: string): void => {
+		if (openWorkspace === undefined) return;
+		void openWorkspace(workspaceId).catch((error: unknown) => {
+			const message = error instanceof Error ? error.message : String(error);
+			showToast(t("scope.openWorkspaceFailed", { error: message }));
+		});
+	};
 
 	/** 修改草稿字段。 */
 	const patchDraft = (patch: Partial<LayerDraft>): void => {
@@ -141,16 +272,12 @@ export function ScopeManager(props: { t: Translate }): ReactNode {
 	const saveDraft = async (): Promise<void> => {
 		if (draft === null) return;
 		setActionError(undefined);
-		let overrides: Overrides;
-		try {
-			const parsed = parseOverrides(draft.overridesText);
-			if (parsed === undefined) throw new Error(t("error.badRequest"));
-			overrides = parsed;
-		}
-		catch (error) {
-			patchDraft({ overridesError: t("scope.invalidJson", { error: error instanceof Error ? error.message : String(error) }) });
+		const parsed = parseOverrides(draft.overridesText);
+		if (parsed === undefined) {
+			patchDraft({ overridesError: t("scope.invalidJson", { error: t("error.badRequest") }) });
 			return;
 		}
+		const overrides = parsed;
 		const append = draft.promptAppend.trim();
 		if (append === "") delete overrides.promptAppend;
 		else overrides.promptAppend = draft.promptAppend;
@@ -190,10 +317,40 @@ export function ScopeManager(props: { t: Translate }): ReactNode {
 		showToast(t("scope.clearDone"));
 	};
 
-	const layerItems = data?.layers ?? [];
+	const layerItems = data?.layers ?? EMPTY_LAYERS;
+	const counts: Record<ScopeKind, number> = { session: 0, workspace: 0, global: 0 };
+	for (const layer of layerItems) counts[layer.scope] += 1;
+	const activeScope = scopeTab;
+	const activeRows = layerItems.filter((layer) => layer.scope === activeScope);
+	const totalPages = Math.max(1, Math.ceil(activeRows.length / pageSize));
+	const currentPage = Math.min(page, totalPages);
+	const pageRows = activeRows.slice((currentPage - 1) * pageSize, currentPage * pageSize);
+	const pages = useMemo(() => buildPages(currentPage, totalPages), [currentPage, totalPages]);
+
+	const initialScopeReady = useRef(false);
+	useEffect(() => {
+		if (initialScopeReady.current || layerItems.length === 0) return;
+		initialScopeReady.current = true;
+		if (counts[scopeTab] !== 0) return;
+		const first = SCOPE_ORDER.find((scope) => counts[scope] > 0);
+		if (first !== undefined) setScopeTab(first);
+	}, [counts, scopeTab, layerItems.length]);
+	useEffect(() => { setPage(1); }, [activeScope, pageSize]);
+	useEffect(() => { setJump(String(currentPage)); }, [currentPage]);
+
+	const goToPage = useCallback((target: number): void => {
+		const next = Math.min(Math.max(Math.trunc(target), 1), totalPages);
+		setPage(next);
+		setJump(String(next));
+	}, [totalPages]);
+	const commitJump = useCallback((): void => {
+		const parsed = Number(jump);
+		if (jump.trim() === "" || !Number.isFinite(parsed)) setJump(String(currentPage));
+		else goToPage(parsed);
+	}, [jump, currentPage, goToPage]);
 
 	return (
-		<div className="dps-root dps-stack">
+		<TabPage>
 			<div className="dps-rowWrap">
 				<span className="dps-muted dps-grow">{t("scope.priority")}</span>
 				<Button
@@ -202,7 +359,7 @@ export function ScopeManager(props: { t: Translate }): ReactNode {
 					title={locked ? t("session.locked") : undefined}
 					onClick={() => {
 						setActionError(undefined);
-						setDraft(emptyDraft("global"));
+						setDraft(emptyDraft(activeScope));
 					}}
 				>
 					{t("scope.newLayer")}
@@ -279,9 +436,9 @@ export function ScopeManager(props: { t: Translate }): ReactNode {
 												key={agent.sessionId}
 												size="small"
 												onClick={() => patchDraft({ key: agent.sessionId })}
-												title={agent.title ?? agent.sessionId}
+												title={titleOfSession(agent.sessionId)}
 											>
-												{agent.title ?? agent.sessionId}
+												{titleOfSession(agent.sessionId)}
 											</Button>
 										))}
 									</div>
@@ -315,57 +472,166 @@ export function ScopeManager(props: { t: Translate }): ReactNode {
 			)}
 
 			{state.loading ? <Loading t={t} /> : null}
-			{!state.loading && layerItems.length === 0 ? (
+			{layerItems.length === 0 && !state.loading ? (
 				<EmptyState title={t("scope.empty")} hint={t("scope.emptyHint")} />
 			) : null}
 			{layerItems.length === 0 ? null : (
-				<div className="dps-tableWrap">
-					<table className="dps-table">
-						<thead>
-							<tr>
-								<th>{t("scope.scope")}</th>
-								<th>{t("scope.key")}</th>
-								<th>{t("scope.plan")}</th>
-								<th>{t("updatedAt")}</th>
-								<th>{t("actions")}</th>
-							</tr>
-						</thead>
-						<tbody>
-							{layerItems.map((layer) => (
-								<tr key={`${layer.scope}-${layer.key}`}>
-									<td>{t(SCOPE_LABEL_KEY[layer.scope])}</td>
-									<td>
-										<span className="dps-mono">{layer.key}</span>
-										{layer.cwd === undefined ? null : <div className="dps-faint">{layer.cwd}</div>}
-									</td>
-									<td>{layer.planId === null ? t("scope.planNone") : planNames.get(layer.planId) ?? layer.planId}</td>
-									<td>{formatTime(layer.updatedAt, t)}</td>
-									<td>
-										<div className="dps-rowWrap">
-											<Button
-												size="small"
-												onClick={() => {
-													setActionError(undefined);
-													setDraft(draftOfLayer(layer));
-												}}
-											>
-												{t("edit")}
-											</Button>
-											<Button
-												size="small"
-												variant="danger"
-												disabled={locked}
-												onClick={() => setConfirm({ scope: layer.scope, key: layer.key })}
-											>
-												{t("scope.clear")}
-											</Button>
-										</div>
-									</td>
-								</tr>
-							))}
-						</tbody>
-					</table>
-				</div>
+				<>
+					<div className="dps-scopeTabs" role="tablist" aria-label={t("scope.scope")}>
+						{SCOPE_ORDER.map((scope) => (
+							<button
+								key={scope}
+								type="button"
+								role="tab"
+								aria-selected={activeScope === scope}
+								className={activeScope === scope ? "dps-scopeTab dps-scopeTabActive" : "dps-scopeTab"}
+								onClick={() => setScopeTab(scope)}
+							>
+								{t(SCOPE_LABEL_KEY[scope])}
+								<span className="dps-scopeTabCount">{counts[scope]}</span>
+							</button>
+						))}
+					</div>
+					<p className="dps-scopeTabHint">{t(GROUP_HINT_KEY[activeScope])}</p>
+					{activeRows.length === 0 ? (
+						<EmptyState title={t("scope.empty")} hint={t("scope.emptyHint")} />
+					) : (
+						<>
+							<div className="dps-scopeRows">
+								{pageRows.map((layer) => {
+									const workspace = layer.scope === "workspace"
+										? workspaceByPath.get(normalizeDirectory(layer.cwd ?? layer.key) ?? "")
+										: undefined;
+									const title = layer.scope === "session"
+										? titleOfSession(layer.key)
+										: layer.scope === "workspace"
+											? workspace?.title ?? layer.cwd ?? layer.key
+											: t("scope.globalDefault");
+									const planLabel = layer.planId === null
+										? t("scope.planNone")
+										: planNames.get(layer.planId) ?? layer.planId;
+									const running = layer.scope === "session" && activeSessionIds.has(layer.key);
+									return (
+										<article className="dps-scopeRow" key={`${layer.scope}-${layer.key}`}>
+											<div className="dps-scopeRowLine">
+												<div className="dps-scopeRowTitleLine">
+													{layer.scope === "session" && openSession !== undefined ? (
+														<ScopeTitleButton
+															title={title}
+															hint={t("scope.openSession")}
+															onClick={() => openSession(layer.key)}
+														/>
+													) : layer.scope === "workspace" && workspace !== undefined && openWorkspace !== undefined ? (
+														<ScopeTitleButton
+															title={title}
+															hint={t("scope.openWorkspace")}
+															onClick={() => openWorkspaceFor(workspace.workspaceId)}
+														/>
+													) : (
+														<span className="dps-scopeRowTitle">{title}</span>
+													)}
+													{running ? <span className="dps-scopeBadge dps-scopeBadgeLive">{t("scope.running")}</span> : null}
+												</div>
+												<div className="dps-scopeRowActions">
+													<Button
+														size="tiny"
+														onClick={() => {
+															setActionError(undefined);
+															setDraft(draftOfLayer(layer));
+														}}
+													>
+														{t("edit")}
+													</Button>
+													<Button
+														size="tiny"
+														variant="danger"
+														disabled={locked}
+														onClick={() => setConfirm({ scope: layer.scope, key: layer.key })}
+													>
+														{t("scope.clear")}
+													</Button>
+												</div>
+											</div>
+											<div className="dps-scopeRowMeta">
+												<span className="dps-mono">{layer.key}</span>
+												{layer.cwd === undefined || layer.scope === "workspace" ? null : <span>{layer.cwd}</span>}
+												<span className={layer.planId === null ? "dps-scopePlan dps-scopePlanNone" : "dps-scopePlan"}>
+													{planLabel}
+												</span>
+												<span className="dps-scopeTime">{formatTime(layer.updatedAt, t)}</span>
+											</div>
+										</article>
+									);
+								})}
+							</div>
+							<div className="dps-scopePager">
+								<button
+									type="button"
+									className="dps-scopePagerBtn"
+									disabled={currentPage <= 1}
+									aria-label={t("scope.prevPage")}
+									title={t("scope.prevPage")}
+									onClick={() => goToPage(currentPage - 1)}
+								>
+									‹
+								</button>
+								{pages.map((item, index) => typeof item === "number" ? (
+									<button
+										key={item}
+										type="button"
+										className={item === currentPage ? "dps-scopePagerBtn dps-scopePagerBtnOn" : "dps-scopePagerBtn"}
+										aria-current={item === currentPage ? "page" : undefined}
+										onClick={() => goToPage(item)}
+									>
+										{item}
+									</button>
+								) : (
+									<span key={`gap-${index}`} className="dps-scopePagerGap">…</span>
+								))}
+								<button
+									type="button"
+									className="dps-scopePagerBtn"
+									disabled={currentPage >= totalPages}
+									aria-label={t("scope.nextPage")}
+									title={t("scope.nextPage")}
+									onClick={() => goToPage(currentPage + 1)}
+								>
+									›
+								</button>
+								<span className="dps-scopePagerSize">
+									<select
+										className="dps-select dps-scopePageSize"
+										aria-label={t("scope.rowsPerPage")}
+										value={pageSize}
+										onChange={(event) => setPageSize(Number(event.target.value))}
+									>
+										<option value={10}>10</option>
+										<option value={20}>20</option>
+										<option value={50}>50</option>
+									</select>
+									{t("scope.rowsPerPage")}
+								</span>
+								<span className="dps-scopePagerJump">
+									{t("scope.jumpTo")}
+									<input
+										className="dps-input dps-scopeJumpInput"
+										type="number"
+										min={1}
+										max={totalPages}
+										value={jump}
+										aria-label={t("scope.jumpTo")}
+										onChange={(event) => setJump(event.target.value)}
+										onBlur={commitJump}
+										onKeyDown={(event) => {
+											if (event.key === "Enter") commitJump();
+										}}
+									/>
+									{t("scope.page")}
+								</span>
+							</div>
+						</>
+					)}
+				</>
 			)}
 
 			<ConfirmDialog
@@ -384,6 +650,6 @@ export function ScopeManager(props: { t: Translate }): ReactNode {
 				}}
 			/>
 			{toast === undefined ? null : <div className="dps-toast">{toast}</div>}
-		</div>
+		</TabPage>
 	);
 }

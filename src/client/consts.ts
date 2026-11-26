@@ -13,7 +13,8 @@ export const NS = "dshPromptScope";
 /** Host 侧管理接口；同源 POST，浏览器自动携带会话 cookie。 */
 export const API_URL = "/api/prompt-scope";
 
-/** 设置页里本插件的页签顺序（排在账号、通用等基础页之后）。 */
+/** 主界面左侧栏面板顺序：插件 0、自动化任务 10、上下文洞察 20、MCP连接器 40，本插件排在其后。 */
+export const SIDEBAR_ORDER = 50;
 
 /** 输入框工具条按钮与会话浮层的注册顺序。 */
 export const CONVERSATION_ORDER = 40;

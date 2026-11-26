@@ -9,7 +9,7 @@ import { useCallback } from "react";
 import type { ReactNode } from "react";
 import { catalog } from "../api.ts";
 import type { McpCatalogInfo, Translate } from "../types.ts";
-import { Button, EmptyState, ErrorNotice, Loading, failureText, useAsync } from "./shared.tsx";
+import { Button, EmptyState, ErrorNotice, Loading, TabPage, failureText, useAsync } from "./shared.tsx";
 
 /** MCP 页签。 */
 export function McpSources(props: { t: Translate }): ReactNode {
@@ -23,7 +23,7 @@ export function McpSources(props: { t: Translate }): ReactNode {
 	const state = useAsync(load, [load]);
 
 	return (
-		<div className="dps-panelSection">
+		<TabPage>
 			{state.loading && state.data === undefined ? <Loading t={t} /> : null}
 			{state.error === undefined ? null : (
 				<>
@@ -33,7 +33,6 @@ export function McpSources(props: { t: Translate }): ReactNode {
 			)}
 			{state.data === undefined ? null : (
 				<>
-					<div className="dps-notice">{t("mcp.hint")}</div>
 					<div className="dps-panelSection">
 						<h3 className="dps-panelSectionTitle">{t("mcp.hostServers")}</h3>
 						<div className="dps-hint">{t("mcp.hostServersHint")}</div>
@@ -63,6 +62,6 @@ export function McpSources(props: { t: Translate }): ReactNode {
 					</div>
 				</>
 			)}
-		</div>
+		</TabPage>
 	);
 }

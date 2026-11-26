@@ -31,6 +31,7 @@ import {
 	Field,
 	Loading,
 	Select,
+	TabPage,
 	TextArea,
 	TextInput,
 	callApi,
@@ -337,7 +338,7 @@ export function PlanEditor(props: { t: Translate }): ReactNode {
 	const items = data?.plans ?? [];
 
 	return (
-		<div className="dps-root dps-stack">
+		<TabPage>
 			<div className="dps-rowWrap">
 				<span className="dps-muted dps-grow">{t("plan.count", { count: items.length })}</span>
 				<Button
@@ -564,6 +565,6 @@ export function PlanEditor(props: { t: Translate }): ReactNode {
 				}}
 			/>
 			{toast === undefined ? null : <div className="dps-toast">{toast}</div>}
-		</div>
+		</TabPage>
 	);
 }

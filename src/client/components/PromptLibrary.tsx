@@ -18,6 +18,7 @@ import {
 	ErrorNotice,
 	Field,
 	Loading,
+	TabPage,
 	TextInput,
 	callApi,
 	downloadJson,
@@ -246,7 +247,7 @@ export function PromptLibrary(props: { t: Translate }): ReactNode {
 	const trashEntries = state.data?.trash ?? [];
 
 	return (
-		<div className="dps-root dps-stack">
+		<TabPage>
 			<div className="dps-rowWrap">
 				<TextInput
 					value={search}
@@ -459,6 +460,6 @@ export function PromptLibrary(props: { t: Translate }): ReactNode {
 				subject={preview?.name}
 			/>
 			{toast === undefined ? null : <div className="dps-toast">{toast}</div>}
-		</div>
+		</TabPage>
 	);
 }

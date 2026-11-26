@@ -23,24 +23,80 @@ export interface SlotProps {
 	view?: "summary" | "page";
 	/** 会话类槽位（`conversation.input.left` / `.overlay`）的当前会话标识。 */
 	sessionId?: string;
+	/** `sidebar.panellist` 图标的请求边长与选中态。 */
+	size?: number;
+	/** 当前面板是否被选中。 */
+	active?: boolean;
 	/** 旧的设置页槽位回调（保留类型兼容，当前未使用）。 */
 	close?: () => void;
 }
 
-/** 槽位注册选项：`shell.overlay`/`conversation.input.left` 用 `id`，`plugins.bundle.config` 用 `key`。 */
+/** 槽位注册选项：列表槽位用 `id`，`plugins.bundle.config` 用 `key`。 */
 export interface SlotRegistration {
 	/** 槽位名，必须与 `ctx.slots.inject` 等待的槽位一致。 */
 	name: string;
-	/** 列表槽位注册键（settings.section / conversation.*）。 */
+	/** 列表槽位注册键（sidebar.panellist / conversation.*）。 */
 	id?: string;
 	/** 键控槽位注册键（plugins.bundle.config）。 */
 	key?: string;
 	/** 列表内排序，越小越靠前。 */
 	order?: number;
-	/** 导航标签的延迟求值函数（settings.section 必填）。 */
+	/** 导航标签的延迟求值函数（sidebar.panellist 使用）。 */
 	label?: () => string;
 	/** 组件文案的 locale 命名空间。 */
 	locale?: string;
+}
+
+/** 宿主会话列表的一行（只取展示所需字段）。 */
+export interface SessionListRow {
+	id: string;
+	/** 持久化标题，可能缺省。 */
+	title?: string;
+	/** 可直接展示的标题：标题 → 目录名 → sessionId。 */
+	displayTitle?: string;
+	cwd?: string;
+}
+
+/** 宿主会话列表快照。 */
+export interface SessionListState {
+	ids: string[];
+	byId: Record<string, SessionListRow>;
+}
+
+/** Client 侧会话列表服务（`ctx.sessions.list` 的最小形状）。 */
+export interface SessionsService {
+	list: {
+		getSnapshot(): SessionListState;
+		subscribe(listener: () => void): () => void;
+	};
+}
+
+/** 宿主工作区列表的一行（只取展示与导航所需字段）。 */
+export interface WorkspaceListRow {
+	workspaceId: string;
+	/** 注册时的规范目录路径。 */
+	path: string;
+	/** 用户可见标题。 */
+	title?: string;
+}
+
+/** 宿主工作区列表快照。 */
+export interface WorkspaceListState {
+	items: WorkspaceListRow[];
+}
+
+/** Client 侧工作区列表服务（`ctx.workspaces.list` 的最小形状）。 */
+export interface WorkspacesService {
+	list: {
+		getSnapshot(): WorkspaceListState;
+		subscribe(listener: () => void): () => void;
+	};
+}
+
+/** Client 侧会话导航服务（`ctx.uiWorkspace` 的最小形状）。 */
+export interface UiWorkspaceService {
+	openSession(sessionId: string): void;
+	openWorkspace(workspaceId: string): Promise<void>;
 }
 
 /** Client 插件 ctx 的最小形状（与宿主提供的服务对齐）。 */
@@ -61,6 +117,12 @@ export interface PluginContext {
 		/** 注册槽位条目；返回 disposer 时由框架接管。 */
 		register(options: SlotRegistration, component: (props: SlotProps) => unknown): (() => void) | void;
 	};
+	/** 会话列表（Client 侧服务，用于显示会话标题）。 */
+	sessions?: SessionsService;
+	/** 工作区列表（Client 侧服务，用于显示工作区标题与定位工作区）。 */
+	workspaces?: WorkspacesService;
+	/** 会话/工作区导航（Client 侧服务，用于打开作用域对应的目标）。 */
+	uiWorkspace?: UiWorkspaceService;
 }
 
 // --- 数据模型（docs/design.md §2） -----------------------------------------

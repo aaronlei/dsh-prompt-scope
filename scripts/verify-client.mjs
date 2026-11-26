@@ -4,10 +4,10 @@
  * 覆盖：
  *   1. bundle 以 `window.__ModuleLoader__.load` 交接，id 等于包名，只 require baseline；
  *   2. 导出 `apply` / `inject`，模块体无副作用（加载时不注入样式、不注册槽位）；
- *   3. `apply` 注册 locale 字典与三个槽位（plugins.bundle.config、conversation.input.left、
- *      shell.overlay），注册键与包名一致；
+ *   3. `apply` 注册 locale 字典与五处槽位（sidebar.panellist、main、plugins.bundle.config、
+ *      conversation.input.left、shell.overlay），注册键与包名一致；
  *   4. zh/en 字典 key 集合完全一致；
- *   5. summary 视图返回文案，page / 设置页 / 输入框按钮返回可渲染节点；
+ *   5. summary / 插件卡片页 / 主侧栏图标 / 主面板 / 输入框按钮返回可渲染节点；
  *   6. `src/client/**` 不含开发机绝对路径、不 import 非 baseline 的客户端模块。
  *
  * 运行：pnpm run test:client（先 tsdown 构建）。
@@ -64,7 +64,7 @@ console.log(`module id: ${id}`);
 if (id !== name) throw new Error(`loader id ${id} !== package name ${name}`);
 if (typeof exports.apply !== "function") throw new Error("apply export missing");
 if (!Array.isArray(exports.inject)) throw new Error("inject export missing");
-for (const service of ["slots", "locale"]) {
+for (const service of ["slots", "locale", "sessions", "workspaces", "uiWorkspace"]) {
 	if (!exports.inject.includes(service)) throw new Error(`inject missing service: ${service}`);
 }
 const baseline = new Set(["react", "react/jsx-runtime"]);
@@ -105,6 +105,22 @@ const ctx = {
 			return () => {};
 		},
 	},
+	sessions: {
+		list: {
+			getSnapshot: () => ({ ids: [], byId: {} }),
+			subscribe: () => () => {},
+		},
+	},
+	workspaces: {
+		list: {
+			getSnapshot: () => ({ items: [] }),
+			subscribe: () => () => {},
+		},
+	},
+	uiWorkspace: {
+		openSession: () => {},
+		openWorkspace: async () => {},
+	},
 };
 exports.apply(ctx);
 
@@ -128,7 +144,7 @@ if (JSON.stringify(zhKeys) !== JSON.stringify(enKeys)) {
 }
 
 // 槽位注册：名称、注册键、locale 命名空间
-const requiredSlots = ["conversation.input.left", "shell.overlay", "plugins.bundle.config"];
+const requiredSlots = ["sidebar.panellist", "main", "conversation.input.left", "shell.overlay", "plugins.bundle.config"];
 const bySlot = new Map(registrations.map((entry) => [entry.options.name, entry]));
 for (const slotName of requiredSlots) {
 	if (!bySlot.has(slotName)) throw new Error(`slot not registered: ${slotName}`);
@@ -136,11 +152,17 @@ for (const slotName of requiredSlots) {
 for (const [slotName, entry] of bySlot) {
 	if (entry.options.locale !== namespace) throw new Error(`slot ${slotName} locale mismatch`);
 }
-const idSlots = ["conversation.input.left", "shell.overlay"];
+const idSlots = ["sidebar.panellist", "conversation.input.left", "shell.overlay"];
 for (const slotName of idSlots) {
 	const entry = bySlot.get(slotName);
 	if (entry.options.id !== name) throw new Error(`slot ${slotName} id=${String(entry.options.id)} !== ${name}`);
 }
+const sidebarEntry = bySlot.get("sidebar.panellist");
+if (typeof sidebarEntry.options.label !== "function") throw new Error("sidebar.panellist label must be a function");
+if (sidebarEntry.options.label() !== dicts.zh.title) throw new Error("sidebar.panellist label must resolve to localized title");
+if (sidebarEntry.options.order !== 50) throw new Error(`sidebar.panellist order=${String(sidebarEntry.options.order)} !== 50`);
+const mainEntry = bySlot.get("main");
+if (mainEntry.options.key !== name) throw new Error(`main key=${String(mainEntry.options.key)} !== ${name}`);
 const cardEntry = bySlot.get("plugins.bundle.config");
 if (cardEntry.options.key !== name) throw new Error(`plugins.bundle.config key=${String(cardEntry.options.key)} !== ${name}`);
 for (const slotName of requiredSlots) {
@@ -161,6 +183,14 @@ const summary = cardEntry.component({ t, view: "summary" });
 if (typeof summary !== "string" || summary.length === 0) throw new Error("summary view must return text");
 const cardPage = cardEntry.component({ t, view: "page" });
 if (cardPage.$$type !== "jsx") throw new Error("card page view must return a renderable node");
+const sidebarIcon = sidebarEntry.component({ t, size: 18, active: false });
+if (sidebarIcon.$$type !== "jsx") throw new Error("sidebar.panellist must return a renderable icon");
+const mainPage = mainEntry.component({ t });
+if (mainPage.$$type !== "jsx") throw new Error("main must return a renderable panel");
+if (mainPage.props.sessions === undefined) throw new Error("main panel must receive session list service");
+if (mainPage.props.workspaces === undefined) throw new Error("main panel must receive workspace list service");
+if (typeof mainPage.props.openSession !== "function") throw new Error("main panel must receive openSession callback");
+if (typeof mainPage.props.openWorkspace !== "function") throw new Error("main panel must receive openWorkspace callback");
 const trigger = bySlot.get("conversation.input.left").component({ t, sessionId: "session-1" });
 if (trigger.$$type !== "jsx") throw new Error("conversation.input.left must return a renderable node");
 const overlayClosed = bySlot.get("shell.overlay").component({ t });

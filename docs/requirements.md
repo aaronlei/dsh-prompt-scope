@@ -314,8 +314,9 @@
 
 ### TR-7 Client UI
 
-- 管理界面注册在插件卡片页 `plugins.bundle.config`（key `dsh-prompt-scope`），四个页签
-  **提示词库 / 能力方案 / 作用域 / 技能来源**；不再注册 `settings.section`。
+- 管理界面注册在主界面左侧栏 `sidebar.panellist`（id `dsh-prompt-scope`，order 50，排在 MCP连接器之后）
+  与对应 `main`（key `dsh-prompt-scope`）面板；入口标签走 locale 动态求值，五个页签
+  **提示词库 / 能力方案 / 作用域 / 技能来源 / MCP**；插件卡片页只保留简介。
 - 会话侧：`conversation.input.left` 的入口按钮 + `shell.overlay` 的右侧抽屉（frame-wide floating layer，
   `position: fixed` 相对视口）；不使用 `ui-conversation` 内部插槽。
 - 面板内容：当前生效能力方案、提示词、skill 勾选、MCP server/工具勾选、预览、恢复默认、会话前选择。

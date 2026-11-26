@@ -47,7 +47,11 @@ body[data-ds-dark-theme] .dps-root {
 .dps-root *, .dps-root *::before, .dps-root *::after { box-sizing: border-box; }
 
 /* --- 设置页 --------------------------------------------------------------- */
-.dps-settings { padding: 4px 0 40px; }
+.dps-settings {
+	padding: 16px 16px 40px;
+	min-width: 0; min-height: 0; height: 100%;
+	box-sizing: border-box; overflow-y: auto;
+}
 .dps-pageHeader { margin-bottom: 16px; }
 
 /* 管理界面概览条（插件卡片页顶部）。 */
@@ -75,10 +79,11 @@ body[data-ds-dark-theme] .dps-root {
 .dps-badgeOff { color: var(--dps-muted); }
 .dps-dot { width: 6px; height: 6px; border-radius: 50%; background: currentColor; flex: none; }
 
-.dps-tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--dps-border); margin-bottom: 18px; }
+.dps-tabs { display: flex; flex-wrap: wrap; gap: 4px; border-bottom: 1px solid var(--dps-border); margin-bottom: 0; }
 .dps-tab {
 	appearance: none; background: transparent; border: none; border-bottom: 2px solid transparent;
 	color: var(--dps-muted); font: inherit; font-size: 14px; padding: 8px 12px; cursor: pointer; margin-bottom: -1px;
+	white-space: nowrap;
 }
 .dps-tab:hover { color: var(--dps-text); }
 .dps-tabActive { color: var(--dps-text); border-bottom-color: var(--dps-primary); font-weight: 500; }
@@ -185,6 +190,88 @@ body[data-ds-dark-theme] .dps-root {
 .dps-skillGroupBody { display: flex; flex-direction: column; gap: 4px; padding: 2px 0 2px 21px; }
 .dps-skillGroupBody .dps-check { padding: 1px 0; }
 
+/* --- 作用域列表 ----------------------------------------------------------- */
+.dps-scopeTabs {
+	display: flex; flex-wrap: wrap; gap: 4px;
+	border-bottom: 1px solid var(--dps-border);
+}
+.dps-scopeTab {
+	appearance: none; background: transparent; border: none; border-bottom: 2px solid transparent;
+	color: var(--dps-muted); font: inherit; font-size: 13px; padding: 7px 12px; margin-bottom: -1px;
+	cursor: pointer; display: inline-flex; align-items: center; gap: 6px; white-space: nowrap;
+}
+.dps-scopeTab:hover { color: var(--dps-text); }
+.dps-scopeTabActive { color: var(--dps-text); border-bottom-color: var(--dps-primary); font-weight: 600; }
+.dps-scopeTabCount {
+	padding: 0 6px; border: 1px solid var(--dps-border); border-radius: 999px;
+	background: var(--dps-surface-2); color: var(--dps-faint); font-size: 11px; line-height: 16px;
+}
+.dps-scopeTabActive .dps-scopeTabCount {
+	color: var(--dps-primary); border-color: color-mix(in srgb, var(--dps-primary) 40%, var(--dps-border));
+}
+.dps-scopeTabHint { margin: 0; font-size: 12px; color: var(--dps-faint); }
+.dps-scopeRows { display: flex; flex-direction: column; gap: 6px; }
+.dps-scopeRow {
+	display: flex; flex-direction: column; gap: 3px;
+	padding: 8px 12px; border: 1px solid var(--dps-border); border-radius: var(--dps-radius);
+	background: var(--dps-surface);
+	transition: background-color 120ms ease, border-color 120ms ease;
+}
+.dps-scopeRow:hover {
+	background: var(--dsw-alias-interactive-bg-hover, var(--dps-surface-2));
+	border-color: color-mix(in srgb, var(--dps-primary) 35%, var(--dps-border));
+}
+.dps-scopeRowLine { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-width: 0; }
+.dps-scopeRowTitleLine { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; }
+.dps-scopeRowTitle {
+	font-size: 13px; font-weight: 600; color: var(--dps-text);
+	overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.dps-scopeTitleLink {
+	appearance: none; border: none; background: transparent; padding: 0;
+	color: var(--dps-primary); font: inherit; font-size: 13px; font-weight: 600;
+	cursor: pointer; display: inline-flex; align-items: center; gap: 4px; min-width: 0; max-width: 100%;
+}
+.dps-scopeTitleLink:hover { text-decoration: underline; }
+.dps-scopeBadge {
+	display: inline-flex; align-items: center; padding: 0 6px; border-radius: 999px;
+	border: 1px solid var(--dps-border); font-size: 11px; line-height: 16px; color: var(--dps-muted);
+}
+.dps-scopeBadgeLive { color: var(--dps-ok); border-color: color-mix(in srgb, var(--dps-ok) 40%, transparent); }
+.dps-scopeRowMeta {
+	display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px;
+	font-size: 11px; color: var(--dps-faint); min-width: 0;
+}
+.dps-scopePlan {
+	padding: 0 6px; border-radius: 999px; border: 1px solid var(--dps-border);
+	background: var(--dps-surface-2); font-size: 11px; line-height: 17px; color: var(--dps-text);
+	max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.dps-scopePlanNone { color: var(--dps-faint); }
+.dps-scopeTime { font-size: 11px; color: var(--dps-faint); }
+.dps-scopeRowActions { display: flex; flex-wrap: nowrap; gap: 4px; flex: none; }
+
+.dps-scopePager {
+	display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 6px;
+	padding-top: 4px;
+}
+.dps-scopePagerBtn {
+	min-width: 26px; height: 26px; padding: 0 6px; border: 1px solid var(--dps-border);
+	border-radius: 6px; background: var(--dps-surface); color: var(--dps-text);
+	font: inherit; font-size: 12px; line-height: 20px; cursor: pointer;
+}
+.dps-scopePagerBtn:hover:not(:disabled) { border-color: var(--dps-primary); color: var(--dps-primary); }
+.dps-scopePagerBtnOn {
+	border-color: var(--dps-primary); background: var(--dps-primary); color: var(--dps-primary-text);
+}
+.dps-scopePagerBtn:disabled { opacity: 0.45; cursor: not-allowed; }
+.dps-scopePagerGap { padding: 0 2px; color: var(--dps-faint); }
+.dps-scopePagerSize, .dps-scopePagerJump {
+	display: inline-flex; align-items: center; gap: 4px; font-size: 12px; color: var(--dps-muted);
+}
+.dps-scopePageSize { width: auto; padding: 3px 6px; font-size: 12px; }
+.dps-scopeJumpInput { width: 56px; padding: 3px 6px; font-size: 12px; text-align: center; }
+
 /* --- 表格 ----------------------------------------------------------------- */
 .dps-tableWrap { overflow: auto; border: 1px solid var(--dps-border); border-radius: var(--dps-radius); }
 .dps-table { width: 100%; border-collapse: collapse; font-size: 13px; }
@@ -237,6 +324,7 @@ body[data-ds-dark-theme] .dps-root {
 	background: var(--dps-surface-2); color: var(--dps-muted); border: 1px solid var(--dps-border);
 }
 .dps-noticeWarn { color: var(--dps-danger); background: var(--dps-danger-soft); border-color: color-mix(in srgb, var(--dps-danger) 35%, transparent); }
+.dps-tabIntro { margin: 0; }
 
 .dps-toast {
 	position: fixed; left: 50%; bottom: 28px; transform: translateX(-50%); z-index: 1300;
@@ -304,10 +392,16 @@ body[data-ds-dark-theme] .dps-root {
 .dps-segBtn:disabled { opacity: 0.55; cursor: not-allowed; }
 
 @media (max-width: 640px) {
-	.dps-settings { padding: 0 0 24px; }
+	.dps-settings { padding: 12px 12px 24px; }
+	.dps-tabs { gap: 2px; }
+	.dps-tab { padding: 8px 10px; font-size: 13px; }
 	.dps-fieldRow > .dps-field { flex-basis: 100%; }
 	.dps-listItem { flex-direction: column; }
 	.dps-listActions { align-self: flex-end; }
+	.dps-scopeRowLine { align-items: flex-start; }
+	.dps-scopeRowActions { flex-wrap: wrap; justify-content: flex-end; }
+	.dps-scopePlan { max-width: 100%; }
+	.dps-scopePager { justify-content: flex-start; }
 	.dps-drawer { width: 100vw; }
 }
 `;

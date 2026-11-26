@@ -298,11 +298,14 @@ HTTP 200 承载业务错误，400=非法请求，500=内部错误。所有 op �
 
 ## 6. Client UI
 
-注册三个插槽（`src/client/**`）：
+注册五处插槽（`src/client/**`）：
 
-1. `plugins.bundle.config`（key `prompt-scope`）：插件卡片页直接提供**完整管理界面**——
-   概览条 + **提示词库 / 能力方案 / 作用域 / 技能来源** 四页签；summary 是列表里的一句话简介。
-   不注册 `settings.section`。「技能来源」是全局设置页，管理补充发现的根与来源可见性。
+1. `sidebar.panellist`（id `dsh-prompt-scope`）：主界面左侧栏入口，注册图标组件；`label` 走 locale 动态求值，
+   `order: 50` 排在插件(0)、自动化任务(10)、上下文洞察(20)、MCP连接器(40) 之后，「更多」之前。
+2. `main`（key `dsh-prompt-scope`）：与左侧栏 id 对应的主内容面板，展示**完整管理界面**——概览条 +
+   **提示词库 / 能力方案 / 作用域 / 技能来源 / MCP** 五页签。
+3. `plugins.bundle.config`（key `dsh-prompt-scope`）：插件卡片列表摘要；卡片页仅提示从左侧栏进入。
+   「技能来源」管理补充发现的根与来源可见性。
 
    来源视图是一张表（`skillSourceRoots()`），按 rank 升序：每行给出 rank、标签、符号位置、
    真实目录或解析原因、归属（DSH 扫描 / 本插件补充）、当前发现的技能数；当前有技能来自某个来源时

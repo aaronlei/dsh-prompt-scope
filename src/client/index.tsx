@@ -1,11 +1,13 @@
 /**
  * dsh-prompt-scope — Client 入口。
  *
- * 注册三类 UI：
- *   1. `plugins.bundle.config`（key `dsh-prompt-scope`）：插件卡片页——直接在这里提供完整
- *      管理界面（概览 + 提示词库 / 能力方案 / 作用域三页签），不再跳转到「设置 → 某页面」；
- *   2. `conversation.input.left`（id `dsh-prompt-scope`）：输入框工具条按钮，打开会话抽屉；
- *   3. `shell.overlay`（id `dsh-prompt-scope`）：会话抽屉本体（挂在 frame-wide floating layer，
+ * 注册五处 UI：
+ *   1. `sidebar.panellist`（id `dsh-prompt-scope`）：主界面左侧栏入口，order 50 排在 MCP连接器之后；
+ *   2. `main`（key `dsh-prompt-scope`）：点击左侧栏入口后在主内容区展示完整管理界面
+ *      （概览 + 提示词库 / 能力方案 / 作用域 / 技能来源 / MCP 页签）；
+ *   3. `plugins.bundle.config`（key `dsh-prompt-scope`）：插件卡片列表摘要；卡片页只提示从左侧栏进入；
+ *   4. `conversation.input.left`（id `dsh-prompt-scope`）：输入框工具条按钮，打开会话抽屉；
+ *   5. `shell.overlay`（id `dsh-prompt-scope`）：会话抽屉本体（挂在 frame-wide floating layer，
  *      不受 composer 祖先 containing block 影响）。当前会话的能力方案、提示词、技能、MCP、预览与恢复默认。
  *
  * 所有数据经 Host 的 `POST /api/prompt-scope` 获取，Client 不读文件系统。
@@ -16,12 +18,12 @@
  */
 import { useState } from "react";
 import type { ReactNode } from "react";
-import { CONVERSATION_ORDER, ID, NS } from "./consts.ts";
+import { CONVERSATION_ORDER, ID, NS, SIDEBAR_ORDER } from "./consts.ts";
 import { en, zh } from "./locale.ts";
 import { injectStyles } from "./styles.ts";
 import { overview } from "./api.ts";
 import { modeLabelKey } from "./modes.ts";
-import type { OverviewInfo, PluginContext, SlotProps } from "./types.ts";
+import type { OverviewInfo, PluginContext, SessionsService, SlotProps, WorkspacesService } from "./types.ts";
 import { PlanEditor } from "./components/PlanEditor.tsx";
 import { PromptLibrary } from "./components/PromptLibrary.tsx";
 import { ScopeManager } from "./components/ScopeManager.tsx";
@@ -30,24 +32,44 @@ import { SkillSources } from "./components/SkillSources.tsx";
 import { SessionOverlay, SessionTrigger } from "./components/SessionPanel.tsx";
 import { Button, ErrorNotice, failureText, useAsync } from "./components/shared.tsx";
 
-/** 服务依赖：槽位注册表与 locale 服务。 */
-const inject = ["slots", "locale"];
+/** 服务依赖：槽位、locale、会话列表、工作区列表与导航。 */
+const inject = ["slots", "locale", "sessions", "workspaces", "uiWorkspace"];
 
 /** 管理界面页签。 */
 type ManagementTab = "prompts" | "plans" | "scopes" | "sources" | "mcp";
 
 /** 页签清单（顺序即展示顺序）。 */
-const TABS: readonly { id: ManagementTab; labelKey: string }[] = [
-	{ id: "prompts", labelKey: "tab.prompts" },
-	{ id: "plans", labelKey: "tab.plans" },
-	{ id: "scopes", labelKey: "tab.scopes" },
-	{ id: "sources", labelKey: "tab.sources" },
-	{ id: "mcp", labelKey: "tab.mcp" },
+const TABS: readonly { id: ManagementTab; labelKey: string; introKey: string }[] = [
+	{ id: "prompts", labelKey: "tab.prompts", introKey: "tab.intro.prompts" },
+	{ id: "plans", labelKey: "tab.plans", introKey: "tab.intro.plans" },
+	{ id: "scopes", labelKey: "tab.scopes", introKey: "tab.intro.scopes" },
+	{ id: "sources", labelKey: "tab.sources", introKey: "sources.hint" },
+	{ id: "mcp", labelKey: "tab.mcp", introKey: "mcp.hint" },
 ];
 
 /** 列表里的一句话简介。 */
 function Summary(props: SlotProps): string {
 	return props.t("description");
+}
+
+/** 左侧栏入口图标：宿主负责按钮、标签与选中态，这里只提供行内图标。 */
+function PanelIcon(props: SlotProps): ReactNode {
+	const size = props.size ?? 16;
+	return (
+		<svg
+			width={size}
+			height={size}
+			viewBox="0 0 16 16"
+			fill="none"
+			aria-hidden="true"
+			style={{ opacity: props.active === true ? 1 : 0.85 }}
+		>
+			<path d="M2.5 4h11M2.5 8h11M2.5 12h11" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" />
+			<circle cx="6" cy="4" r="1.6" stroke="currentColor" strokeWidth="1.2" />
+			<circle cx="11" cy="8" r="1.6" stroke="currentColor" strokeWidth="1.2" />
+			<circle cx="7.5" cy="12" r="1.6" stroke="currentColor" strokeWidth="1.2" />
+		</svg>
+	);
 }
 
 /** 概览条：数据目录、提示词模式、只读状态与规模（来自 `overview`）。 */
@@ -60,8 +82,8 @@ function OverviewBar(props: { t: SlotProps["t"]; data: OverviewInfo; onRefresh?:
 					<span className="dps-dot" aria-hidden="true" />
 					{data.locked === true ? t("settings.locked") : t("settings.writable")}
 				</span>
-				<span className="dps-muted">{t("card.layers", { count: data.layers.length })}</span>
-				<span className="dps-muted">{t("settings.agents")}: {String(data.agents.length)}</span>
+				<span className="dps-muted" title={t("settings.layersHint")}>{t("card.layers", { count: data.layers.length })}</span>
+				<span className="dps-muted" title={t("settings.agentsHint")}>{t("settings.agents")}: {String(data.agents.length)}</span>
 				{props.onRefresh === undefined ? null : (
 					<Button size="small" disabled={props.busy === true} onClick={props.onRefresh}>
 						{t("refresh")}
@@ -82,9 +104,15 @@ function OverviewBar(props: { t: SlotProps["t"]; data: OverviewInfo; onRefresh?:
 	);
 }
 
-/** 完整管理界面：概览 + 三页签（插件卡片页直接使用）。 */
-function ManagementView(props: { t: SlotProps["t"] }): ReactNode {
-	const { t } = props;
+/** 完整管理界面：概览 + 五页签（主侧栏入口对应的 main 面板）。 */
+function ManagementView(props: {
+	t: SlotProps["t"];
+	sessions?: SessionsService;
+	workspaces?: WorkspacesService;
+	openSession?: (sessionId: string) => void;
+	openWorkspace?: (workspaceId: string) => Promise<void>;
+}): ReactNode {
+	const { t, sessions, workspaces, openSession, openWorkspace } = props;
 	const [tab, setTab] = useState<ManagementTab>("prompts");
 	const [revision, setRevision] = useState(0);
 	const overviewState = useAsync(async (): Promise<OverviewInfo> => {
@@ -92,9 +120,10 @@ function ManagementView(props: { t: SlotProps["t"] }): ReactNode {
 		if (!result.ok) throw new Error(failureText(result, t));
 		return result;
 	}, [t, revision]);
+	const activeTab = TABS.find((entry) => entry.id === tab) ?? TABS[0];
 
 	return (
-		<div className="dps-root dps-management">
+		<div className="dps-root dps-settings dps-management">
 			{overviewState.loading ? null : overviewState.error === undefined ? (
 				overviewState.data === undefined ? null : (
 					<OverviewBar
@@ -123,22 +152,58 @@ function ManagementView(props: { t: SlotProps["t"] }): ReactNode {
 				))}
 			</div>
 
+			<div className="dps-notice dps-tabIntro" role="note">{t(activeTab.introKey)}</div>
+
 			{tab === "prompts" ? <PromptLibrary t={t} /> : null}
 			{tab === "plans" ? <PlanEditor t={t} /> : null}
-			{tab === "scopes" ? <ScopeManager t={t} /> : null}
+			{tab === "scopes" ? (
+				<ScopeManager
+					t={t}
+					sessions={sessions}
+					workspaces={workspaces}
+					openSession={openSession}
+					openWorkspace={openWorkspace}
+				/>
+			) : null}
 			{tab === "sources" ? <SkillSources t={t} /> : null}
 			{tab === "mcp" ? <McpSources t={t} /> : null}
 		</div>
 	);
 }
 
-/** 插件卡片页：直接提供完整管理界面（summary 仍是列表里的一句话简介）。 */
+/** 插件卡片页：只保留列表摘要，设置入口统一在左侧栏。 */
 function CardPage(props: SlotProps): ReactNode {
-	return <ManagementView t={props.t} />;
+	return (
+		<div className="dps-root dps-settings">
+			<p className="dps-empty">{props.t("settings.sidebarHint")}</p>
+		</div>
+	);
 }
 
-/** 注册槽位（locale 绑定 + 三个槽位）。 */
+/** 注册槽位（locale 绑定 + 五处槽位）。 */
 function registerSlots(ctx: PluginContext): void {
+	const t = ctx.locale.bind(NS);
+	const sessions = ctx.sessions;
+	const workspaces = ctx.workspaces;
+	const navigation = ctx.uiWorkspace;
+	const openSession = navigation === undefined ? undefined : (sessionId: string) => navigation.openSession(sessionId);
+	const openWorkspace = navigation === undefined ? undefined : (workspaceId: string) => navigation.openWorkspace(workspaceId);
+	ctx.effect(() => ctx.slots.inject("sidebar.panellist", () => ctx.slots.register(
+		{ name: "sidebar.panellist", id: ID, order: SIDEBAR_ORDER, locale: NS, label: () => t("title") },
+		PanelIcon,
+	)), `${ID}: sidebar.panellist`);
+	ctx.effect(() => ctx.slots.inject("main", () => ctx.slots.register(
+		{ name: "main", key: ID, locale: NS },
+		(props) => (
+			<ManagementView
+				t={props.t}
+				sessions={sessions}
+				workspaces={workspaces}
+				openSession={openSession}
+				openWorkspace={openWorkspace}
+			/>
+		),
+	)), `${ID}: main`);
 	ctx.effect(() => ctx.slots.inject("plugins.bundle.config", () => ctx.slots.register(
 		{ name: "plugins.bundle.config", key: ID, locale: NS },
 		(props) => (props.view === "summary" ? Summary(props) : <CardPage {...props} />),
