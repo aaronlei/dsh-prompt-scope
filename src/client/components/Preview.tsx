@@ -45,7 +45,7 @@ function SectionTable(props: { t: Translate; sections: PreviewResult["sections"]
 			<table className="dps-table">
 				<thead>
 					<tr>
-						<th>{t("preview.order")}</th>
+						<th title={t("preview.orderHint")}>{t("preview.order")}</th>
 						<th>{t("preview.section")}</th>
 						<th>{t("preview.source")}</th>
 						<th>{t("preview.chars")}</th>
@@ -55,7 +55,7 @@ function SectionTable(props: { t: Translate; sections: PreviewResult["sections"]
 				<tbody>
 					{sections.map((section, index) => (
 						<tr key={`${index}-${section.name}`}>
-							<td className="dps-mono">{String(section.order)}</td>
+							<td className="dps-mono">{section.order === undefined ? "—" : String(section.order)}</td>
 							<td>
 								<span className="dps-sectionName">{section.name}</span>
 								{section.enabled === false ? <span className="dps-faint"> · {t("preview.disabled")}</span> : null}
@@ -85,7 +85,7 @@ function SectionTexts(props: { t: Translate; sections: PreviewResult["sections"]
 					<div className="dps-sectionHead">
 						<span className="dps-sectionName">{section.name}</span>
 						<span className="dps-sectionMeta">
-							<span>#{String(section.order)}</span>
+							<span>#{section.order === undefined ? "—" : String(section.order)}</span>
 							<span>{section.source}</span>
 							<span>{props.t("preview.chars")}: {String(section.chars)}</span>
 						</span>

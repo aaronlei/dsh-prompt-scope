@@ -53,6 +53,20 @@
 
 排序规则：先按 `order` 升序，同号按 `name` 的码元序（locale 无关）。**编号不渲染进文本**；纯改变间距不改内容，但改变相对顺序就是 model-visible 变更。
 
+术语对照（本文与源码中的叫法）：
+
+| 概念 | 源码 | 中文 | 适用场景 |
+|---|---|---|---|
+| 排序依据（数值） | `order` / numeric sort order | **顺序值** | 注册段时填的数；界面表头 |
+| 编号体系（两张表） | `SECTION_ORDERS` / `CONTEXT_ORDERS` | 段顺序值 / 上下文顺序值分配表 | 讨论第一方编号规划 |
+| 位置名（联合类型键） | `PromptSectionOrderName` / `PromptContextOrderName` | 段（上下文）位置名 | 仓库内部，`getSectionOrder()` 的参数 |
+| 位置（概念） | placement / position | 位置 | 指「插在哪两个段之间」 |
+| 段标识 | `name`（如 `deployment:persona-suffix`） | 段名 | 同名覆盖（最近作用域胜出） |
+
+`order` 与 `name` 正交：前者决定拼接顺序，后者决定谁覆盖谁。外部插件**不引用** `getSectionOrder()`
+（架构 Note 明确其为仓库内部位置）；本插件自选 `3050` 插在 `TOOL_COMPUTER_USE`(3000) 与
+`MCP_SERVERS`(3100) 之间，符合「外部插件挑不冲突的数字」这一约定。
+
 ### 2.2 `CONTEXT_ORDERS`：user 快照序列
 
 | 常量 = 编号 | 内容 | 可抑制性 |

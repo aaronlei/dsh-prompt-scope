@@ -783,6 +783,10 @@ async function checkRealSessionApi(ctx) {
 	assert(String(previewA.rendered).includes("你是探针会话"), "预览 rendered 缺少注入的提示词");
 	// 段落基准必须取「配置后」的装配：新语义下配置会新增 3050 段，配置前的 baseSections 不含它。
 	assert(JSON.stringify(previewA.sections.map((section) => section.name)) === JSON.stringify(result.patchedSections.map((section) => section.name)), "预览段落集合/顺序与真实装配不一致");
+	// order 必须是段顺序值而非数组下标：真实装配里的独立段同样是 3050。
+	const previewProfile = previewA.sections.find((section) => section.name === "prompt-scope:profile");
+	const previewProfileOrder = asRecord(previewProfile, "preview.prompt(会话 A) profile 段").order;
+	assert(previewProfileOrder === undefined || previewProfileOrder === 3050, `真实装配预览的 order 应为 3050 或省略（旧宿主不回传），实际 ${String(previewProfileOrder)}`);
 
 	// 3) 会话 B 的预览不含 A 的文本（隔离）。
 	const previewB = expectOk(await call("preview.prompt", { sessionId: result.sessionB }), "preview.prompt(会话 B)");
@@ -1415,6 +1419,8 @@ async function checkPreviewModes(ctx) {
 	assert(section.name === "prompt-scope:profile", `段落名应为 prompt-scope:profile，实际 ${String(section.name)}`);
 	assert(section.source === "prompt-scope" && section.readonly === false, "段落来源/可编辑标记不符");
 	assert(typeof section.order === "number" && typeof section.chars === "number" && typeof section.tokens === "number", "段落缺少 order/chars/tokens");
+	// 档案预演的 order 是真实段顺序值（独立段固定在 3050），不是数组下标。
+	assert(section.order === 3050, `档案预演 order 应为独立段的 3050，实际 ${String(section.order)}`);
 	assert(typeof preview.rendered === "string" && preview.rendered.includes(resolve(PROJECT_ROOT)), "档案预演未渲染 {{cwd}} 变量");
 	assert(preview.rendered.includes("追加"), "档案预演未拼接 append 文本");
 	assert(typeof preview.tokens === "number" && preview.tokens > 0, "档案预演缺少 token 估算");

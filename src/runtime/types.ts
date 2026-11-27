@@ -201,7 +201,8 @@ export interface McpServerItem {
 /** 预览段落。 */
 export interface PreviewSection {
 	name: string;
-	order: number;
+	/** system 段的顺序值；user-role 快照段（如 AGENTS.md）不在该序列内，缺省。 */
+	order?: number;
 	source: string;
 	text: string;
 	chars: number;

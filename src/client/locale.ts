@@ -332,7 +332,8 @@ export const zh: Record<string, string> = {
 	// 预览
 	"preview.title": "最终提示词预览",
 	"preview.section": "段落",
-	"preview.order": "顺序",
+	"preview.order": "顺序值",
+	"preview.orderHint": "DSH 按这个数值升序拼接系统提示词段；同号再按段名的代码单元顺序。它不渲染进提示词。",
 	"preview.source": "来源",
 	"preview.chars": "字数",
 	"preview.tokens": "token 估算",
@@ -677,6 +678,7 @@ export const en: Record<string, string> = {
 	"preview.title": "Final prompt preview",
 	"preview.section": "Section",
 	"preview.order": "Order",
+	"preview.orderHint": "DSH concatenates prompt sections by this value ascending, then by section name. It is never rendered into the prompt.",
 	"preview.source": "Source",
 	"preview.chars": "Chars",
 	"preview.tokens": "Est. tokens",

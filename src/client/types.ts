@@ -276,10 +276,11 @@ export interface McpServerInfo {
 	tools: McpToolInfo[];
 }
 
-/** 预览段落：顺序、来源、字数与 token 估算。 */
+/** 预览段落：段顺序值、来源、字数与 token 估算。 */
 export interface PreviewSection {
 	name: string;
-	order: number;
+	/** system 段的顺序值（`order`）；user-role 快照段不在该序列内，缺省。 */
+	order?: number;
 	source: string;
 	chars: number;
 	tokens: number;

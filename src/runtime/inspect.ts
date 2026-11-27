@@ -196,22 +196,30 @@ export async function previewPrompt(
 		: assembly.sections.map((section) => section.name === PROFILE_SECTION
 			? { ...section, text: override.profileText! }
 			: section);
-	const sections: PreviewSection[] = overriddenSections.map((section, index) => ({
-		name: section.name,
-		order: index,
-		source: sectionSource(section.name),
-		text: section.text,
-		chars: section.text.length,
-		tokens: estimateTokens(section.text),
-		enabled: true,
-		readonly: sectionReadonly(section.name),
-	}));
+	// order 取装配结果的真实段顺序值，不是数组下标：档案预演给的是 0/3050/10200，
+	// 两种模式必须同口径，否则同一段落两处显示不同的数。
+	// DSH 0.2.3 起 `AssembledSection` 才携带 `order`；更早的宿主没有该字段，
+	// 此时省略而不是退回下标——下标是「第几段」，与段顺序值是两回事。
+	const sections: PreviewSection[] = overriddenSections.map((section) => {
+		const order = (section as { order?: number }).order;
+		return {
+			name: section.name,
+			...(typeof order === "number" ? { order } : {}),
+			source: sectionSource(section.name),
+			text: section.text,
+			chars: section.text.length,
+			tokens: estimateTokens(section.text),
+			enabled: true,
+			readonly: sectionReadonly(section.name),
+		};
+	});
 	if (!ignoreAgentsMd) {
 		const instructionText = latestInstructionsText(agent);
 		if (instructionText !== undefined) {
 			sections.push({
 				name: "agent-instructions:AGENTS.md",
-				order: sections.length,
+				// 指令文件走 user-role 快照，不属于 system 段序列，没有段顺序值；
+				// 缺省而不是编一个数，界面据此显示「—」。
 				source: "agent-instructions",
 				text: instructionText,
 				chars: instructionText.length,
