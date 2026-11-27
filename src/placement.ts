@@ -14,6 +14,13 @@
  */
 import type { PromptMode } from "./config.ts";
 
+/** 三段对应的宿主 section 名；预览与运行时共用，避免两处文案漂移。 */
+export const PLACEMENT_SECTIONS = {
+	prefix: "deployment:persona-prefix",
+	profile: "prompt-scope:profile",
+	suffix: "deployment:persona-suffix",
+} as const;
+
 /** 人设位的操作：不动 / 去掉 / 用自定义正文覆盖。 */
 export type PersonaAction = "keep" | "remove" | "custom";
 
@@ -70,4 +77,44 @@ export function placementFromLegacyMode(mode: PromptMode | "replace" | undefined
 	if (resolved === "replace-prefix" || resolved === "replace-both") placement.prefix.action = "remove";
 	if (resolved === "replace-suffix" || resolved === "replace-both") placement.suffix.action = "remove";
 	return placement;
+}
+
+/** 档案预演时的一个 section。 */
+export interface PlacementPreviewSection {
+	name: string;
+	order: number;
+	text: string;
+}
+
+/**
+ * 把三段配置展开成预览 section：keep 不出现，remove 出现为空段，custom/启用则带正文。
+ *
+ * `append`（编辑时临时追加文本）始终并入 profile 段，与会话运行时的合并顺序一致。
+ */
+export function placementPreviewSections(
+	placement: PromptPlacement | undefined,
+	legacyBody: string,
+	append: string,
+	render: (text: string) => string,
+): PlacementPreviewSection[] {
+	const renderedAppend = append === "" ? "" : render(append);
+	const join = (...parts: string[]): string => parts.filter((part) => part.trim() !== "").join("\n\n").trim();
+	const sections: PlacementPreviewSection[] = [];
+	if (placement === undefined) {
+		const body = join(render(legacyBody), renderedAppend);
+		if (body !== "") sections.push({ name: PLACEMENT_SECTIONS.profile, order: 3050, text: body });
+		return sections;
+	}
+	const prefix = placement.prefix.action === "keep" ? undefined
+		: placement.prefix.action === "remove" ? "" : render(placement.prefix.body);
+	if (prefix !== undefined) sections.push({ name: PLACEMENT_SECTIONS.prefix, order: 0, text: prefix });
+	let profile = placement.profile.enabled ? render(placement.profile.body) : "";
+	if (renderedAppend !== "") profile = join(profile, renderedAppend);
+	if (placement.profile.enabled || renderedAppend !== "") {
+		sections.push({ name: PLACEMENT_SECTIONS.profile, order: 3050, text: profile });
+	}
+	const suffix = placement.suffix.action === "keep" ? undefined
+		: placement.suffix.action === "remove" ? "" : render(placement.suffix.body);
+	if (suffix !== undefined) sections.push({ name: PLACEMENT_SECTIONS.suffix, order: 10200, text: suffix });
+	return sections;
 }

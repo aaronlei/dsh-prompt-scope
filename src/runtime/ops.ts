@@ -8,6 +8,7 @@
 import { isAbsolute } from "node:path";
 import { resolveDshHome } from "@deepseek-ai/dsh-home-paths";
 import type { Config } from "../config.ts";
+import { placementPreviewSections } from "../placement.ts";
 import { OpError, type OpRegistry } from "../http.ts";
 import { hostSkillRoots, skillSourceList, skillSourceOrder, skillSourceRoots } from "./host-roots.ts";
 import { mcpCatalog, previewPrompt, skillsCatalog } from "./inspect.ts";
@@ -334,21 +335,25 @@ export function registerRuntimeOps(registry: OpRegistry, deps: RuntimeOpDeps): v
 				workspace: "",
 				date: new Date().toISOString().slice(0, 10),
 			};
-			const text = [renderTemplate(prompt.body, vars), append === undefined ? "" : renderTemplate(append, vars)]
-				.filter((part) => part.trim() !== "")
-				.join("\n\n");
+			const parts = placementPreviewSections(
+				prompt.placement,
+				prompt.body,
+				append ?? "",
+				(text) => renderTemplate(text, vars),
+			);
+			const text = parts.map((part) => part.text).filter((part) => part.trim() !== "").join("\n\n");
 			return {
 				mode: "prompt-only",
-				sections: [{
-					name: "prompt-scope:profile",
-					order: 0,
-					source: "prompt-scope",
-					text,
-					chars: text.length,
-					tokens: estimateTokens(text),
+				sections: parts.map((part) => ({
+					name: part.name,
+					order: part.order,
+					source: "prompt-scope · 本插件注入",
+					text: part.text,
+					chars: part.text.length,
+					tokens: estimateTokens(part.text),
 					enabled: true,
 					readonly: false,
-				}],
+				})),
 				rendered: text,
 				chars: text.length,
 				tokens: estimateTokens(text),
