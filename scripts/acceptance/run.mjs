@@ -786,7 +786,8 @@ async function checkRealSessionApi(ctx) {
 	// order 必须是段顺序值而非数组下标：真实装配里的独立段同样是 3050。
 	const previewProfile = previewA.sections.find((section) => section.name === "prompt-scope:profile");
 	const previewProfileOrder = asRecord(previewProfile, "preview.prompt(会话 A) profile 段").order;
-	assert(previewProfileOrder === undefined || previewProfileOrder === 3050, `真实装配预览的 order 应为 3050 或省略（旧宿主不回传），实际 ${String(previewProfileOrder)}`);
+	// 目标运行时（0.2.3+）的 AssembledSection 携带 order，必须拿到真实的 3050，不允许省略。
+	assert(previewProfileOrder === 3050, `真实装配预览的 order 应为 3050，实际 ${String(previewProfileOrder)}`);
 
 	// 3) 会话 B 的预览不含 A 的文本（隔离）。
 	const previewB = expectOk(await call("preview.prompt", { sessionId: result.sessionB }), "preview.prompt(会话 B)");
