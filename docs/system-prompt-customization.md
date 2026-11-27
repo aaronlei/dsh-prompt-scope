@@ -72,14 +72,16 @@
 | `WEB_SURFACE` = **10100** | Web GUI 说明 | `context/harness-dev-context` | 一方本地环境说明 |
 | `DEPLOYMENT_PERSONA_SUFFIX` = **10200** | `deployment:persona-suffix` | `core/system-prompt`（部署默认）、`preset/persona` | **主定制位**：配置或同名段覆盖 |
 
-**源码外的字面量 order**（不经过具名表，外部/实验插件自选数字）：
+**仓库内自选的数字**（不经过具名表，仓库内实验插件直接写死的值）：
 
 | 编号 | 段名 | 贡献方 | 说明 |
 |---|---|---|---|
 | **120** | `timeline:planning`（section）、`timeline:state`（context） | `experimental/timeline` | 自选数字，落在 `DEPLOYMENT_PERSONA_PREFIX`(0) 与 `PLAN_POLICY`(500) 之间的空隙 |
 | **121** | `timeline:maintenance`（context） | `experimental/timeline` | 同上，紧邻 120 |
 
-结论：**源码中不存在 `-2000`**。全表最小值为 `HARNESS_IDENTITY = -1000`；负值位置仅此一个。
+**本文列举的范围是宿主仓库内的 order**：具名表 + 仓库内插件自选的数字，两者都可静态核对。
+宿主负值位置仅 `HARNESS_IDENTITY = -1000` 一个。表外的值不在本文范围。
+
 `SECTION_ORDERS` 与 `CONTEXT_ORDERS` 是两套独立序列，同一常量名（`HARNESS_SOURCE`、`WEB_SURFACE`）
 在两张表中的数值不同（10000/200、10100/210），互不排序。
 
@@ -113,8 +115,8 @@
 | `WEB_SURFACE` = **210** | Web GUI URL | `context/harness-dev-context` | 可选，可抑制 |
 | `PLUGIN_CLIS` = **220** | 插件 CLI 绝对路径要求 | `connector/cli-account` | `required: true`，**不可抑制** |
 
-源码外的字面量：`timeline:state` = **120**、`timeline:maintenance` = **121**（`experimental/timeline`），
-与同名 section 用同一数字但属独立序列。
+仓库内自选的数字：`timeline:state` = **120**、`timeline:maintenance` = **121**
+（`experimental/timeline`），与同名 section 用同一数字但属独立序列。
 
 同名常量出现在两张表中（如 `HARNESS_SOURCE`）是**两个独立序列的独立位置**：section 是 10000，context 是 200，彼此不交叉排序。
 
