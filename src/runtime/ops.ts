@@ -356,7 +356,8 @@ export function registerRuntimeOps(registry: OpRegistry, deps: RuntimeOpDeps): v
 				sections: parts.map((part) => ({
 					name: part.name,
 					order: part.order,
-					source: "prompt-scope · 本插件注入",
+					// 与 session 模式同一口径：来源只给归属，界面自行追加「本插件注入」标注。
+					source: "prompt-scope",
 					text: part.text,
 					chars: part.text.length,
 					tokens: estimateTokens(part.text),

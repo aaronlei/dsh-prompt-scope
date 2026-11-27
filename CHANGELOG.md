@@ -2,6 +2,12 @@
 
 ## 0.2.3 — 未发布
 
+### 修复：档案预演的段落来源与其他模式不一致
+
+- `preview.prompt` 的档案预演把段落来源写成 `"prompt-scope · 本插件注入"`，而真实装配走
+  `sectionSource()` 只给 `"prompt-scope"`；界面本就会追加「本插件注入」标注，导致档案预演重复且
+  两种模式口径不同。现在统一为 `"prompt-scope"`。
+
 ### 语义拆分：运行中（活性）与已接管（bound）
 
 - 「运行中会话」改由宿主 `AgentRegistry` 回答（`ctx.agents.list()`），不再取自插件自己的绑定表；
