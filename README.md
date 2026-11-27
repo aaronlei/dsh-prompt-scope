@@ -137,13 +137,13 @@ DSH **不读** `${CODEX_HOME}/skills` 与 `/etc/codex/skills`，插件默认同�
 | 独立段 | `prompt-scope:profile` / **3050** | 不填 / 填 | 插件自有的一段全新系统提示词，位于工具说明之后、MCP 段之前 |
 | 人设结尾 | `deployment:persona-suffix` / **10200** | 不动 / 去掉 / 自定义 | 覆盖 DSH 结尾的人设补充说明（默认空） |
 
-- **不动** = 不注册同名段，DSH 原值生效；**去掉** = 注册同名空段撤回该位置；**自定义/填** = 注册同名段写入该位置自己的正文。
+- **不动** = 不注册同名段，DSH 原值生效；**去掉** = 注册同名空段，让该位置不发送任何内容；**自定义/填** = 注册同名段，用该位置自己的正文替换原文。
 - 三个位置**互不影响、可同时生效**；改动只对当前会话生效，其他会话不变，切回"不动"即自动恢复 DSH 原值。
 - 旧版四态 `mode` 在加载时幂等迁移到这套配置（正文进 3050 独立段，按原 mode 设置 0/10200 的去掉状态），行为不变。
 
 ## 实现机制
 
-- **系统提示词定制位**：DSH 按 order 装配系统提示词。每个会话可在 agent 作用域同时定制三个独立位置（见上节），各位置文本每次装配实时读取，改动下一轮生效。实现方式均为 `systemPrompt.section()` 同名覆盖：`keep`=不注册（宿主原值生效）、`remove`=同名空段（撤回该段）、`custom`/`填`=同名段带该位置自己的正文。其余段（身份、工具说明、MCP）不变。编号依据见 `docs/system-prompt-customization.md` §2.1 与 §3.4。
+- **系统提示词定制位**：DSH 按 order 装配系统提示词。每个会话可在 agent 作用域同时定制三个独立位置（见上节），各位置文本每次装配实时读取，改动下一轮生效。实现方式均为 `systemPrompt.section()` 同名覆盖：`keep`=不注册（宿主原值生效）、`remove`=同名空段（DSH 侧据此撤回已准入指令，使该位置不再下发内容）、`custom`/`填`=同名段带该位置自己的正文。其余段（身份、工具说明、MCP）不变。编号依据见 `docs/system-prompt-customization.md` §2.1 与 §3.4。
 - **技能读取**：走 `skills.snapshot({ cwd, scope: scopeParentOf(agent) })`。父 scope 覆盖 global 层与 Agent 预设层（DSH 的全部技能根都在其中），同时避开插件自己在 agent 层注册的 mask provider —— 直接传 `scope: agent` 会读到自己并递归。
 - **技能过滤**：agent 作用域注册 skill provider：① 宿主可见技能中被本会话禁用的返回同名 mask 候选（`modelInvocable=false` / `userInvocable=false`）；② DSH 未覆盖的补充目录（cwd 逐层 `.agents/skills`、用户自定义根）作为补充候选返回，并按会话开关决定是否 mask。`dsh-tool-skill` 的目录、`skill` 工具与 `/` 菜单都以该字段为准，因此三处同时过滤，且无需改写宿主提示词。
 - **目录缓存失效**：保存/恢复会话能力或修改技能来源后，Host 清扫描缓存、让活跃会话的 skill provider 失效，并发出 `agent-preset/selected`，让 Web Client 丢弃按会话缓存的 `skills/list`，`/` 菜单无需刷新页面即可反映新名单。
