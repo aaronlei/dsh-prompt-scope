@@ -15,7 +15,7 @@ import type { ReactNode } from "react";
 import { catalog, plans, prompts, sessions } from "../api.ts";
 import { modeLabelKey } from "../modes.ts";
 import type { McpServerInfo, Translate } from "../types.ts";
-import { draftOf, overridesOf, previewDraft, sessionLayerOf, type PanelData, type PanelDraft } from "../session-draft.ts";
+import { draftOf, isDraftDirty, overridesOf, previewDraft, sessionLayerOf, type PanelData, type PanelDraft } from "../session-draft.ts";
 import { groupSkills, type SkillGroup } from "../skill-groups.ts";
 import { useActivePanel, usePanelOpen } from "../panel-state.ts";
 import { Preview } from "./Preview.tsx";
@@ -90,6 +90,7 @@ function SessionPanelBody(props: { t: Translate; sessionId: string; onClose: () 
 	const [confirmReset, setConfirmReset] = useState(false);
 	const [resetBusy, setResetBusy] = useState(false);
 	const [previewOpen, setPreviewOpen] = useState(false);
+	const [confirmClose, setConfirmClose] = useState(false);
 	const [toast, showToast] = useToast();
 
 	const load = useCallback(async (): Promise<PanelData> => {
@@ -127,15 +128,6 @@ function SessionPanelBody(props: { t: Translate; sessionId: string; onClose: () 
 		if (state.data === undefined) return;
 		setDraft((previous) => draftOf(state.data as PanelData, previous?.prepareCwd ?? ""));
 	}, [state.data]);
-
-	// Esc 关闭面板。
-	useEffect(() => {
-		const onKeyDown = (event: KeyboardEvent): void => {
-			if (event.key === "Escape") onClose();
-		};
-		document.addEventListener("keydown", onKeyDown);
-		return () => document.removeEventListener("keydown", onKeyDown);
-	}, [onClose]);
 
 	const data = state.data;
 	// active=宿主有存活 Agent（可读配置、可列目录）；bound=本插件已接管（覆盖生效、可预览真实装配）。
@@ -179,19 +171,29 @@ function SessionPanelBody(props: { t: Translate; sessionId: string; onClose: () 
 		);
 		setSaving(false);
 		if (result === undefined) return;
+		// 保存后草稿变为已保存配置，关闭抽屉不再需要确认。
+		setDraft(draftOf(data, draft.prepareCwd));
 		state.reload();
 		showToast(t("session.applied"));
 	};
 
-	/** 恢复默认：清除本会话覆盖并回到上层继承。 */
+	/** 恢复默认：清除本会话配置，回到工作区/全局预设或初始状态。 */
 	const resetSession = async (): Promise<void> => {
 		setResetBusy(true);
 		const result = await callApi(sessions.reset(sessionId), (failure) => setActionError(failureText(failure, t)));
 		setResetBusy(false);
 		setConfirmReset(false);
 		if (result === undefined) return;
+		// 清除的是 session 层；上层配置不受影响，据此告诉用户实际回到了哪一层。
+		const layers = data?.state.layers;
+		const target = layers?.workspace !== undefined
+			? "session.resetToWorkspace"
+			: layers?.global !== undefined
+				? "session.resetToGlobal"
+				: "session.resetToInitial";
+		// reload 后 useEffect 会用新数据重建草稿，未保存改动随之丢弃。
 		state.reload();
-		showToast(t("session.resetDone"));
+		showToast(t(target));
 	};
 
 	/** 会话前选择：为某个 cwd 预置能力方案，Host 在该目录新会话创建时消费一次。 */
@@ -219,19 +221,38 @@ function SessionPanelBody(props: { t: Translate; sessionId: string; onClose: () 
 	};
 
 	const layers = data?.state.layers;
+	const dirty = isDraftDirty(draft, data);
+
+	// Esc 关闭面板（有未保存改动时先确认）。
+	useEffect(() => {
+		const onKeyDown = (event: KeyboardEvent): void => {
+			if (event.key !== "Escape") return;
+			if (previewOpen || confirmReset || confirmClose) return; // 弹层自己处理 Esc。
+			if (dirty) setConfirmClose(true);
+			else onClose();
+		};
+		document.addEventListener("keydown", onKeyDown);
+		return () => document.removeEventListener("keydown", onKeyDown);
+	}, [onClose, dirty, previewOpen, confirmReset, confirmClose]);
+
+	/** 统一关闭入口：有未保存改动时先确认，取消则不关闭。 */
+	const requestClose = (): void => {
+		if (dirty) setConfirmClose(true);
+		else onClose();
+	};
 
 	return (
 		<div
 			className="dps-drawerBackdrop"
 			role="presentation"
 			onMouseDown={(event) => {
-				if (event.target === event.currentTarget) onClose();
+				if (event.target === event.currentTarget) requestClose();
 			}}
 		>
 			<aside className="dps-drawer dps-root" role="dialog" aria-modal="true" aria-label={t("session.panelTitle")}>
 				<div className="dps-drawerHead">
 					<h2 className="dps-drawerTitle">{t("session.panelTitle")}</h2>
-					<button type="button" className="dps-closeIcon" aria-label={t("close")} onClick={onClose}>×</button>
+					<button type="button" className="dps-closeIcon" aria-label={t("close")} onClick={requestClose}>×</button>
 				</div>
 
 				<div className="dps-drawerBody">
@@ -361,6 +382,13 @@ function SessionPanelBody(props: { t: Translate; sessionId: string; onClose: () 
 																	onChange={(checked) => setDraft({
 																		...draft,
 																		serverEnabled: { ...draft.serverEnabled, [server.name]: checked },
+																		// 勾选 server 即全选其下工具；取消则全不选。
+																		toolEnabled: {
+																			...draft.toolEnabled,
+																			[server.name]: Object.fromEntries(
+																				server.tools.map((tool) => [tool.name, checked]),
+																			),
+																		},
 																		dirty: { ...draft.dirty, mcp: true },
 																	})}
 																/>
@@ -457,9 +485,13 @@ function SessionPanelBody(props: { t: Translate; sessionId: string; onClose: () 
 
 				<div className="dps-drawerFooter">
 					<div className="dps-saveBar">
-						<span className="dps-saveHint">{t("session.nextTurn")}</span>
 						<Button onClick={() => setPreviewOpen(true)} disabled={!bound}>{t("session.preview")}</Button>
-						<Button variant="danger" disabled={locked || resetBusy} onClick={() => setConfirmReset(true)}>
+						<Button
+							variant="danger"
+							disabled={locked || resetBusy || (sessionLayer === null && !dirty)}
+							title={sessionLayer === null && !dirty ? t("session.resetDisabledHint") : undefined}
+							onClick={() => setConfirmReset(true)}
+						>
 							{t("session.reset")}
 						</Button>
 						<Button
@@ -469,21 +501,47 @@ function SessionPanelBody(props: { t: Translate; sessionId: string; onClose: () 
 						>
 							{saving ? t("saving") : t("session.apply")}
 						</Button>
+						{dirty ? (
+							<span className="dps-saveDirty" role="status" title={t("session.dirtyHint")}>
+								{t("session.dirtyShort")}
+							</span>
+						) : null}
 					</div>
+					<div className="dps-saveHint">{dirty ? t("session.dirtyHint") : t("session.nextTurn")}</div>
 				</div>
 
-				<Preview t={t} open={previewOpen} onClose={() => setPreviewOpen(false)} sessionId={sessionId} />
+				<Preview
+					t={t}
+					open={previewOpen}
+					onClose={() => setPreviewOpen(false)}
+					sessionId={sessionId}
+					planId={draft?.planId}
+					overrides={data === undefined || draft === undefined ? undefined : overridesOf(data, draft) as Record<string, unknown>}
+				/>
 
 				<ConfirmDialog
 					open={confirmReset}
 					title={t("session.reset")}
-					message={t("session.resetConfirm")}
+					message={dirty ? t("session.resetConfirmDirty") : t("session.resetConfirm")}
 					confirmLabel={t("session.reset")}
 					cancelLabel={t("cancel")}
 					danger
 					busy={resetBusy}
 					onCancel={() => setConfirmReset(false)}
 					onConfirm={() => void resetSession()}
+				/>
+				<ConfirmDialog
+					open={confirmClose}
+					title={t("session.closeTitle")}
+					message={t("session.closeConfirm")}
+					confirmLabel={t("session.closeDiscard")}
+					cancelLabel={t("cancel")}
+					danger
+					onCancel={() => setConfirmClose(false)}
+					onConfirm={() => {
+						setConfirmClose(false);
+						onClose();
+					}}
 				/>
 				{toast === undefined ? null : <div className="dps-toast">{toast}</div>}
 			</aside>

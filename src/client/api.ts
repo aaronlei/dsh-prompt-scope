@@ -156,12 +156,22 @@ export const prompts = {
 	},
 };
 
-/** 最终提示词预览。 */
-export function previewPrompt(args: { sessionId?: string; promptId?: string; append?: string }): Promise<ApiResult<PreviewResult>> {
+/** 保存前预览：不写会话层，按当前草稿装配提示词。 */
+export function previewPrompt(args: {
+	sessionId?: string;
+	promptId?: string;
+	append?: string;
+	/** 保存后才会生效的能力方案；空串表示不绑定。 */
+	planId?: string;
+	/** 保存后才会提交的会话覆盖项。 */
+	overrides?: Record<string, unknown>;
+}): Promise<ApiResult<PreviewResult>> {
 	const payload: Record<string, unknown> = {};
 	if (args.sessionId !== undefined) payload.sessionId = args.sessionId;
 	if (args.promptId !== undefined) payload.promptId = args.promptId;
 	if (args.append !== undefined) payload.append = args.append;
+	if (args.planId !== undefined) payload.planId = args.planId;
+	if (args.overrides !== undefined) payload.draft = args.overrides;
 	return postOp<PreviewResult>("preview.prompt", payload);
 }
 

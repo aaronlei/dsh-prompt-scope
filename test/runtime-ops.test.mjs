@@ -156,3 +156,12 @@ test("catalog.*: 会话不在运行时报 not-active", async () => {
 		);
 	}
 });
+
+test("preview.prompt: 草稿预览参数必须搭配 sessionId", async () => {
+	const call = setupOps(fakeRuntime([fakeAgent("session-a")], ["session-a"]));
+	await assert.rejects(
+		() => call("preview.prompt", { promptId: "p1", draft: { skills: { enabled: [], disabled: [] } } }),
+		(error) => error instanceof OpError && error.code === "bad-request",
+		"没有 sessionId 时草稿预览应返回 bad-request",
+	);
+});

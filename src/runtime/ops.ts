@@ -14,7 +14,7 @@ import { hostSkillRoots, skillSourceList, skillSourceOrder, skillSourceRoots } f
 import { mcpCatalog, previewPrompt, skillsCatalog } from "./inspect.ts";
 import { SessionRuntime } from "./session-runtime.ts";
 import { mergeSkillSourceLabels } from "./settings.ts";
-import type { EffectiveConfigRecord, LayerRecord, OverridesRecord, StoreLike } from "./types.ts";
+import type { EffectiveConfigRecord, LayerRecord, OverridesRecord, PreviewResult, StoreLike } from "./types.ts";
 import { estimateTokens, isRecord, renderTemplate, workspaceKey } from "./util.ts";
 
 /** 运行时 op 依赖。 */
@@ -330,6 +330,15 @@ export function registerRuntimeOps(registry: OpRegistry, deps: RuntimeOpDeps): v
 		const append = args.append === undefined || args.append === null
 			? undefined
 			: readString(args, "append", { max: 200_000 });
+		// 保存前预览：客户端送来「保存后会生效」的草稿，不写会话层，仅按草稿重算本次装配。
+		const draftPlanId = args.planId === undefined || args.planId === null
+			? undefined
+			: readString(args, "planId", { max: 100 });
+		const draft = args.draft === undefined || args.draft === null ? undefined : readOverrides(args.draft);
+		const isDraftPreview = draft !== undefined || draftPlanId !== undefined;
+		if (isDraftPreview && sessionId === undefined) {
+			throw new OpError("bad-request", "草稿预览需要 sessionId");
+		}
 		if (sessionId === undefined) {
 			if (promptId === undefined) throw new OpError("bad-request", "预览需要 sessionId 或 promptId");
 			const prompt = store.getPrompt(promptId);
@@ -393,12 +402,17 @@ export function registerRuntimeOps(registry: OpRegistry, deps: RuntimeOpDeps): v
 				.filter((part) => part.trim() !== "")
 				.join("\n\n");
 		}
-		const result = await previewPrompt(
+		// 草稿预览：装配期临时把配置读成草稿，所有 section/provider/waterfall
+		// 自动按草稿生效；不写会话层，装配结束即恢复，绝不污染真实会话。
+		const runPreview = (): Promise<PreviewResult> => previewPrompt(
 			runtime,
 			agent,
 			config.ignoreAgentsMd,
 			overrideText === undefined ? {} : { profileText: overrideText },
 		);
+		const result = isDraftPreview
+			? await runtime.withDraftConfig(agent, draftPlanId, draft, runPreview)
+			: await runPreview();
 		const effectiveConfig: EffectiveConfigRecord = effective.config;
 		return { ...result, mode: "session", effective: effectiveConfig };
 	});

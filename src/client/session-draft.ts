@@ -53,6 +53,40 @@ export function sessionLayerOf(state: SessionStateResult): ScopeLayer | null {
 	return state.layers?.session ?? state.layer ?? null;
 }
 
+/**
+ * 草稿相对已保存配置是否有未保存改动。
+ *
+ * 除 dirty 字段外，`planId` 与初始值不同也算改动（切换能力方案走 previewDraft，
+ * 不设置 dirty）。`prepareCwd` 属于会话前选择，不是能力方案配置，不计入。
+ */
+export function isDraftDirty(draft: PanelDraft | undefined, data: PanelData | undefined): boolean {
+	if (draft === undefined || data === undefined) return false;
+	const savedPlanId = sessionLayerOf(data.state)?.planId ?? data.state.effective?.sources?.planId ?? "";
+	if (draft.planId !== savedPlanId) return true;
+	const saved = draftOf(data, draft.prepareCwd);
+	return draft.promptAppend !== saved.promptAppend
+		|| !sameBoolMap(draft.skillEnabled, saved.skillEnabled)
+		|| !sameBoolMap(draft.serverEnabled, saved.serverEnabled)
+		|| !sameNestedBoolMap(draft.toolEnabled, saved.toolEnabled)
+		|| !sameBoolMap(draft.instructionEnabled, saved.instructionEnabled);
+}
+
+/** 两张布尔表是否等价（键集合与值都相同）。 */
+function sameBoolMap(left: Record<string, boolean>, right: Record<string, boolean>): boolean {
+	const keys = new Set([...Object.keys(left), ...Object.keys(right)]);
+	for (const key of keys) if (left[key] !== right[key]) return false;
+	return true;
+}
+
+/** 两层布尔表是否等价。 */
+function sameNestedBoolMap(left: Record<string, Record<string, boolean>>, right: Record<string, Record<string, boolean>>): boolean {
+	const keys = new Set([...Object.keys(left), ...Object.keys(right)]);
+	for (const key of keys) {
+		if (!sameBoolMap(left[key] ?? {}, right[key] ?? {})) return false;
+	}
+	return true;
+}
+
 /** 由生效配置与目录推导草稿。 */
 export function draftOf(data: PanelData, previousCwd: string): PanelDraft {
 	const effective: EffectiveConfig | undefined = data.state.effective;

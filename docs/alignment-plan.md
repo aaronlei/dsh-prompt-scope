@@ -31,6 +31,29 @@ MCP 例外：无 rank，同一 scope 内重名直接报错。
 > web profile 中宿主级 `skill-filesystem` 与 `agent-instructions` 均为 `disabled: true`，
 > 磁盘技能与 AGENTS.md 全在预设层；插件通过预设父 scope 读取。
 
+#### ⚠️ rank 与 order 是两套独立编号，严禁混用
+
+这两个词在 DSH 里都表示"数值大小决定先后"，但**来自不同源码、服务不同系统、互不排序**。
+技能来源优先级一律用 rank，system prompt 拼接顺序一律用 order，两者不可互换：
+
+| 维度 | **rank** | **order** |
+|---|---|---|
+| 所属系统 | skill 注册表（`ctx.skills`） | system prompt 装配（`ctx.systemPrompt`） |
+| 源码出处 | `packages/skill/skill/src/index.ts` 的 `SkillCandidate.rank`（第 82 行）；根值在 `packages/skill/skill-filesystem/src/index.ts` 的 `PROJECT_DSH_RANK` 等常量（第 36-40 行） | `packages/core/system-prompt/src/index.ts` 的 `SECTION_ORDERS`（第 191 行）与 `CONTEXT_ORDERS`（第 233 行） |
+| 本插件代码 | `src/runtime/host-roots.ts` 的 `RANK_*` 常量、`src/runtime/openai-skills.ts` 的 `rank` 字段 | `src/runtime/session-runtime.ts` 的 `PROFILE_SECTION` order 3050、`getSectionOrder(...)` |
+| 数值举例 | `project-dsh`=100 … `bundled`=600、runtime=250 | `HARNESS_IDENTITY`=−1000、`DEPLOYMENT_PERSONA_PREFIX`=0、插件段=3050、`WEB_SURFACE`=10100 |
+| 用途 | 同一层内**技能重名**时谁胜出（数值小者赢）；跨层不参与，近层直接赢 | 决定 system 段 / user 快照在最终提示词里的**拼接顺序**；同号再按段名的码元序 |
+| 设计意图 | 让"来源的优先级"成为可声明的静态属性：项目级 > 自定义 > 用户级 > 随包级；不依赖注册时序 | 让各贡献方用稀疏、稳定的数字自由占位，互不争抢连续序号；外部插件挑不冲突的值即可 |
+| 是否渲染进提示词 | 否（只是裁决元数据） | 否（只是拼接依据） |
+| 界面用词 | `rank 300`（就是 rank，不要写成 order） | 「顺序值」`0` / `3050` / `10200`（不译成"第几段"） |
+
+补充：`SkillRegistry` 内部还有一个 `RegisteredProvider.order`（同文件第 316 行，服务级单调递增注册序号），
+它只是 **rank 打平时的次级 tiebreak**（"provider registration order"），同样属于 skill 系统，
+与 system prompt 的 `SECTION_ORDERS` 无关。三者的裁决优先级是：跨层远近 > 同层 rank > provider order > 本地发现序。
+
+相关权威文档：DSH 官方 `docs/subsystems/skills.zh.md` §"本地发现优先级"（表头就是 Rank）；
+本仓库 `docs/system-prompt-customization.md` §2（编号总表）。
+
 ### 2.2 AGENTS.md
 
 | 顺序 | 位置 |

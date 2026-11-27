@@ -267,8 +267,13 @@ persona 等），可以整体增减。本插件注册在 **agent scope**，只�
    ——agent 对象正是本插件注册的 agent scope key，传它会把插件自己的 restrict 读回来，导致被禁工具
    从目录消失、恢复启用时算不出要撤销的限制。restrict 的注册/移除会同步触发 `tools/change`，
    `refresh()` 用重入防护避免嵌套刷新，并先更新签名再移除旧限制。
-5. **预览**：路由处理器内 `ctx.systemPrompt.assemble({ agent, scope: agent })` 取**真实装配**再叠加
-   本插件段落状态，返回 sections（name/order/source/text/chars/tokens）+ 渲染全文。
+5. **预览（保存前预演）**：预览展示「保存后会是什么样」，不是保存后的复核。会话抽屉把当前
+   草稿（能力方案 + 三层覆盖算出的会话覆盖）随 `preview.prompt` 一起提交，Host 用
+   `SessionRuntime.withDraftConfig()` 在装配期把 `effective()` 临时指向草稿配置：段文本、
+   `system-prompt/assemble` waterfall（MCP 段置空）、技能 mask、工具 restrict 全部按草稿生效；
+   装配结束（含异常）立即恢复，不写会话层、不污染真实会话，并发预览用栈保护。返回 sections
+   （name/order/source/text/chars/tokens）+ 渲染全文。界面文案统一为「预览提示词」，旧称
+   「最终提示词预览」已废弃。
    `order` 取装配结果的真实段顺序值；宿主未回传该字段（DSH ≤ 0.2.2 的 `AssembledSection`
    没有 `order`）时省略、界面显示「—」，**不得退回数组下标**——下标是「第几段」，
    与段顺序值是两回事，混用会让同一段在档案预演（0/3050/10200）与真实装配预览里显示不同的数。
@@ -319,7 +324,7 @@ HTTP 200 承载业务错误，400=非法请求，500=内部错误。所有 op �
 | | `prompt.update` | `{ id, patch }` | `{ item }` |
 | | `prompt.duplicate` | `{ id }` | `{ item }` |
 | | `prompt.delete` | `{ id }` | `{ item }`（入回收站） |
-| 预览 | `preview.prompt` | `{ sessionId? }` / `{ promptId, cwd?, append? }` / `{ sessionId, promptId?, append? }` | `{ mode: 'session'\|'prompt-only', sections, rendered, chars, tokens, effective }`：会话模式为真实装配（要求该会话**已被接管**：真实装配必须包含本插件贡献，未接管时返回 `not-bound`，不用「未运行」混淆）；prompt-only 为档案预演；session+promptId/append 为编辑预演（替换本插件段文本） |
+| 预览 | `preview.prompt` | `{ sessionId? }` / `{ promptId, cwd?, append? }` / `{ sessionId, planId?, draft?, promptId?, append? }` | `{ mode: 'session'\|'prompt-only', sections, rendered, chars, tokens, effective }`：会话模式为真实装配（要求该会话**已被接管**：真实装配必须包含本插件贡献，未接管时返回 `not-bound`，不用「未运行」混淆）；prompt-only 为档案预演；session+promptId/append 为编辑预演（替换本插件段文本）；**session+planId/draft 为保存前草稿预演**（`withDraftConfig()` 临时按草稿装配，不写会话层；`draft` 为保存后会提交的整份会话覆盖，空 `planId` 表示不绑定） |
 | 能力方案 | `plan.list` / `plan.get` | `{}` / `{id}` | `{ items }` / `{ item }` |
 | | `plan.save` | `{ id?, name, description?, promptId, skills, mcp }` | `{ item }`（无 id=新建） |
 | | `plan.delete` / `plan.duplicate` | `{ id }` | `{ item }` |
@@ -328,7 +333,7 @@ HTTP 200 承载业务错误，400=非法请求，500=内部错误。所有 op �
 | | `layer.clear` | `{ scope, key }` | `{ ok }` |
 | 会话 | `session.state` | `{ sessionId }` | `{ active, bound, layers, effective?, prompt?, cwd? }`：`active`=宿主存活，`bound`=本插件已接管。三种组合均合法：不活 → `active:false, bound:false` 且仅 `layers`；存活未接管 → `active:true, bound:false`，给出 `effective` 但覆盖尚未生效；存活且接管 → 全字段 |
 | | `session.set` | `{ sessionId, planId?, overrides? }` | `{ layer, effective? }`：写会话层；已接管时即时刷新并返回 `effective`，未接管时只落盘、等接管时生效 |
-| | `session.reset` | `{ sessionId }` | `{ ok }` |
+| | `session.reset` | `{ sessionId }` | `{ ok }`：删除 session 层（本会话单独保存的能力方案/技能/MCP/AGENTS.md 开关），本会话随之为工作区层 > 全局层 > 初始状态（全部技能与 MCP 启用、不追加提示词）；客户端 reset 成功后 reload，未保存草稿一并丢弃。按钮在既无 session 层又无未保存改动时禁用。 |
 | | `session.agents` | — | `{ items: { sessionId, cwd, planId, bound }[] }`：列表来自宿主注册表，`bound` 标注接管 |
 | | `session.prepare` | `{ cwd, planId?, overrides? }` | `{ item: PendingSelection }`（新建会话前选择，agent 创建时按 cwd 消费一次） |
 | | `session.pending` | — | `{ items: PendingSelection[] }` |
@@ -370,9 +375,14 @@ HTTP 200 承载业务错误，400=非法请求，500=内部错误。所有 op �
 4. `conversation.input.left`（id `prompt-scope`）：输入框工具栏按钮，切换会话抽屉。
 5. `shell.overlay`（id `prompt-scope`）：会话抽屉本体（root 级 frame-wide floating layer，
    `position: fixed` 相对视口，不受 composer 祖先 containing block 裁剪）——当前能力方案、
-   提示词切换、技能勾选（按来源分组，组头全选/取消）、MCP server/工具勾选、预览、恢复默认；
-   切换能力方案时下方配置立即按「目标方案 + 三层覆盖」预览，保存后结果与预览一致；遮罩/Esc 关闭。
-   首次打开时若该会话无 layer，提示选择能力方案或使用默认。
+   提示词切换、技能勾选（按来源分组，组头全选/取消）、MCP server/工具勾选（勾选 server 即
+   全选其下工具，取消即全不选）、「预览提示词」、恢复默认；切换能力方案时下方配置立即按
+   「目标方案 + 三层覆盖」预览，点「预览提示词」按当前草稿预演保存后效果，满意才保存。
+   草稿与已保存配置有差异时，底栏「保存并应用」右侧显示常驻「已修改，尚未保存」标签，
+   且遮罩/右上角×/Esc 关闭均先弹「放弃未保存的修改？」确认（取消不关闭）；改动改回原值
+   标签自动消失。「恢复默认」在既无 session 层又无未保存改动时禁用，点击后清除本会话配置
+   并丢弃未保存草稿；确认文案按结果描述（「忘掉这个会话的设置，跟随工作区/全局配置或初始状态」），
+   成功 toast 告知实际落点。
 插件显示元数据：`locale/{zh,en}.json` 的 `meta.title/description` + `icon.svg`，
 由宿主 `plugin-inventory` 读取并本地化。
 
@@ -400,7 +410,11 @@ UI 只用 baseline 模块：`react`、`@deepseek-ai/dsh-client-ui-primitives`（
 | section、order | 段、顺序值（`0` / `3050` / `10200` 作为顺序值原样显示，不译成「第几段」） | §4.2 |
 | 存活 / 活性 | 运行中 | §4.1 |
 | 接管 / bound | 已接管（承接「覆盖已生效」的含义） | §4.1 |
-| 真实装配 | 预览（面板按钮文案） | §5 `preview.prompt` |
+| 真实装配 / 保存后效果 | 预览提示词（保存前预演，不是保存后复核） | §5 `preview.prompt` |
+
+**两套编号严禁混用**：skill 来源优先级叫 **rank**（界面显示 `rank 300`），system prompt 拼接
+顺序叫 **order**（界面显示「顺序值 `3050`」）。二者来自不同源码、服务不同系统、互不排序；
+完整的源码出处、用途与设计意图见 `docs/alignment-plan.md` §2.1「rank 与 order 是两套独立编号」。
 
 注意「撤回」在 `docs/system-prompt-customization.md` §4 是核心概念，保留原文；两处措辞不同是
 **有意的**：文档解释机制，界面描述结果。

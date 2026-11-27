@@ -52,6 +52,7 @@ import { mergeSkillSources } from "./settings.ts";
 import type {
 	EffectiveConfigRecord,
 	LayerRecord,
+	OverridesRecord,
 	PendingSelection,
 	PromptRecord,
 	StoreLike,
@@ -232,6 +233,8 @@ export class SessionRuntime {
 	private readonly deps: SessionRuntimeDeps;
 	private readonly bindings = new Map<Agent, AgentBinding>();
 	private readonly pending = new Map<string, PendingSelection>();
+	/** 保存前预览的临时配置栈：仅装配期间存在，不写存储；支持同一会话并发预览。 */
+	private readonly effectiveOverrides = new Map<Agent, EffectiveContext[]>();
 	private started = false;
 
 	constructor(deps: SessionRuntimeDeps) {
@@ -367,6 +370,72 @@ export class SessionRuntime {
 
 	/** 合并出会话生效配置。 */
 	effective(agent: Agent): EffectiveContext {
+		return this.effectiveWith(agent);
+	}
+
+	/**
+	 * 保存前预览：按草稿重算配置，不写会话层。
+	 *
+	 * 用原始 Agent 的字段装配（cwd、provider/模型变量都不变），但在装配期临时把
+	 * 「读取会话配置」指向草稿结果；水落线过滤与技能 mask 也跟着读草稿，
+	 * 因此预览所见即保存后所得。调用结束（含异常）立即恢复。
+	 */
+	async withDraftConfig<T>(agent: Agent, planId: string | undefined, overrides: OverridesRecord | undefined, run: () => Promise<T>): Promise<T> {
+		const cwd = this.cwdOf(agent);
+		const layerFor = (scope: "global" | "workspace" | "session", key: string): LayerRecord | undefined => {
+			try {
+				return this.deps.store.getLayer(scope, key) ?? undefined;
+			}
+			catch (error) {
+				this.deps.logger.warn(`[prompt-scope] 读取 ${scope} 层失败：${errorMessage(error)}`);
+				return undefined;
+			}
+		};
+		const saved = layerFor("session", String(agent.id));
+		// 草稿里的 overrides 是「保存后会提交的整份覆盖」（含已有覆盖 + 未保存改动），
+		// 直接替换会话层；planId 空串表示不绑定，等价于 session.set 的 null。
+		const sessionLayer: LayerRecord = {
+			scope: "session",
+			key: String(agent.id),
+			planId: planId === undefined ? (saved?.planId ?? null) : (planId === "" ? null : planId),
+			overrides: overrides ?? saved?.overrides ?? {},
+			cwd,
+			updatedAt: saved?.updatedAt ?? "",
+		};
+		const config = mergeEffective({
+			global: layerFor("global", "global"),
+			workspace: layerFor("workspace", workspaceKey(cwd)),
+			session: sessionLayer,
+			getPlan: (id) => {
+				try {
+					return this.deps.store.getPlan(id);
+				}
+				catch {
+					return undefined;
+				}
+			},
+		});
+		const preview: EffectiveContext = {
+			config,
+			prompt: config.promptId === null ? undefined : this.promptById(config.promptId),
+			cwd,
+		};
+		const stack = this.effectiveOverrides.get(agent) ?? [];
+		stack.push(preview);
+		this.effectiveOverrides.set(agent, stack);
+		try {
+			return await run();
+		}
+		finally {
+			stack.pop();
+			if (stack.length === 0) this.effectiveOverrides.delete(agent);
+		}
+	}
+
+	/** 合并会话生效配置；`withDraftConfig` 期间返回栈顶草稿覆盖值。 */
+	private effectiveWith(agent: Agent): EffectiveContext {
+		const draft = this.effectiveOverrides.get(agent)?.at(-1);
+		if (draft !== undefined) return draft;
 		const cwd = this.cwdOf(agent);
 		const layerFor = (scope: "global" | "workspace" | "session", key: string): LayerRecord | undefined => {
 			try {

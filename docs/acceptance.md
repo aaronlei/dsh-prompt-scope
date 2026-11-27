@@ -126,7 +126,7 @@ node scripts/acceptance/assembly-check.mjs   # 单独跑装配专项（17 项断
 | `gate` | 无 cookie=401、伪造 Host=403 | §四 FR-10 |
 | `ping` | `ok/plugin/version/dataDir/locked/ops`；`dataDir` 必须是临时目录；`version` 与 package.json 同步 | §7-7、§10 |
 | `real-assembly` | 夹具探针：真实 `systemPrompt.assemble` 含 `prompt-scope:profile` 且变量/追加文本渲染；会话 B 该段为空；技能 A `modelInvocable/userInvocable=false`、B 为 true；子 Agent（`origin=subagent`）继承父会话的提示词、技能 mask 与持久化 session 层；MCP 四种配置的 sections+tools 视图（默认全开 / server 白名单+工具级禁用 / 全关 / knownTools 空=新工具默认隐藏） | §7-3、§7-4、§7-5 |
-| `real-session-api` | 存活会话的 `session.state` 合并结果（`active` 与 `bound` 均为 `true`）、子 Agent 的 `session.state` 继承父会话层、`preview.prompt({sessionId})` 与真实装配一致（段落集合/顺序/文本）、会话 B 无泄漏、编辑预演 `{sessionId,promptId,append}`、`session.agents` | §7-3、§7-6 |
+| `real-session-api` | 存活会话的 `session.state` 合并结果（`active` 与 `bound` 均为 `true`）、子 Agent 的 `session.state` 继承父会话层、`preview.prompt({sessionId})` 与真实装配一致（段落集合/顺序/文本）、会话 B 无泄漏、编辑预演 `{sessionId,promptId,append}`、保存前草稿预演 `{sessionId,planId,draft}`（草稿按 `withDraftConfig()` 临时装配，结果等于保存后配置且不写会话层）、`session.agents` | §7-3、§7-6 |
 | `catalog` | `catalog.skills` 返回条目结构、`sources` 来源表（按 rank 升序、覆盖技能出现的每个来源）、显式 `cwd` 原样回显、无会话时解析根为 `$DSH_HOME`、所有带 `path` 的技能指向真实文件（含 `bundled` 等无单一目录来源）；`catalog.mcp` 返回 `servers` 数组 | FR-1/FR-2 |
 | `mcp-all-off` | `servers: []` 表示「不限」，全部停用必须写 `disabled` 名单：保存后 `session.state` 生效配置与 `catalog.mcp` 的 server/工具都显示停用，再恢复探针覆盖 | FR-2 |
 | `settings-sources` | `settings.get` 结构（`hostRoots` / `knownSources` / `sourceRoots`）；保存存在的自定义根后 `catalog.skills` 发现 `openai-custom` 技能；排除该来源后目录隐藏；相对路径返回 `bad-request`；清理设置 | FR-1、FR-11 |
@@ -136,7 +136,7 @@ node scripts/acceptance/assembly-check.mjs   # 单独跑装配专项（17 项断
 | `plan-crud` | save/get/list/duplicate/delete，`promptId` 保留 | FR-4 |
 | `layer-scope` | global/workspace(sha1(cwd) 前 16 位)/session 三层写入与按 cwd 解析、`layer.clear`、session 层与 workspace 层互不串扰 | FR-4、TR-6 |
 | `session-isolation` | 10 次并发快速切换后每个 session 读到自己的能力方案 | §7-10 |
-| `preview-guard` | 无存活 Agent 时 `preview.prompt` 返回 `ok:false, code:not-active`；存活但未接管时为 `not-bound`（两者不互相顶替，均不 500） | FR-7 |
+| `preview-guard` | 无存活 Agent 时 `preview.prompt` 返回 `ok:false, code:not-active`；存活但未接管时为 `not-bound`（两者不互相顶替，均不 500）；草稿预览（带 `planId`/`draft`）无 `sessionId` 时返回 `bad-request` | FR-7 |
 | `preview-modes` | `{promptId, cwd?, append?}` 档案预演：`mode:"prompt-only"`、`effective:null`、单段 `prompt-scope:profile`、变量渲染、append 拼接、order/chars/tokens；无参数/不存在/非法 slug/未运行会话的错误码 | FR-7 |
 | `pending-selection` | `session.prepare` 返回 token/cwd/planId，`session.pending` 能查到该记录 | FR-5 |
 | `request-validation` | 未知 op=404、未知字段/非法 JSON 被拒 | TR-8 |
@@ -187,7 +187,7 @@ node scripts/acceptance/run.mjs --serve
    保存为能力方案并绑定到会话 A 的 session 层。
 2. 新建会话 A，首条消息前选择该能力方案；发送一条消息。
 3. 检查会话 A 的 session 日志 `system/message` 含标记；会话 B（不选能力方案）不含。
-4. 使用「预览」面板比对段落顺序与来源。
+4. 使用「预览提示词」面板按当前草稿预演并比对段落顺序与来源。
 
 ### 6.3 技能过滤（#4）
 
@@ -206,8 +206,8 @@ node scripts/acceptance/run.mjs --serve
 
 ### 6.5 预览一致性（#6）
 
-同时打开会话日志与预览面板，逐段核对 `name` / `order` / `source` / 文本；
-差异即为不符合（预览必须来自真实 `assemble` 结果，见 `docs/design.md` §4.5）。
+同时打开会话日志与「预览提示词」面板，逐段核对 `name` / `order` / `source` / 文本；
+差异即为不符合（预览必须来自当前草稿按真实 `assemble` 路径的装配结果，见 `docs/design.md` §4.5）。
 
 ### 6.6 卸载的手动补充（#8）
 
@@ -236,10 +236,11 @@ node scripts/acceptance/run.mjs --serve
    其它 QA 实例冲突。
 8. **会话创建**：探针夹具在宿主进程内直接 `ctx.agents.create()` 创建真实 Agent（不发模型请求），
    因此提示词注入、技能/MCP 实例级过滤、预览一致性都能自动断言；含模型请求的端到端核对仍需手动（§6）。
-9. **`preview.prompt` 三种模式**：`{promptId, cwd?, append?}` 是档案预演（不需要活跃 Agent，
+9. **`preview.prompt` 四种模式**：`{promptId, cwd?, append?}` 是档案预演（不需要活跃 Agent，
    返回 `mode:"prompt-only"`、`effective:null`，可自动验收）；`{sessionId}` 与
    `{sessionId, promptId?, append?}` 依赖**已接管**的会话：未运行返回 `code:"not-active"`，运行中但本插件
-   尚未接管返回 `code:"not-bound"`（真实装配必须包含本插件贡献，见 `docs/design.md` §4.1）。
+   尚未接管返回 `code:"not-bound"`（真实装配必须包含本插件贡献，见 `docs/design.md` §4.1）；
+    `{sessionId, planId?, draft?}` 是保存前草稿预演（`withDraftConfig()` 临时按草稿装配，不写会话层）。
 10. **Client 模块图**：index HTML 内嵌 `{"id":"<包名>","url":"plugins/??<包名>/client.js&rev=<hash>","inject":[...]}`；
    URL 必须连同 `&rev=` 一起请求（rev 随构建/HMR 变化，stale rev 返回 404），脚本取图后立即请求并在 404 时重取一次。
 11. **夹具行注入**：`--patch` 里的 `- insert:` 行 `name` 可用绝对路径，Loader 会规范化为 `file://` URL；

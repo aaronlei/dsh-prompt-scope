@@ -317,9 +317,13 @@ body[data-ds-dark-theme] .dps-root {
 .dps-drawerBody { flex: 1 1 auto; overflow: auto; padding: 14px 16px; display: flex; flex-direction: column; gap: 16px; }
 .dps-panelSection { display: flex; flex-direction: column; gap: 8px; }
 .dps-panelSectionTitle { margin: 0; font-size: 13px; font-weight: 600; color: var(--dps-text); display: flex; gap: 8px; align-items: center; justify-content: space-between; }
-.dps-drawerFooter { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; justify-content: flex-end; padding: 12px 16px; border-top: 1px solid var(--dps-border); }
-.dps-saveBar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; justify-content: space-between; }
-.dps-saveHint { font-size: 12px; color: var(--dps-faint); flex: 1 1 200px; }
+.dps-drawerFooter { display: flex; flex-direction: column; gap: 6px; padding: 12px 16px; border-top: 1px solid var(--dps-border); }
+.dps-saveBar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; justify-content: flex-start; }
+.dps-saveHint { font-size: 12px; color: var(--dps-faint); text-align: left; }
+.dps-saveDirty {
+	font-size: 12px; color: var(--dps-danger); border: 1px solid color-mix(in srgb, var(--dps-danger) 40%, transparent);
+	background: var(--dps-danger-soft); border-radius: var(--dps-radius); padding: 4px 8px;
+}
 .dps-notice {
 	padding: 8px 10px; border-radius: var(--dps-radius); font-size: 12px;
 	background: var(--dps-surface-2); color: var(--dps-muted); border: 1px solid var(--dps-border);

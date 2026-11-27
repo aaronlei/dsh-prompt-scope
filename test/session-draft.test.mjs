@@ -7,7 +7,7 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { draftOf, overridesOf, previewDraft } from "../src/client/session-draft.ts";
+import { draftOf, isDraftDirty, overridesOf, previewDraft } from "../src/client/session-draft.ts";
 
 /** 构造生效配置。 */
 function effective(overrides = {}) {
@@ -335,4 +335,52 @@ test("previewDraft: 方案级停用名单让对应 server 取消勾选", () => {
 	const preview = previewDraft(data, draftOf(data, ""), "plan-off");
 	assert.equal(preview.serverEnabled.dw, false);
 	assert.equal(preview.serverEnabled.gh, true);
+});
+
+test("isDraftDirty: 初始草稿不算改动，字段或方案变化才算", () => {
+	const state = {
+		active: true,
+		layers: { session: layer({}, "plan-a") },
+		effective: effective({ sources: { planId: "plan-a", sessionLayer: true } }),
+	};
+	const data = panelData({
+		state,
+		plans: [plan("plan-a"), plan("plan-b")],
+		skills: [{ name: "a" }],
+		servers: [{ name: "dw", tools: [] }],
+	});
+	const draft = draftOf(data, "");
+	assert.equal(isDraftDirty(draft, data), false, "刚加载的草稿不应提示未保存");
+
+	const switched = previewDraft(data, draft, "plan-b");
+	assert.equal(isDraftDirty(switched, data), true, "切换能力方案属于未保存改动");
+
+	const edited = { ...draft, promptAppend: "hello", dirty: { ...draft.dirty, promptAppend: true } };
+	assert.equal(isDraftDirty(edited, data), true, "编辑配置字段属于未保存改动");
+});
+
+test("isDraftDirty: 改动后再还原到已保存值，提醒自动消失", () => {
+	const state = {
+		active: true,
+		layers: { session: layer({ skills: { enabled: [], disabled: ["a"] } }) },
+		effective: effective({ skills: { enabled: [], disabled: ["a"] } }),
+	};
+	const data = panelData({
+		state,
+		skills: [{ name: "a" }, { name: "b" }],
+		servers: [{ name: "dw", tools: [{ name: "query" }] }],
+		instructionFiles: [{ displayPath: "AGENTS.md", enabled: true }],
+	});
+	const original = draftOf(data, "");
+	assert.equal(isDraftDirty(original, data), false);
+
+	const modified = { ...original, skillEnabled: { ...original.skillEnabled, a: true }, dirty: { ...original.dirty, skills: true } };
+	assert.equal(isDraftDirty(modified, data), true, "取消技能禁用应判定为未保存");
+
+	const reverted = { ...modified, skillEnabled: { ...original.skillEnabled } };
+	assert.equal(isDraftDirty(reverted, data), false, "勾选回原值后，虽然 dirty 标记仍在，也不应提醒");
+
+	const appended = { ...original, promptAppend: "tmp", dirty: { ...original.dirty, promptAppend: true } };
+	assert.equal(isDraftDirty(appended, data), true, "修改追加文本应判定为未保存");
+	assert.equal(isDraftDirty({ ...appended, promptAppend: "" }, data), false, "清空回原值后提醒消失");
 });

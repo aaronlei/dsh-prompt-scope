@@ -1,9 +1,9 @@
 /**
- * 最终提示词预览。
+ * 保存前提示词预览。
  *
- * 数据来自 Host 的真实装配结果（`preview.prompt`），UI 不做本地推断：按装配顺序展示
+ * 数据来自 Host 按当前草稿的装配结果（`preview.prompt`），UI 不做本地推断：按装配顺序展示
  * 段落名、order、来源、字数与 token 估算，并给出渲染全文与一键复制。既可用于会话面板
- * （`sessionId`），也可用于提示词库（`promptId` / `append`）。
+ * （`sessionId` + 草稿 planId/overrides），也可用于提示词库（`promptId` / `append`）。
  *
  * @module dsh-prompt-scope/client/components/Preview
  */
@@ -29,6 +29,10 @@ export interface PreviewProps {
 	append?: string;
 	/** 标题里的对象名，便于区分。 */
 	subject?: string;
+	/** 未保存的能力方案：保存后才会生效。 */
+	planId?: string;
+	/** 未保存的会话覆盖项。 */
+	overrides?: Record<string, unknown>;
 }
 
 /** 单段落来源徽标：本插件注入的段落标注可编辑来源。 */
@@ -99,7 +103,7 @@ function SectionTexts(props: { t: Translate; sections: PreviewResult["sections"]
 
 /** 预览弹窗。 */
 export function Preview(props: PreviewProps): ReactNode {
-	const { t, open, onClose, sessionId, promptId, append } = props;
+	const { t, open, onClose, sessionId, promptId, append, planId, overrides } = props;
 	const [toast, showToast] = useToast();
 	const load = useCallback(async (): Promise<PreviewResult | undefined> => {
 		if (!open) return undefined;
@@ -107,10 +111,12 @@ export function Preview(props: PreviewProps): ReactNode {
 			...(sessionId === undefined ? {} : { sessionId }),
 			...(promptId === undefined ? {} : { promptId }),
 			...(append === undefined ? {} : { append }),
+			...(planId === undefined ? {} : { planId }),
+			...(overrides === undefined ? {} : { overrides }),
 		});
 		if (!result.ok) throw new Error(failureText(result, t));
 		return result;
-	}, [open, sessionId, promptId, append, t]);
+	}, [open, sessionId, promptId, append, planId, overrides, t]);
 	const state = useAsync(load, [load]);
 	const title = props.subject === undefined ? t("preview.title") : `${t("preview.title")} — ${props.subject}`;
 

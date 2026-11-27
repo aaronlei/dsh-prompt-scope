@@ -166,7 +166,7 @@
 | 共享资源 server 名单过滤 | `filterPresentation()` → `filterMcpResourceSection()` | `mcp-resource-servers` 是共享段（同用 `MCP_SERVERS` = 3100），server 名在正文的 JSON 数组里；按会话禁用名单移除 server，名单为空时整段置空，保留段名以正确撤回已准入指令 |
 | `replace` 人设遮蔽 | `install()` 中 `syncPersonaShadow()`（由 `refresh()` 同步）+ `filterPresentation()` 兜底 | agent scope 同名空段遮蔽 `PERSONA_PREFIX_SECTION`（0）/ `PERSONA_SUFFIX_SECTION`（10200），去掉宿主 `complete` 标记；waterfall 对同名段置空兜住注册顺序差异 |
 | 工具隐藏与兜底 | `refresh()` 中 `tools.restrict()`、`scoped.tools.guard()` | 工具 schema 走 `toolOrder` 序列，不在 presentation 里；共享资源工具（3 个）按 `server` 参数在 agent scope guard 中拒绝，绕过 `mcp__<server>__` 命名规则 |
-| 最终预览 | `src/runtime/inspect.ts` 的 `mcpCatalog()` / `previewPrompt()` | 调真实 `assemble({ scope: agent, agent })` + `renderPrompt()`，不凭本地配置臆造 |
+| 保存前预览 | `src/runtime/inspect.ts` 的 `mcpCatalog()` / `previewPrompt()`；`src/runtime/session-runtime.ts` 的 `withDraftConfig()` | 调真实 `assemble({ scope: agent, agent })` + `renderPrompt()`，不凭本地配置臆造；草稿预览时装配期临时把 `effective()` 指向草稿（不写会话层），让预览所见即保存后所得 |
 | AGENTS.md 会话级减法 | `src/runtime/session-runtime.ts` 的 `install()` → `agent/pre-step` → `filterInstructionMessages()` | 属于 user 消息通道；按前缀切分同一 text block，且**不改 source 字段**，保住宿主 baseline 对账 |
 | 生命周期 | 全部注册走 scope/effect | Agent/插件卸载即回收 |
 
@@ -284,7 +284,7 @@ order 无须独占：官方明确外部插件可用任意有限数字，同号�
 ## 6. 验证清单
 
 - 在真实 Session 中检查 `system/message` 事件：首次只追加自己的段；改文本只发替换；卸载只发撤回；未变段不重发。
-- 用真实装配验证预览：`ctx.systemPrompt.assemble({ scope: agent, agent })` + `renderPrompt()`；确认 `AGENTS.md` 等 durable user 消息按来源补入。
+- 用真实装配验证预览（含保存前草稿预演）：`ctx.systemPrompt.assemble({ scope: agent, agent })` + `renderPrompt()`；确认 `AGENTS.md` 等 durable user 消息按来源补入。
 - 对会话中途切换 `append` / `replace`、禁用/启用 MCP server、子 agent 继承三种场景，分别确认已准入段是否被正确撤回。
 - 本仓库：`pnpm run typecheck`、`pnpm test`、`pnpm run test:client`；真机验收 `pnpm run accept`（隔离临时 profile）。
 - 若改动 DSH 一方段（非本插件范围），非平凡 model-visible 变更还需更新 keyless 录制快照并遵循升级指南流程。
