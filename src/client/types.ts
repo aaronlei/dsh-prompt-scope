@@ -4,7 +4,7 @@
  * 分三组：
  *   1. 宿主 Client 服务的最小形状（locale / slots / effect）——运行面契约；
  *   2. 槽位组件 props——各槽位由宿主注入 `t`（locale 命名空间绑定）与槽位自有 props；
- *   3. 数据模型与 `/api/prompt-scope` 返回结构——与 `docs/design.md` §2 / §5 对齐。
+ *   3. 数据模型与 `/api/prompt-scope` 返回结构。
  *
  * 这里刻意不 import `@deepseek-ai/dsh-client-*`：bundle 是 lazy-CJS，跨包值/类型依赖
  * 会在浏览器侧 require 时失败；只保留运行时真正需要的结构。
@@ -27,7 +27,7 @@ export interface SlotProps {
 	size?: number;
 	/** 当前面板是否被选中。 */
 	active?: boolean;
-	/** 旧的设置页槽位回调（保留类型兼容，当前未使用）。 */
+	/** 关闭当前会话面板的回调。 */
 	close?: () => void;
 }
 
@@ -125,7 +125,7 @@ export interface PluginContext {
 	uiWorkspace?: UiWorkspaceService;
 }
 
-// --- 数据模型（docs/design.md §2） -----------------------------------------
+// --- 数据模型 ---------------------------------------------------------------
 
 /** 提示词注入方式（历史四态，仅兼容显示；新逻辑用 placement）。 */
 export type PromptMode = "append" | "replace-prefix" | "replace-suffix" | "replace-both";

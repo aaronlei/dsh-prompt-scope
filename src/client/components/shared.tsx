@@ -8,7 +8,7 @@
  */
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
-import { getLockSnapshot, ping, subscribeLock } from "../api.ts";
+import { errorText, getLockSnapshot, ping, subscribeLock } from "../api.ts";
 import type { ApiFailure, ApiResult } from "../api.ts";
 import type { Translate } from "../types.ts";
 
@@ -59,11 +59,6 @@ export function useAsync<T>(loader: () => Promise<T>, deps: readonly unknown[]):
 /** 判断明显的绝对路径（前端预检；最终以 Host 校验为准）。 */
 export function isAbsolutePath(value: string): boolean {
 	return value.startsWith("/") || /^[A-Za-z]:[\\/]/u.test(value) || value.startsWith("\\\\");
-}
-
-/** 任意 throw 值的可读文本。 */
-export function errorText(error: unknown): string {
-	return error instanceof Error ? error.message : String(error);
 }
 
 /** 调用 op 并在失败时回调；成功返回展开的响应，失败返回 `undefined`。 */

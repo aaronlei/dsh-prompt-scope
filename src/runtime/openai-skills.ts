@@ -1,15 +1,13 @@
 /**
- * OpenAI Agent Skills 标准目录的发现与读取。
+ * 项目级 `.agents/skills` 与用户自定义技能根的发现与读取。
  *
- * 参照 OpenAI Codex 的既有约定（`https://developers.openai.com/codex/skills`）：
- *   - 用户级：`$HOME/.agents/skills`（新标准）与 `${CODEX_HOME:-~/.codex}/skills`（兼容旧位置）
- *   - 项目级：从会话 cwd 逐层向上到仓库根（含）的 `.agents/skills`
- *   - 管理级：POSIX 的 `/etc/codex/skills`（机器/容器级，存在才扫）
- *   - 每个技能是 `<name>/SKILL.md`（YAML frontmatter 的 `name` + `description`，正文为指令）
- *     或平铺的 `<name>.md`
+ * 扫描范围只含 DSH 自己不覆盖的部分：
+ *   - 项目级：从会话 cwd 逐层向上到仓库根（含）的 `.agents/skills`；
+ *   - 自定义根：配置与设置页追加的绝对路径。
+ * 每个技能是 `<name>/SKILL.md`（YAML frontmatter 的 `name` + `description`，正文为指令）
+ * 或平铺的 `<name>.md`。
  *
- * 宿主 `dsh-skill-filesystem` 只扫描固定根；本模块补齐这些按平台约定的用户级/向上级目录，
- * 让它们与宿主技能一样进入会话级开关与模型可见目录。同名技能以宿主已发现的为准（去重）。
+ * 发现的技能与宿主技能一样进入会话级开关与模型可见目录；同名技能以宿主已发现的为准（去重）。
  *
  * @module dsh-prompt-scope/runtime/openai-skills
  */
@@ -17,8 +15,8 @@ import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import type { SkillCandidate } from "@deepseek-ai/dsh-skill";
 
-/** 标准目录来源标签（作为技能 source 展示）。 */
-export type OpenAiSkillSource = "openai-project" | "openai-user" | "openai-admin" | "openai-custom";
+/** 本模块产出的来源标签（作为技能 source 展示）。 */
+export type OpenAiSkillSource = "openai-project" | "openai-custom";
 
 /** 一个候选技能目录。 */
 export interface SkillRoot {
@@ -119,9 +117,7 @@ export function projectSkillRoots(cwd: string): SkillRoot[] {
  *
  * DSH 已覆盖的根（`~/.agents/skills`、`$DSH_HOME/skills`、`$DSH_BUNDLED_SKILL_DIR`、
  * 预设 `customSkillDirs`）由宿主的 `skill-filesystem` 提供，插件通过父 scope 读取，
- * **不再重复扫描**——重复扫会带来来源标签冲突与同名覆盖。
- *
- * `~/.codex/skills` 与 `/etc/codex/skills` 不属于 DSH 的读取范围，默认也不读。
+ * 这里不重复扫描——重复扫会带来来源标签冲突与同名覆盖。
  *
  * @param options - cwd 与自定义根。
  * @returns 去重后的根列表。

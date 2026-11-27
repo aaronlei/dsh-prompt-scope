@@ -1,5 +1,5 @@
 /**
- * 存储层 CRUD op 实现（`docs/design.md` §5 中 prompt.* / plan.* / layer.* / trash.*）。
+ * 存储层 CRUD op 实现（prompt.* / plan.* / layer.* / trash.*）。
  *
  * `session.*`、`catalog.*`、`preview.prompt`、`data.purge`、`ping` 由 Host 运行时与路由层实现，
  * 不在本模块。所有写 op 在 `config.locked=true` 时抛 `StoreError('locked')`（存储层统一判定）。

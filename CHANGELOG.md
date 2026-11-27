@@ -2,6 +2,47 @@
 
 ## 0.2.3 — 未发布
 
+### 修复：界面把 order 写成了 `order 3050`，与 rank 形式趋同
+
+- 三段定制位卡片的徽标原为硬编码 `order 0` / `order 3050` / `order 10200`，中文 intro 与三处 hint
+  也直接写 `order N ——`。这与本插件自己的用词表冲突（`docs/design.md` §6.1、`docs/alignment-plan.md`
+  §2.1 都规定界面显示「顺序值 `3050`」），且与「技能来源」页的 `rank 300` 形式趋同，恰好抹掉了两套
+  编号本应保留的区分。
+- 徽标改走 locale 新键 `placement.orderBadge`（中「顺序值 {order}」/ 英「Order value {order}」），
+  不再在组件里硬编码；intro 与三处 hint 同步改为「顺序值」/「order value」。
+- 运行时行为不变，仅界面用词。
+
+### 修复：来源排序函数名为 `skillSourceOrder`，易与 system prompt 的 order 混淆
+
+- `src/runtime/host-roots.ts` 的 `skillSourceOrder()` 返回的是「按 rank 升序的来源标签」，函数名里却
+  带 `Order`。虽未进入 HTTP 契约（对外字段仍是 `knownSources`），但它是全库唯一把 rank 排序结果
+  命名为 Order 的地方。
+- 改名为 `skillSourceLabels()`，调用点 `src/runtime/ops.ts` 与 `test/host-roots.test.mjs` 同步。
+
+### 重构：抽取 `src/shared.ts`，消除跨层重复实现
+
+- `workspaceKey`、`isPlainObject`/`isRecord`、`nowIso` 原本在 store 与 runtime 各有一份，
+  `isAllowed` 与 `isSkillEnabled` 是同一判定的两个名字。集中到只依赖 `node:crypto` 的
+  `src/shared.ts`，两侧引用；依赖方向不变（store 仍不引用 runtime）。
+- 删除确认无调用方的死代码：`templateVarsIn`、`randomToken`、`TEMPLATE_VARS`、`resolveEnabled`、
+  `skillItem`；`OpenAiSkillSource` 收敛为实际产出的两个标签。
+- 修正与事实不符的注释：槽位 `close` 字段标注「当前未使用」，但会话面板在用。
+
+### 重构：删除 store 侧无人调用的 `mergeEffective` 及其专属实现
+
+- `src/store/merge.ts` 的 `mergeEffective` 在生产代码中零调用（实际生效的是 `src/runtime/merge.ts`
+  的同名实现），连同 `normalizeOverrides`、`normalizeLayers`、`applyOverrides`、`indexById`、
+  `isArraySource` 等专属依赖一并删除；该文件只保留仍在使用的 `cloneToolMap`。
+- 连带删除随之失去引用的类型 `store/types.ts` 的 `EffectiveConfig`。
+- 原有 12 项合并语义测试迁移到 runtime 版（按它的入参形状改写），使其首次获得直接覆盖。
+
+### 修复：`mergeEffective` 返回的名单数组与能力方案共享引用
+
+- runtime 版的 `mergeSkills` / `mergeMcp` 在字段未被 `overrides` 覆盖时直接返回源数组，
+  修改结果会污染能力方案数据。改为拷贝，与已删除的 store 版契约对齐（`disabledTools` /
+  `knownTools` 原本就是浅拷贝，不变）。
+- 当前消费点均只读，未发现实际缺陷，属防御性修复。
+
 ### 修复：档案预演的段落来源与其他模式不一致
 
 - `preview.prompt` 的档案预演把段落来源写成 `"prompt-scope · 本插件注入"`，而真实装配走

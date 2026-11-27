@@ -10,7 +10,7 @@ import { existsSync, statSync } from "node:fs";
 import { isAbsolute, resolve, sep } from "node:path";
 import type { PromptMode } from "../config.ts";
 import { placementFromLegacyMode, type PersonaAction, type PromptPlacement } from "../placement.ts";
-import { workspaceKey } from "./merge.ts";
+import { isPlainObject, workspaceKey } from "../shared.ts";
 import type { Overrides, PlanInput, PromptInput, PromptPatch, Scope, ScopeLayerInput, SkillSettingsInput, TrashKind } from "./types.ts";
 
 /** 错误码：路由层据此决定 HTTP 状态与响应体。 */
@@ -37,7 +37,7 @@ export function badRequest(message: string): StoreError {
 	return new StoreError("bad-request", message);
 }
 
-/** 字段长度与数组上限（`docs/design.md` §2）。 */
+/** 字段长度与数组上限。 */
 export const LIMITS = {
 	/** ID 最大长度（slug 正则已含上限）。 */
 	id: 64,
@@ -72,11 +72,6 @@ const SESSION_KEY_FORBIDDEN = /[/\\\u0000-\u001f]/;
 
 /** 回收站文件名（ref）：`<kind>-<id>-<ts>.json`。 */
 const TRASH_REF_PATTERN = /^(prompt|plan)-([a-z0-9][a-z0-9-]{0,63})-(\d{1,20})\.json$/;
-
-/** 是否为普通对象（排除 null 与数组）。 */
-export function isPlainObject(value: unknown): value is Record<string, unknown> {
-	return typeof value === "object" && value !== null && !Array.isArray(value);
-}
 
 /** 断言入参是普通对象。 */
 export function assertRecord(value: unknown, label: string): Record<string, unknown> {

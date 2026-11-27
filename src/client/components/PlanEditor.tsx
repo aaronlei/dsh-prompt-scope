@@ -193,8 +193,8 @@ function saveInputOf(draft: PlanDraft, skills: SkillSummary[], servers: McpServe
  * 组装能力方案的 MCP 名单。
  *
  * 勾选集合用 `servers` 白名单表达；一个都不勾选时改用 `disabled` 黑名单——
- * 空白名单的语义是「不限」，无法表达「全部停用」，这正是此前取消 MCP
- * 保存不生效的原因。全部停用时把目录内与原配置里出现过的 server 都列进去。
+ * 空白名单的语义是「不限」，无法表达「全部停用」。全部停用时把目录内与原配置
+ * 里出现过的 server 都列进去。
  */
 function mcpOf(
 	draft: PlanDraft,

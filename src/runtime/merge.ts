@@ -5,6 +5,7 @@
  *
  * @module dsh-prompt-scope/runtime/merge
  */
+import { isAllowed } from "../shared.ts";
 import type {
 	AgentsMdSelection,
 	EffectiveConfigRecord,
@@ -103,19 +104,19 @@ function applyOverrides(target: OverridesRecord, next: OverridesRecord | undefin
 	}
 }
 
-/** 合并技能名单：数组字段整体替换。 */
+/** 合并技能名单：数组字段整体替换，结果不与入参共享引用。 */
 function mergeSkills(base: SkillSelection, override: Partial<SkillSelection> | undefined): SkillSelection {
 	return {
-		enabled: override?.enabled ?? base.enabled,
-		disabled: override?.disabled ?? base.disabled,
+		enabled: [...(override?.enabled ?? base.enabled)],
+		disabled: [...(override?.disabled ?? base.disabled)],
 	};
 }
 
-/** 合并 MCP 名单：白名单/黑名单整体替换，工具映射按 server 合并。 */
+/** 合并 MCP 名单：白名单/黑名单整体替换，工具映射按 server 合并；结果不与入参共享引用。 */
 function mergeMcp(base: McpSelection, override: Partial<McpSelection> | undefined): McpSelection {
 	return {
-		servers: override?.servers ?? base.servers,
-		disabled: override?.disabled ?? base.disabled,
+		servers: [...(override?.servers ?? base.servers)],
+		disabled: [...(override?.disabled ?? base.disabled ?? [])],
 		disabledTools: { ...base.disabledTools, ...override?.disabledTools },
 		...(base.knownTools !== undefined || override?.knownTools !== undefined
 			? { knownTools: { ...base.knownTools, ...override?.knownTools } }
@@ -125,9 +126,7 @@ function mergeMcp(base: McpSelection, override: Partial<McpSelection> | undefine
 
 /** 技能是否启用。 */
 export function isSkillEnabled(skills: SkillSelection, name: string): boolean {
-	if (skills.disabled.includes(name)) return false;
-	if (skills.enabled.length > 0 && !skills.enabled.includes(name)) return false;
-	return true;
+	return isAllowed(name, skills);
 }
 
 /**

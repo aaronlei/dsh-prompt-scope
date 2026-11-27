@@ -1,7 +1,7 @@
 /**
  * 存储层：提示词/能力方案 CRUD、三层作用域、回收站、备份与原子写。
  *
- * 数据布局见 `docs/design.md` §3。所有写入都走 `storage.atomicWriteJson`（tmp+rename），
+ * 所有写入都走 `storage.atomicWriteJson`（tmp+rename），
  * 写前把旧文件快照到 `dataDir/backups/<path-hash>/<ts>.json`，最多保留 `config.maxBackups` 份。
  * 删除是软删除：对象整体移入 `dataDir/trash/`，通过 `trashRestore` 恢复。
  *
@@ -11,6 +11,7 @@ import { existsSync, readdirSync, renameSync, rmdirSync, rmSync, unlinkSync } fr
 import { resolve } from "node:path";
 import type { Config } from "../config.ts";
 import { placementFromLegacyMode } from "../placement.ts";
+import { isPlainObject, nowIso } from "../shared.ts";
 import { atomicWriteJson, ensureDataDir, listJsonFiles, readJson } from "../storage.ts";
 import { cloneToolMap } from "./merge.ts";
 import type {
@@ -32,7 +33,6 @@ import {
 	LIMITS,
 	assertSlug,
 	badRequest,
-	isPlainObject,
 	normalizeLayerKey,
 	parseTrashRef,
 	resolveWithin,
@@ -60,11 +60,6 @@ const DIRS = {
 
 /** 层在列表中的排序权重。 */
 const SCOPE_ORDER: Record<Scope, number> = { global: 1, workspace: 2, session: 3 };
-
-/** 当前时间（ISO 8601）。 */
-function nowIso(): string {
-	return new Date().toISOString();
-}
 
 /** 把任意文本压成合法 slug；无法产出时返回空串。 */
 function slugify(value: string, max = LIMITS.id): string {

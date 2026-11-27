@@ -58,7 +58,7 @@ function directoryExists(path: string): boolean {
  * 解析基准的候选来源，按可靠性从高到低。
  *
  * 不能用 `process.cwd()` 当兜底：web 实例的 cwd 可能是任意用户目录，
- * 从那里解析包名必然失败（此前就是这样在真实实例里报「无法定位」）。
+ * 从那里解析包名必然失败。
  *
  * 1. `$DSH_INSTALL_DIR`：显式指定，最可靠，但 launcher 不一定设置；
  * 2. `process.argv[1]`：`dsh web` 时它就是 DSH 入口（可能是 bin 软链，取真实路径），
@@ -248,7 +248,7 @@ function sourceRoots(): SkillRootInfo[] {
  *
  * @returns 来源标签列表。
  */
-export function skillSourceOrder(): string[] {
+export function skillSourceLabels(): string[] {
 	return sourceRoots()
 		.sort((left, right) => left.rank - right.rank)
 		.map((root) => root.source);

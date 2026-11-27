@@ -203,14 +203,14 @@ test("toCandidate: 候选形状与资源基准", () => {
 		content: "# body",
 		path: "/tmp/skills/git-commit/SKILL.md",
 		directory: "/tmp/skills/git-commit",
-		source: "openai-user",
+		source: "openai-custom",
 		rank: 550,
 		modelInvocable: true,
 		userInvocable: true,
 	};
 	const candidate = toCandidate(skill);
 	assert.equal(candidate.name, "git-commit");
-	assert.equal(candidate.source, "openai-user");
+	assert.equal(candidate.source, "openai-custom");
 	assert.equal(candidate.provider, "prompt-scope:skills");
 	assert.equal(candidate.rank, 550);
 	assert.deepEqual(candidate.invocation, { modelInvocable: true, userInvocable: true });

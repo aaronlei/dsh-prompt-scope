@@ -10,12 +10,13 @@ import { resolveDshHome } from "@deepseek-ai/dsh-home-paths";
 import type { Config } from "../config.ts";
 import { placementPreviewSections } from "../placement.ts";
 import { OpError, type OpRegistry } from "../http.ts";
-import { hostSkillRoots, skillSourceList, skillSourceOrder, skillSourceRoots } from "./host-roots.ts";
+import { hostSkillRoots, skillSourceLabels, skillSourceList, skillSourceRoots } from "./host-roots.ts";
 import { mcpCatalog, previewPrompt, skillsCatalog } from "./inspect.ts";
 import { SessionRuntime } from "./session-runtime.ts";
 import { mergeSkillSourceLabels } from "./settings.ts";
 import type { EffectiveConfigRecord, LayerRecord, OverridesRecord, PreviewResult, StoreLike } from "./types.ts";
-import { estimateTokens, isRecord, renderTemplate, workspaceKey } from "./util.ts";
+import { isPlainObject, workspaceKey } from "../shared.ts";
+import { estimateTokens, renderTemplate } from "./util.ts";
 
 /** 运行时 op 依赖。 */
 export interface RuntimeOpDeps {
@@ -64,7 +65,7 @@ function readStringArray(value: unknown, field: string, maxItems = 500, maxLengt
 /** 字符串映射校验。 */
 function readStringMap(value: unknown, field: string): Record<string, string[]> {
 	if (value === undefined) return {};
-	if (!isRecord(value)) throw new OpError("bad-request", `${field} 必须是对象`);
+	if (!isPlainObject(value)) throw new OpError("bad-request", `${field} 必须是对象`);
 	const output: Record<string, string[]> = {};
 	for (const [key, items] of Object.entries(value)) {
 		output[key] = readStringArray(items, `${field}.${key}`);
@@ -75,7 +76,7 @@ function readStringMap(value: unknown, field: string): Record<string, string[]> 
 /** overrides 入参校验。 */
 function readOverrides(value: unknown): OverridesRecord {
 	if (value === undefined) return {};
-	if (!isRecord(value)) throw new OpError("bad-request", "overrides 必须是对象");
+	if (!isPlainObject(value)) throw new OpError("bad-request", "overrides 必须是对象");
 	const output: OverridesRecord = {};
 	if (value.promptId !== undefined) {
 		if (value.promptId === null) output.promptId = null;
@@ -88,14 +89,14 @@ function readOverrides(value: unknown): OverridesRecord {
 		else throw new OpError("bad-request", "overrides.promptAppend 非法");
 	}
 	if (value.skills !== undefined) {
-		if (!isRecord(value.skills)) throw new OpError("bad-request", "overrides.skills 必须是对象");
+		if (!isPlainObject(value.skills)) throw new OpError("bad-request", "overrides.skills 必须是对象");
 		output.skills = {
 			...(value.skills.enabled !== undefined ? { enabled: readStringArray(value.skills.enabled, "overrides.skills.enabled") } : {}),
 			...(value.skills.disabled !== undefined ? { disabled: readStringArray(value.skills.disabled, "overrides.skills.disabled") } : {}),
 		};
 	}
 	if (value.agentsMd !== undefined) {
-		if (!isRecord(value.agentsMd)) throw new OpError("bad-request", "overrides.agentsMd 必须是对象");
+		if (!isPlainObject(value.agentsMd)) throw new OpError("bad-request", "overrides.agentsMd 必须是对象");
 		output.agentsMd = {
 			...(value.agentsMd.disabled !== undefined
 				? { disabled: readStringArray(value.agentsMd.disabled, "overrides.agentsMd.disabled") }
@@ -103,7 +104,7 @@ function readOverrides(value: unknown): OverridesRecord {
 		};
 	}
 	if (value.mcp !== undefined) {
-		if (!isRecord(value.mcp)) throw new OpError("bad-request", "overrides.mcp 必须是对象");
+		if (!isPlainObject(value.mcp)) throw new OpError("bad-request", "overrides.mcp 必须是对象");
 		output.mcp = {
 			...(value.mcp.servers !== undefined ? { servers: readStringArray(value.mcp.servers, "overrides.mcp.servers") } : {}),
 			...(value.mcp.disabled !== undefined ? { disabled: readStringArray(value.mcp.disabled, "overrides.mcp.disabled") } : {}),
@@ -137,7 +138,7 @@ export function registerRuntimeOps(registry: OpRegistry, deps: RuntimeOpDeps): v
 		if (config.locked) throw new OpError("locked", "插件处于只读模式（locked=true），写操作被拒绝");
 	};
 
-	// 活性来自宿主注册表，接管来自 bindings（§4.1）：两者分别返回，不合并成单一布尔。
+	// 活性来自宿主注册表，接管来自 bindings：两者分别返回，不合并成单一布尔。
 	registry.register("overview", () => ({
 		plugin: "dsh-prompt-scope",
 		dataDir: deps.dataDir,
@@ -199,7 +200,7 @@ export function registerRuntimeOps(registry: OpRegistry, deps: RuntimeOpDeps): v
 			throw new OpError("not-found", `能力方案不存在：${planId}`);
 		}
 		// 存活即写运行时层（配置是「合并结果」，不依赖是否已接管）；未接管时 refresh 无操作，
-		// 覆盖在 attach 成功那一刻才真正生效（§4.1）。
+		// 覆盖在 attach 成功那一刻才真正生效。
 		const agent = runtime.liveAgentOf(sessionId);
 		if (agent !== undefined) {
 			const layer = runtime.setSessionLayer(agent, planId, overrides);
@@ -262,7 +263,7 @@ export function registerRuntimeOps(registry: OpRegistry, deps: RuntimeOpDeps): v
 			// DSH 自身提供的技能根：插件不重复扫描，通过父 scope 读取。
 			hostRoots: hostSkillRoots(),
 			// 全部来源（含插件补充与运行时注册），按 rank 升序；面板据此一次性渲染。
-			knownSources: skillSourceOrder(),
+			knownSources: skillSourceLabels(),
 			// 每个来源标签的目录说明：面板按 rank 顺序展示，行内直接带排除勾选。
 			sourceRoots: skillSourceRoots(),
 		};
@@ -380,7 +381,7 @@ export function registerRuntimeOps(registry: OpRegistry, deps: RuntimeOpDeps): v
 			};
 		}
 		// 真实装配必须包含本插件贡献，因此要求「已接管」而非仅仅「存活」；
-		// 未接管时若返回装配，会与同一响应的 effective 自相矛盾（§4.1）。
+		// 未接管时若返回装配，会与同一响应的 effective 自相矛盾。
 		const agent = runtime.liveAgentOf(sessionId);
 		if (agent === undefined) {
 			throw new OpError("not-active", "预览需要该会话正在运行");

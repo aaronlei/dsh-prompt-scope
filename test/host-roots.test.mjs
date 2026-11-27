@@ -5,7 +5,7 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { hostSkillRoots, skillSourceList, skillSourceOrder, skillSourceRoots } from "../src/runtime/host-roots.ts";
+import { hostSkillRoots, skillSourceList, skillSourceLabels, skillSourceRoots } from "../src/runtime/host-roots.ts";
 import { mergeSkillSourceLabels } from "../src/runtime/settings.ts";
 
 /** 断言一行来源说明字段完整：要么有真实目录，要么说明为什么没有。 */
@@ -24,7 +24,7 @@ function assertRootShape(root, label) {
 
 test("skillSourceRoots: 面板列出的每个来源标签都有目录说明", () => {
 	const table = skillSourceRoots();
-	for (const label of skillSourceOrder()) {
+	for (const label of skillSourceLabels()) {
 		const root = table[label];
 		assert.ok(root !== undefined, `来源标签 ${label} 缺少目录说明`);
 		assertRootShape(root, label);
@@ -33,7 +33,7 @@ test("skillSourceRoots: 面板列出的每个来源标签都有目录说明", ()
 
 test("skillSourceList: 返回按 rank 升序的来源数组（技能分组的排序依据）", () => {
 	const list = skillSourceList();
-	assert.deepEqual(list.map((root) => root.source), skillSourceOrder());
+	assert.deepEqual(list.map((root) => root.source), skillSourceLabels());
 	for (let index = 1; index < list.length; index += 1) {
 		assert.ok(list[index - 1].rank <= list[index].rank, "来源列表必须按 rank 升序");
 	}
@@ -106,7 +106,7 @@ test("skillSourceRoots: rank 取值与 DSH 源码一致", () => {
 });
 
 test("skillSourceRoots: 整张表按 rank 升序返回", () => {
-	const ranks = skillSourceOrder().map((label) => skillSourceRoots()[label].rank);
+	const ranks = skillSourceLabels().map((label) => skillSourceRoots()[label].rank);
 	const sorted = [...ranks].sort((left, right) => left - right);
 	assert.deepEqual(ranks, sorted, "knownSources 必须按 rank 升序");
 });

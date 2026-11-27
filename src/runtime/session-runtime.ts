@@ -1,7 +1,7 @@
 /**
  * 会话运行时：为每个活跃 Agent 建立 agent 作用域的提示词/技能/MCP 覆盖。
  *
- * 机制（详见 docs/design.md §4）：
+ * 机制：
  *   - `createScope(pluginCtx, agent)` 以 agent 为 key mint 一个作用域上下文，
  *     注册内容只对该会话可见，dispose 时全部回收；
  *   - `systemPrompt.section()` 注入本插件的提示词段；
@@ -57,7 +57,8 @@ import type {
 	PromptRecord,
 	StoreLike,
 } from "./types.ts";
-import { errorMessage, nowIso, renderTemplate, workspaceKey, type TemplateVars } from "./util.ts";
+import { nowIso, workspaceKey } from "../shared.ts";
+import { errorMessage, renderTemplate, type TemplateVars } from "./util.ts";
 
 /** 插件注入的提示词段名。 */
 export const PROFILE_SECTION = "prompt-scope:profile";
@@ -194,7 +195,7 @@ interface PresetScopeLease {
 /**
  * 宿主 Agent 注册表的最小形状。
  *
- * 活性只问它（§4.1）：`@deepseek-ai/dsh-agent` 的 `agents` 服务以 sessionId 为唯一键，
+ * 活性只问它：`@deepseek-ai/dsh-agent` 的 `agents` 服务以 sessionId 为唯一键，
  * 进入时写入、离开时删除，同时承担「存活」与「运行权排他锁」两重语义。
  * 用结构化形状而非 import 具体类型，避免为一个只读查询引入实现依赖。
  */
@@ -324,7 +325,7 @@ export class SessionRuntime {
 	}
 
 	// ---------------------------------------------------------------------
-	// 活性：唯一真相是宿主 AgentRegistry（§4.1）。这里不读 bindings。
+	// 活性：唯一真相是宿主 AgentRegistry。这里不读 bindings。
 	// ---------------------------------------------------------------------
 
 	/** 全部存活 Agent（进程内还有运行体的会话），按注册顺序。 */
@@ -667,7 +668,7 @@ export class SessionRuntime {
 	 * 预设层技能（预设内 `skill-filesystem` 的 `customSkillDirs`，如 `dsh-doc`）只挂在
 	 * 预设 scope 上，没有 Agent 就无法通过 agent scope 解析。这里向预设注册表**临时租用**
 	 * 默认预设的 scope 读一次快照，读完立即释放引用计数；宿主没有 `agentPresets` 服务、
-	 * 或其版本不支持 `acquireScope()` 时退回只读 global 层（旧行为）。
+	 * 或其版本不支持 `acquireScope()` 时退回只读 global 层。
 	 *
 	 * 只用于配置页等「尚未有会话」的浏览场景；会话内仍按该会话绑定的预设读取。
 	 */
@@ -796,7 +797,7 @@ export class SessionRuntime {
 	/**
 	 * 是否为 DSH 的子 agent 会话（spawn / fork / team 成员）。
 	 *
-	 * `parentSession` 单独不可靠：历史上普通 fork 也可能保留来源 id；`origin` 才是
+	 * `parentSession` 单独不可靠：普通 fork 也可能保留来源 id；`origin` 才是
 	 * subagent 的分类标记（见 dsh-session `SessionHeader`）。
 	 */
 	private isSubagentSession(agent: Agent): boolean {
@@ -851,7 +852,7 @@ export class SessionRuntime {
 	/**
 	 * 把一个 Agent 接入作用域运行时。
 	 *
-	 * 装配成功才标 `ready`（§4.1 入池条件）：失败时先回收作用域再移出 `bindings`，保证
+	 * 装配成功才标 `ready`：失败时先回收作用域再移出 `bindings`，保证
 	 * `bindings` 恒为存活集合的子集，「已接管但覆盖没生效」不可表达。失败的会话对调用方
 	 * 呈现为「存活、未接管」——可见的降级，不是静默的半接管。
 	 */
@@ -904,7 +905,7 @@ export class SessionRuntime {
 		//      keep=不注册（宿主原值生效）；remove=同名空段（撤回）；custom=同名段带该段正文。
 		//    同名空段/覆盖还能去掉宿主 complete 标记，避免 waterfall 后被强制恢复。
 		// 每个位置只维护「是否已注册」，不缓存文本。text 用回调实时读取当前 placement：
-		// DSH 约定会变化的指令用同步 text 回调（cookbook §2），这样会话中途改正文/
+		// DSH 约定会变化的指令用同步 text 回调，这样会话中途改正文/
 		// 改配置无需 dispose 重注册也能在下一轮装配生效，预览与真实装配读到同一值。
 		const sectionState = {
 			prefix: { dispose: undefined as (() => void) | undefined, active: false },

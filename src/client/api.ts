@@ -60,7 +60,7 @@ export function subscribeLock(listener: () => void): () => void {
 }
 
 /** 把任意 throw 值转成可读文本。 */
-function errorMessage(error: unknown): string {
+export function errorText(error: unknown): string {
 	return error instanceof Error ? error.message : String(error);
 }
 
@@ -79,7 +79,7 @@ function asFailure(payload: unknown): ApiFailure | undefined {
 /**
  * 调用一个 Host op。
  *
- * @param op - `docs/design.md` §5 中的 op 名。
+ * @param op - Host 已注册的 op 名。
  * @param args - op 参数；`undefined` 字段会被 `JSON.stringify` 丢弃，符合"未提供"语义。
  * @returns 成功时 `{ok:true, ...}`；网络、解析、业务错误一律归一成 {@link ApiFailure}。
  */
@@ -94,7 +94,7 @@ export async function postOp<T>(op: string, args: Record<string, unknown> = {}):
 		});
 	}
 	catch (error) {
-		return { ok: false, code: NETWORK_CODE, error: errorMessage(error) };
+		return { ok: false, code: NETWORK_CODE, error: errorText(error) };
 	}
 
 	let payload: unknown;
@@ -102,7 +102,7 @@ export async function postOp<T>(op: string, args: Record<string, unknown> = {}):
 		payload = await response.json();
 	}
 	catch (error) {
-		return { ok: false, code: BAD_RESPONSE_CODE, error: errorMessage(error) };
+		return { ok: false, code: BAD_RESPONSE_CODE, error: errorText(error) };
 	}
 
 	const failure = asFailure(payload);

@@ -231,7 +231,7 @@ export function ScopeManager(props: {
 		return titles;
 	}, [sessionList]);
 	const agents = data?.agents ?? EMPTY_AGENTS;
-	// 两个维度分开看：存活来自宿主注册表，接管来自插件（§4.1 契约）。
+	// 两个维度分开看：存活来自宿主注册表，接管状态来自插件自己。
 	const activeSessionIds = useMemo(
 		() => new Set(agents.map((agent) => agent.sessionId)),
 		[agents],

@@ -1,7 +1,7 @@
 /**
  * op 注册契约：路由层（`src/http.ts`）持有 registry，存储层把自己的 handler 注册进去。
  *
- * handler 返回设计文档 §5 表格中的业务载荷（如 `{ items }` / `{ item }` / `{ ok }`），
+ * handler 直接返回业务载荷（如 `{ items }` / `{ item }` / `{ ok }`），
  * 成功响应外壳 `ok:true` 由路由层统一补上；失败统一抛 `StoreError`（见 `store/validate.ts`）。
  *
  * 注册表接口与 `src/http.ts` 的 `OpRegistry` 结构兼容：只要求有 `register(op, handler)`。

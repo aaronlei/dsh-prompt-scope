@@ -8,7 +8,6 @@
  */
 import type { Agent } from "@deepseek-ai/dsh-agent";
 import { renderPrompt } from "@deepseek-ai/dsh-system-prompt";
-import type { SkillSummary } from "@deepseek-ai/dsh-skill";
 import { isSkillEnabled } from "./merge.ts";
 import {
 	PROFILE_SECTION,
@@ -93,19 +92,6 @@ export async function skillsCatalog(
 		});
 	}
 	return items.sort((left, right) => left.name.localeCompare(right.name));
-}
-
-/** 把一个全局技能摘要渲染成面板条目（保留给未来使用）。 */
-export function skillItem(summary: SkillSummary, enabled: boolean): SkillCatalogItem {
-	return {
-		name: summary.name,
-		description: summary.description,
-		source: summary.source,
-		provider: summary.provider,
-		modelInvocable: summary.invocation.modelInvocable,
-		userInvocable: summary.invocation.userInvocable,
-		enabled,
-	};
 }
 
 /**

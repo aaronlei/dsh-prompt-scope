@@ -1,7 +1,7 @@
 /**
  * 存储层数据模型。
  *
- * 与 `docs/design.md` §2 保持一致：时间字段为 ISO 8601 字符串，ID 为 kebab-case slug。
+ * 时间字段为 ISO 8601 字符串，ID 为 kebab-case slug。
  * 本模块只提供类型，不产生运行时代码。
  *
  * @module dsh-prompt-scope/store/types
@@ -121,25 +121,6 @@ export interface ScopeLayerInput {
 	cwd?: string;
 	overrides?: Overrides;
 	updatedAt?: string;
-}
-
-/** 合并结果（会话实际生效配置）。 */
-export interface EffectiveConfig {
-	promptId: string | null;
-	/** 来自档案；无档案时取插件配置 `config.promptMode`。 */
-	promptMode: PromptMode;
-	promptAppend: string;
-	skills: SkillSelection;
-	/** `disabledTools`/`knownTools` 按 server 合并；无任何记录时省略 `knownTools`。 */
-	mcp: McpSelection;
-	/** AGENTS.md 等指令文件的会话级禁用。 */
-	agentsMd: AgentsMdSelection;
-	source: {
-		planId: string | null;
-		sessionLayer: boolean;
-		workspaceLayer: boolean;
-		globalLayer: boolean;
-	};
 }
 
 /** 新建提示词档案的入参（已经过 `validate.ts` 归一化）。 */
