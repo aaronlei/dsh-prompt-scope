@@ -30,26 +30,58 @@
 
 ### 2.1 `SECTION_ORDERS`：system 文本序列
 
-| 常量 = 编号 | 段名 / 用途 | 定制含义 |
-|---|---|---|
-| `HARNESS_IDENTITY` = **−1000** | `harness:identity`，固定身份句 | 可配置关闭，不应改写 |
-| `DEPLOYMENT_PERSONA_PREFIX` = **0** | `deployment:persona-prefix` | **主定制位**：配置或同名段覆盖；`complete: true` 也挂这里 |
-| `PLAN_POLICY` = **500** | `plan:policy`；`plan:status` 用 501（`+1`） | 一方工作模式，不占用 |
-| `TEAM_POLICY` = **600** | `team:policy` | 一方工作模式 |
-| `PTC_ONLY` = **800** | `tools:ptc-only` | 一方调用协议 |
-| `FILE_REFERENCE` = **900** | `context:file-reference`，`@` 文件引用 | 一方调用约定 |
-| `TOOL_BASH` = **1000** / `TOOL_PWSH` = **1010** | shell 退出码检查等跨调用习惯 | 一方工具习惯 |
-| `TOOL_READ` = **1100** / `TOOL_WRITE` = **1200** / `TOOL_EDIT` = **1300** / `TOOL_APPLY_PATCH` = **1350** / `TOOL_GLOB` = **1400** / `TOOL_GREP` = **1500** | 文件工具的"优先用专用工具"习惯 | 一方工具习惯 |
-| `TOOL_JOBS` = **1600** / `TOOL_PTY` = **1700** / `TOOL_PTY_PANEL` = **1710** | job id、持久终端、旁观终端规则 | 一方工具习惯 |
-| `TOOL_WEB_SEARCH` = **2000** / `TOOL_WEB_FETCH` = **2100** / `TOOL_LSP` = **2200** / `TOOL_SESSION_QUERY` = **2300** / `TOOL_GOAL` = **2400** / `TOOL_SCHEDULE` = **2500** / `TOOL_WORKFLOW` = **2600** / `TOOL_RALPH` = **2700** / `TOOL_SUBAGENT` = **2800** | 高阶工具习惯；web 段声明外部内容不可信 | 一方工具习惯 |
-| `TOOL_REPORT` = **2900** | 当前无注册 | **空号**，可回收利用，无模型可见影响 |
-| `TOOL_COMPUTER_USE` = **3000** | 多个 experiment 包同号并存 | 不同 `name` 按名字排序共存，不能整槽替换 |
-| `MCP_SERVERS` = **3100** | `mcp:<server>`、`mcp:<server>:tools`、连接器说明 | 多贡献共享 order，可按 server 名过滤 |
-| `TOOLS_SDK` = **5000** | `tools:sdk`，`run_code` 的 TS 绑定 | 生成协议，`interpolate: false` |
-| `DELIVERABLE_FILE_REFERENCES` = **9000** | 交付物文件引用规范 | 一方最终输出义务 |
-| `STRUCTURED_OUTPUT` = **9900** | `tool:structured_output` | 子 agent 作用域，一方独占 |
-| `HARNESS_SOURCE` = **10000** / `WEB_SURFACE` = **10100** | checkout 路径、Web GUI 说明 | 一方本地环境说明 |
-| `DEPLOYMENT_PERSONA_SUFFIX` = **10200** | `deployment:persona-suffix` | **主定制位**：配置或同名段覆盖 |
+源码：`packages/core/system-prompt/src/index.ts:191`（35 条，私有常量，不 export）。
+「贡献方」列是 `getSectionOrder()` 的实际调用点（已排除 tests / client / node_modules）。
+
+| 常量 = 编号 | 段名 / 用途 | 贡献方 | 定制含义 |
+|---|---|---|---|
+| `HARNESS_IDENTITY` = **−1000** | `harness:identity`，固定身份句 | `core/system-prompt` | 可配置关闭，不应改写 |
+| `DEPLOYMENT_PERSONA_PREFIX` = **0** | `deployment:persona-prefix` | `core/system-prompt`（部署默认）、`preset/persona`、`subagent/subagent` | **主定制位**：配置或同名段覆盖；`complete: true` 也挂这里 |
+| `PLAN_POLICY` = **500** | `plan:policy` | `plan/plan-mode` | 一方工作模式 |
+| ↳ **501**（`PLAN_POLICY + 1`） | `plan:status` | 同上 | 同包内的偏移位，非独立常量 |
+| `TEAM_POLICY` = **600** | `team:policy` | `team/tool-agent-team` | 一方工作模式 |
+| `PTC_ONLY` = **800** | `tools:ptc-only` | `core/tool-executor-ptc` | 一方调用协议 |
+| `FILE_REFERENCE` = **900** | `context:file-reference`，`@` 文件引用 | `context/file-reference-local` | 一方调用约定 |
+| `TOOL_BASH` = **1000** | `tool:bash` | `shell/tool-bash` | 工具习惯 |
+| `TOOL_PWSH` = **1010** | `tool:pwsh` | `shell/tool-pwsh` | 工具习惯 |
+| `TOOL_READ` = **1100** | `tool:read` | `fs/tool-fs` | 文件工具习惯 |
+| `TOOL_WRITE` = **1200** | `tool:write` | `fs/tool-fs` | 文件工具习惯 |
+| `TOOL_EDIT` = **1300** | `tool:edit` | `fs/tool-fs` | 文件工具习惯 |
+| `TOOL_APPLY_PATCH` = **1350** | `tool:apply_patch` | `fs/tool-fs` | 文件工具习惯 |
+| `TOOL_GLOB` = **1400** | `tool:glob` | `fs/tool-fs-search` | 文件工具习惯 |
+| `TOOL_GREP` = **1500** | `tool:grep` | `fs/tool-fs-search` | 文件工具习惯 |
+| `TOOL_JOBS` = **1600** | `tool:jobs` | `jobs/tool-jobs` | 工具习惯 |
+| `TOOL_PTY` = **1700** | `tool:pty` | `experimental/tool-terminal` | 工具习惯 |
+| `TOOL_PTY_PANEL` = **1710** | `tool:pty-panel` | `experimental/terminal-panel` | 工具习惯 |
+| `TOOL_WEB_SEARCH` = **2000** | `tool:web_search` | `web/tool-web` | 高阶工具习惯 |
+| `TOOL_WEB_FETCH` = **2100** | `tool:web_fetch` | `web/tool-web` | 高阶工具习惯 |
+| `TOOL_LSP` = **2200** | `tool:lsp` | `lsp/tool-lsp` | 高阶工具习惯 |
+| `TOOL_SESSION_QUERY` = **2300** | `tool:session-query` | `experimental/tool-session-query` | 高阶工具习惯 |
+| `TOOL_GOAL` = **2400** | `tool:goal` | `goal/tool-goal` | 高阶工具习惯 |
+| `TOOL_SCHEDULE` = **2500** | `tool:schedule` | `schedule/tool-schedule` | 高阶工具习惯 |
+| `TOOL_WORKFLOW` = **2600** | `tool:workflow` | `workflow/tool-workflow` | 高阶工具习惯 |
+| `TOOL_RALPH` = **2700** | `tool:ralph` | `experimental/tool-ralph` | 高阶工具习惯 |
+| `TOOL_SUBAGENT` = **2800** | `tool:subagent` | `subagent/tool-subagent` | 高阶工具习惯 |
+| `TOOL_REPORT` = **2900** | 当前无注册 | **无** | **空号**，可回收利用，无模型可见影响 |
+| `TOOL_COMPUTER_USE` = **3000** | `computer-use:*`、`browser-use:*` | `experimental/cua`、`experimental/computer-use-cua-driver-native`、`experimental/browser-use-stagehand-native` | 多个包同号并存，不同 `name` 按名字排序共存，不能整槽替换 |
+| `MCP_SERVERS` = **3100** | `mcp:<server>`、`mcp:<server>:tools`、`mcp-resource-servers` | `mcp/mcp-client`、`mcp/mcp-resources`、`connector/linear`、`connector/notion`、`connector/tencent-docs` | 多贡献共享 order，可按 server 名过滤 |
+| `TOOLS_SDK` = **5000** | `tools:sdk`，`run_code` 的 TS 绑定 | `core/tool-executor-ptc` | 生成协议，`interpolate: false` |
+| `DELIVERABLE_FILE_REFERENCES` = **9000** | `ui:deliverable-file-references` | `deliverables/deliverable-file-references` | 一方最终输出义务 |
+| `STRUCTURED_OUTPUT` = **9900** | `tool:structured_output` | `subagent/subagent` | 子 agent 作用域，一方独占 |
+| `HARNESS_SOURCE` = **10000** | checkout 路径说明 | `context/harness-dev-context` | 一方本地环境说明 |
+| `WEB_SURFACE` = **10100** | Web GUI 说明 | `context/harness-dev-context` | 一方本地环境说明 |
+| `DEPLOYMENT_PERSONA_SUFFIX` = **10200** | `deployment:persona-suffix` | `core/system-prompt`（部署默认）、`preset/persona` | **主定制位**：配置或同名段覆盖 |
+
+**源码外的字面量 order**（不经过具名表，外部/实验插件自选数字）：
+
+| 编号 | 段名 | 贡献方 | 说明 |
+|---|---|---|---|
+| **120** | `timeline:planning`（section）、`timeline:state`（context） | `experimental/timeline` | 自选数字，落在 `DEPLOYMENT_PERSONA_PREFIX`(0) 与 `PLAN_POLICY`(500) 之间的空隙 |
+| **121** | `timeline:maintenance`（context） | `experimental/timeline` | 同上，紧邻 120 |
+
+结论：**源码中不存在 `-2000`**。全表最小值为 `HARNESS_IDENTITY = -1000`；负值位置仅此一个。
+`SECTION_ORDERS` 与 `CONTEXT_ORDERS` 是两套独立序列，同一常量名（`HARNESS_SOURCE`、`WEB_SURFACE`）
+在两张表中的数值不同（10000/200、10100/210），互不排序。
 
 排序规则：先按 `order` 升序，同号按 `name` 的码元序（locale 无关）。**编号不渲染进文本**；纯改变间距不改内容，但改变相对顺序就是 model-visible 变更。
 
@@ -69,14 +101,20 @@
 
 ### 2.2 `CONTEXT_ORDERS`：user 快照序列
 
-| 常量 = 编号 | 内容 | 可抑制性 |
-|---|---|---|
-| `WORKING_DIRECTORY` = **100** | 当前工作目录绝对路径，`interpolate: false` | `required: true`，**不可抑制** |
-| `SANDBOX_POLICY` = **110** | 文件访问策略与可写根 | 可选，可抑制 |
-| `APPROVAL_POLICY` = **115** | 审批开关与失败闭合语义 | 可选，可抑制 |
-| `SUBAGENT_DELEGATION` = **120** | `subagent:delegation`、`subagent:identity`、`tool:<name>:depth` 三个贡献同号 | 其中 `subagent:identity` 为 `required` |
-| `HARNESS_SOURCE` = **200** / `WEB_SURFACE` = **210** | checkout 具体路径、Web GUI URL | 可选，可抑制 |
-| `PLUGIN_CLIS` = **220** | 插件 CLI 绝对路径要求 | `required: true`，**不可抑制** |
+源码：同文件 `:233`（7 条）。
+
+| 常量 = 编号 | 段名 / 内容 | 贡献方 | 可抑制性 |
+|---|---|---|---|
+| `WORKING_DIRECTORY` = **100** | `working-directory:current`，当前工作目录绝对路径 | `session/working-directory` | `required: true`，**不可抑制** |
+| `SANDBOX_POLICY` = **110** | `sandbox:policy`，文件访问策略与可写根 | `sandbox/sandbox-policy` | 可选，可抑制 |
+| `APPROVAL_POLICY` = **115** | `approval:policy`，审批开关与失败闭合语义 | `interaction/user-approval` | 可选，可抑制 |
+| `SUBAGENT_DELEGATION` = **120** | `subagent:delegation`、`subagent:identity`、`tool:<name>:depth` 三贡献同号 | `subagent/subagent`、`subagent/tool-subagent`、`subagent/tool-subagent-control` | 其中 `subagent:identity` 为 `required` |
+| `HARNESS_SOURCE` = **200** | checkout 具体路径 | `context/harness-dev-context` | 可选，可抑制 |
+| `WEB_SURFACE` = **210** | Web GUI URL | `context/harness-dev-context` | 可选，可抑制 |
+| `PLUGIN_CLIS` = **220** | 插件 CLI 绝对路径要求 | `connector/cli-account` | `required: true`，**不可抑制** |
+
+源码外的字面量：`timeline:state` = **120**、`timeline:maintenance` = **121**（`experimental/timeline`），
+与同名 section 用同一数字但属独立序列。
 
 同名常量出现在两张表中（如 `HARNESS_SOURCE`）是**两个独立序列的独立位置**：section 是 10000，context 是 200，彼此不交叉排序。
 
