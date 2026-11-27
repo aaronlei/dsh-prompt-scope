@@ -1,0 +1,158 @@
+/**
+ * 运行时 op 契约测试：活性与接管是两个维度，分别由宿主注册表与插件绑定回答。
+ *
+ * 覆盖：
+ *   1. `overview` / `session.agents` 的列表来自宿主存活集合，并逐项标注 `bound`；
+ *   2. `session.state` 的三种合法组合（不活 / 存活未接管 / 存活且接管）；
+ *   3. `preview.prompt` 用 `not-active` 与 `not-bound` 区分「不在跑」和「在跑但没挂上」。
+ *
+ * 用 duck-typed runtime 桩件，不装载 Cordis 宿主：这些 op 的外部契约就是它们读取的形状。
+ *
+ * 运行：node --test test/runtime-ops.test.mjs（或 pnpm test）。
+ */
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { registerRuntimeOps } from "../src/runtime/ops.ts";
+import { OpError } from "../src/http.ts";
+
+const BASE_CONFIG = {
+	storageDir: "",
+	promptMode: "append",
+	exposeTools: false,
+	maxBackups: 5,
+	locked: false,
+	ignoreAgentsMd: true,
+	sessionCacheMax: 200,
+	disabledSkillSources: [],
+	pendingSelectionTtlMs: 120_000,
+	extraSkillRoots: [],
+	extraAgentsRoots: [],
+};
+
+/** 一个 Agent 的替身：只需要 id 与 session.header，够 cwdOf/session 层用。 */
+function fakeAgent(sessionId) {
+	return {
+		id: sessionId,
+		session: { header: { cwd: `/tmp/${sessionId}` } },
+	};
+}
+
+/**
+ * 造一个 runtime 桩件。
+ *
+ * @param agents - 存活 Agent 列表（宿主注册表口径）。
+ * @param boundIds - 其中已被接管的会话 id。
+ */
+function fakeRuntime(agents, boundIds) {
+	const bound = new Set(boundIds);
+	return {
+		liveAgents: () => agents,
+		liveAgentOf: (sessionId) => agents.find((agent) => agent.id === sessionId),
+		isBound: (agent) => bound.has(agent.id),
+		boundSessionIds: () => agents.filter((agent) => bound.has(agent.id)).map((agent) => agent.id),
+		effective: (agent) => ({
+			cwd: agent.session.header.cwd,
+			prompt: undefined,
+			config: { promptId: null, sources: { planId: null, sessionLayer: true } },
+		}),
+		cwdOf: (agent) => agent.session.header.cwd,
+	};
+}
+
+/** 空存储；本组 op 只读 layers。 */
+const EMPTY_STORE = {
+	listLayers: () => [],
+	getLayer: () => undefined,
+	listPrompts: () => [],
+	getPlan: () => undefined,
+};
+
+/** 建 op 注册表并收集 handler。 */
+function setupOps(runtime) {
+	const handlers = new Map();
+	const registry = {
+		register(op, handler) {
+			handlers.set(op, handler);
+		},
+		get: (op) => handlers.get(op),
+		list: () => [...handlers.keys()].sort(),
+	};
+	registerRuntimeOps(registry, {
+		runtime,
+		config: BASE_CONFIG,
+		store: EMPTY_STORE,
+		dataDir: "/tmp/pscope",
+	});
+	return (op, args = {}) => handlers.get(op)(args);
+}
+
+test("overview: agents 取自宿主存活集合，bound 为其中已接管数量", () => {
+	const agentA = fakeAgent("session-a");
+	const agentB = fakeAgent("session-b");
+	const call = setupOps(fakeRuntime([agentA, agentB], ["session-a"]));
+
+	const result = call("overview");
+	assert.equal(result.agents.length, 2, "存活会话应按宿主注册表返回两条");
+	assert.equal(result.bound, 1, "bound 应等于已接管数量");
+	assert.deepEqual(
+		result.agents.map((agent) => [agent.sessionId, agent.bound]),
+		[["session-a", true], ["session-b", false]],
+		"每个存活会话都要标注自己是否已被接管",
+	);
+});
+
+test("session.agents: 逐项给出 bound，未接管也照常列出", () => {
+	const call = setupOps(fakeRuntime([fakeAgent("session-a"), fakeAgent("session-b")], []));
+	const result = call("session.agents");
+	assert.equal(result.items.length, 2, "未接管的存活会话不能被过滤掉");
+	assert.ok(result.items.every((item) => item.bound === false), "全部为未接管时 bound 应为 false");
+});
+
+test("session.state: 不存活时 active=false、bound=false，只给 layers", () => {
+	const call = setupOps(fakeRuntime([], []));
+	const result = call("session.state", { sessionId: "session-x" });
+	assert.equal(result.active, false);
+	assert.equal(result.bound, false);
+	assert.equal(result.effective, undefined, "没有存活 Agent 时不应给出合并结果");
+});
+
+test("session.state: 存活未接管时 active=true、bound=false，仍给出 effective", () => {
+	const call = setupOps(fakeRuntime([fakeAgent("session-a")], []));
+	const result = call("session.state", { sessionId: "session-a" });
+	assert.equal(result.active, true);
+	assert.equal(result.bound, false);
+	assert.equal(result.effective?.sources.sessionLayer, true, "未接管也要能读到已保存的层配置");
+});
+
+test("session.state: 存活且接管时两个维度都为 true", () => {
+	const call = setupOps(fakeRuntime([fakeAgent("session-a")], ["session-a"]));
+	const result = call("session.state", { sessionId: "session-a" });
+	assert.equal(result.active, true);
+	assert.equal(result.bound, true);
+});
+
+test("preview.prompt: 不在跑返回 not-active，在跑但未接管返回 not-bound", async () => {
+	const call = setupOps(fakeRuntime([fakeAgent("session-a")], []));
+
+	await assert.rejects(
+		() => call("preview.prompt", { sessionId: "session-x" }),
+		(error) => error instanceof OpError && error.code === "not-active",
+		"没有存活 Agent 时应报 not-active",
+	);
+	await assert.rejects(
+		() => call("preview.prompt", { sessionId: "session-a" }),
+		(error) => error instanceof OpError && error.code === "not-bound",
+		"存活但未接管时应报 not-bound，不能用「未运行」混淆",
+	);
+});
+
+test("catalog.*: 会话不在运行时报 not-active", async () => {
+	const call = setupOps(fakeRuntime([], []));
+	for (const op of ["catalog.skills", "catalog.mcp", "catalog.agents"]) {
+		await assert.rejects(
+			() => call(op, { sessionId: "session-x" }),
+			(error) => error instanceof OpError && error.code === "not-active",
+			`${op} 应对不在运行的会话报 not-active`,
+		);
+	}
+});

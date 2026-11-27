@@ -137,42 +137,48 @@ export function registerRuntimeOps(registry: OpRegistry, deps: RuntimeOpDeps): v
 		if (config.locked) throw new OpError("locked", "插件处于只读模式（locked=true），写操作被拒绝");
 	};
 
+	// 活性来自宿主注册表，接管来自 bindings（§4.1）：两者分别返回，不合并成单一布尔。
 	registry.register("overview", () => ({
 		plugin: "dsh-prompt-scope",
 		dataDir: deps.dataDir,
 		locked: config.locked,
 		promptMode: config.promptMode,
-		agents: runtime.agents().map((agent) => ({
+		agents: runtime.liveAgents().map((agent) => ({
 			sessionId: String(agent.id),
 			cwd: runtime.cwdOf(agent),
+			bound: runtime.isBound(agent),
 		})),
+		bound: runtime.boundSessionIds().length,
 		layers: store.listLayers(),
 	}));
 
 	registry.register("session.agents", () => ({
-		items: runtime.agents().map((agent) => {
+		items: runtime.liveAgents().map((agent) => {
 			const effective = runtime.effective(agent);
 			return {
 				sessionId: String(agent.id),
 				cwd: effective.cwd,
 				planId: effective.config.sources.planId,
+				bound: runtime.isBound(agent),
 			};
 		}),
 	}));
 
 	registry.register("session.state", (args) => {
 		const sessionId = readSessionId(args);
-		const agent = runtime.agentOf(sessionId);
+		const agent = runtime.liveAgentOf(sessionId);
 		if (agent === undefined) {
 			const cwd = readString(args, "cwd", { max: 4096 });
 			return {
 				active: false,
+				bound: false,
 				layers: layersOfSession(store, sessionId, cwd),
 			};
 		}
 		const effective = runtime.effective(agent);
 		return {
 			active: true,
+			bound: runtime.isBound(agent),
 			sessionId,
 			cwd: effective.cwd,
 			prompt: effective.prompt ?? null,
@@ -192,7 +198,9 @@ export function registerRuntimeOps(registry: OpRegistry, deps: RuntimeOpDeps): v
 		if (planId !== null && store.getPlan(planId) === undefined) {
 			throw new OpError("not-found", `能力方案不存在：${planId}`);
 		}
-		const agent = runtime.agentOf(sessionId);
+		// 存活即写运行时层（配置是「合并结果」，不依赖是否已接管）；未接管时 refresh 无操作，
+		// 覆盖在 attach 成功那一刻才真正生效（§4.1）。
+		const agent = runtime.liveAgentOf(sessionId);
 		if (agent !== undefined) {
 			const layer = runtime.setSessionLayer(agent, planId, overrides);
 			runtime.refreshSession(sessionId);
@@ -216,6 +224,7 @@ export function registerRuntimeOps(registry: OpRegistry, deps: RuntimeOpDeps): v
 	registry.register("session.reset", (args) => {
 		assertWritable();
 		const sessionId = readSessionId(args);
+		// 清层与活性无关：会话已结束时也要能清掉历史层（store 是唯一数据源）。
 		store.clearLayer("session", sessionId);
 		runtime.refreshSession(sessionId);
 		runtime.notifyClientSkillCatalog(sessionId, null);
@@ -268,9 +277,9 @@ export function registerRuntimeOps(registry: OpRegistry, deps: RuntimeOpDeps): v
 
 	registry.register("catalog.skills", async (args) => {
 		const sessionId = readString(args, "sessionId", { max: 200 });
-		const agent = sessionId === undefined ? undefined : runtime.agentOf(sessionId);
+		const agent = sessionId === undefined ? undefined : runtime.liveAgentOf(sessionId);
 		if (sessionId !== undefined && agent === undefined) {
-			throw new OpError("not-found", `会话不在运行中：${sessionId}`);
+			throw new OpError("not-active", `会话不在运行中：${sessionId}`);
 		}
 		// 无会话（配置页）时必须给一个中性解析根：`dsh web` 的进程 cwd 是用户的启动目录，
 		// 按它解析项目级来源会把用户主目录当成仓库根，把 `~/.agents/skills` 的技能错标成
@@ -286,9 +295,9 @@ export function registerRuntimeOps(registry: OpRegistry, deps: RuntimeOpDeps): v
 
 	registry.register("catalog.mcp", async (args) => {
 		const sessionId = readString(args, "sessionId", { max: 200 });
-		const agent = sessionId === undefined ? undefined : runtime.agentOf(sessionId);
+		const agent = sessionId === undefined ? undefined : runtime.liveAgentOf(sessionId);
 		if (sessionId !== undefined && agent === undefined) {
-			throw new OpError("not-found", `会话不在运行中：${sessionId}`);
+			throw new OpError("not-active", `会话不在运行中：${sessionId}`);
 		}
 		const servers = await mcpCatalog(runtime, agent);
 		return { servers };
@@ -296,9 +305,9 @@ export function registerRuntimeOps(registry: OpRegistry, deps: RuntimeOpDeps): v
 
 	registry.register("catalog.agents", async (args) => {
 		const sessionId = readString(args, "sessionId", { max: 200 });
-		const agent = sessionId === undefined ? undefined : runtime.agentOf(sessionId);
+		const agent = sessionId === undefined ? undefined : runtime.liveAgentOf(sessionId);
 		if (sessionId !== undefined && agent === undefined) {
-			throw new OpError("not-found", `会话不在运行中：${sessionId}`);
+			throw new OpError("not-active", `会话不在运行中：${sessionId}`);
 		}
 		// 指令清单依赖具体会话的 cwd；没有活跃 Agent 时无从解析。
 		if (agent === undefined) return { items: [] };
@@ -360,9 +369,14 @@ export function registerRuntimeOps(registry: OpRegistry, deps: RuntimeOpDeps): v
 				effective: null,
 			};
 		}
-		const agent = runtime.agentOf(sessionId);
+		// 真实装配必须包含本插件贡献，因此要求「已接管」而非仅仅「存活」；
+		// 未接管时若返回装配，会与同一响应的 effective 自相矛盾（§4.1）。
+		const agent = runtime.liveAgentOf(sessionId);
 		if (agent === undefined) {
-			throw new OpError("not-active", "预览需要该会话正在运行（真实装配依赖活跃 Agent）");
+			throw new OpError("not-active", "预览需要该会话正在运行");
+		}
+		if (!runtime.isBound(agent)) {
+			throw new OpError("not-bound", "会话在运行，但本插件尚未接管该会话，真实装配暂不可预览");
 		}
 		const effective = runtime.effective(agent);
 		let overrideText: string | undefined;

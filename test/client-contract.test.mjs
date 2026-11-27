@@ -97,7 +97,8 @@ test("作用域列表: 标签切换、会话标题、紧凑行与分页", () => 
 	assert.match(scopeSource, /openSession\(layer\.key\)/, "会话层未接入打开会话回调");
 	assert.match(scopeSource, /workspaceByPath\.get\(/, "工作区层未匹配宿主工作区");
 	assert.match(scopeSource, /openWorkspaceFor\(workspace\.workspaceId\)/, "工作区层未接入打开工作区回调");
-	assert.match(scopeSource, /activeSessionIds\.has\(layer\.key\)/, "未标记当前运行会话");
+	assert.match(scopeSource, /boundSessionIds\.has\(layer\.key\)/, "未标记已接管会话");
+	assert.match(scopeSource, /activeSessionIds\.has\(layer\.key\)/, "未标记存活但未接管的会话");
 });
 
 test("client 注册: 数据访问只走 postOp(/api/prompt-scope)", () => {

@@ -103,6 +103,8 @@ export function failureText(failure: ApiFailure, t: Translate): string {
 			return t("error.conflict");
 		case "not-active":
 			return t("error.notActive");
+		case "not-bound":
+			return t("error.notBound");
 		case "unknown-op":
 			return t("error.unknownOp");
 		default:

@@ -231,8 +231,13 @@ export function ScopeManager(props: {
 		return titles;
 	}, [sessionList]);
 	const agents = data?.agents ?? EMPTY_AGENTS;
+	// 两个维度分开看：存活来自宿主注册表，接管来自插件（§4.1 契约）。
 	const activeSessionIds = useMemo(
 		() => new Set(agents.map((agent) => agent.sessionId)),
+		[agents],
+	);
+	const boundSessionIds = useMemo(
+		() => new Set(agents.filter((agent) => agent.bound === true).map((agent) => agent.sessionId)),
 		[agents],
 	);
 	const titleOfSession = useCallback(
@@ -510,7 +515,8 @@ export function ScopeManager(props: {
 									const planLabel = layer.planId === null
 										? t("scope.planNone")
 										: planNames.get(layer.planId) ?? layer.planId;
-									const running = layer.scope === "session" && activeSessionIds.has(layer.key);
+									const bound = layer.scope === "session" && boundSessionIds.has(layer.key);
+									const liveOnly = layer.scope === "session" && !bound && activeSessionIds.has(layer.key);
 									return (
 										<article className="dps-scopeRow" key={`${layer.scope}-${layer.key}`}>
 											<div className="dps-scopeRowLine">
@@ -530,7 +536,12 @@ export function ScopeManager(props: {
 													) : (
 														<span className="dps-scopeRowTitle">{title}</span>
 													)}
-													{running ? <span className="dps-scopeBadge dps-scopeBadgeLive">{t("scope.running")}</span> : null}
+													{bound ? <span className="dps-scopeBadge dps-scopeBadgeLive">{t("scope.running")}</span> : null}
+													{liveOnly ? (
+														<span className="dps-scopeBadge dps-scopeBadgeWarn" title={t("scope.liveOnlyHint")}>
+															{t("scope.liveOnly")}
+														</span>
+													) : null}
 												</div>
 												<div className="dps-scopeRowActions">
 													<Button

@@ -7,10 +7,15 @@
 ## 0. 术语
 
 - **能力方案**（capability plan）：用户界面中的一套「提示词档案 + 技能名单 + MCP 名单」。
-  代码、HTTP op 与磁盘布局统一使用 `plan`（`plan.*`、`plans/<id>.json`、`planId`），与界面术语一一对应；
-  旧数据的 `presets/`、`presetId`、`preset-*` 在加载时自动迁移。
+  代码、HTTP op 与磁盘布局统一使用 `plan`（`plan.*`、`plans/<id>.json`、`planId`），与界面术语一一对应。
 - **Agent 预设**（agent preset）：DSH 官方的组合级概念，由 `@deepseek-ai/dsh-agent-preset`
   声明一组子插件行。与本插件的能力方案无关，分层关系见 §4。
+- **会话活性**（live）：宿主 Agent 注册表里是否存在该 sessionId 的 Agent。存亡的唯一真相，只问
+  `ctx.agents`。
+- **接管**（bound）：本插件是否已为该 Agent 成功安装会话级覆盖（提示词段 / 技能 mask / MCP 过滤）。
+  接管者必然存活，存活者未必被接管。
+- **忙闲**（busy）：Agent 是否正在处理一轮（`agent.status === 'running'`，含等待审批与等待回答）。
+  与活性、接管正交，见 §4.1。
 
 ## 1. 架构
 
@@ -40,8 +45,7 @@ interface PromptProfile {
   name: string                 // 1..80
   description: string          // 0..500，默认 ""
   body: string                 // Markdown，0..200_000
-  placement: PromptPlacement   // 三段定制位（新权威字段，见下）
-  mode?: PromptMode            // 旧注入方式，仅兼容保留；加载期迁移到 placement
+  placement: PromptPlacement   // 三段定制位，唯一权威字段
   tags: string[]               // 0..10，每个 1..32
   createdAt: string
   updatedAt: string
@@ -161,22 +165,43 @@ $DSH_HOME/prompt-scope/          # config.storageDir 可覆盖，必须绝对路
 ```
 
 写入：`tmp + rename` 原子替换；写前备份；`readJson` 损坏时回退并记录警告。
-兼容：`PromptScopeStore` 构造时执行一次幂等迁移——`presets/` 文件搬到 `plans/`，层文件字段
-`presetId` 改写为 `planId`，`trash/preset-*` 重命名为 `trash/plan-*`；提示词档案（活动与回收站快照）的
-`mode: "replace"` 改写为 `mode: "replace-both"`，并补齐三段 `placement`（旧 mode+body 映射：
-正文进 profile，replace-* 的位设为 remove）；冲突或损坏的原文件保留并告警。
-迁移属于数据格式升级，不受 `config.locked` 只读开关影响。
 路径安全：所有 id 先校验 slug，`..`/`/`/`\\`/NUL 一律拒绝；读文件前 `resolve` 后必须仍在数据目录内。
 
 `settings.json` 的两个路径列表都是「提供才更新」：技能来源页提交 `skillRoots` / `agentsRoots`，
-未提交的字段沿用已有值，避免整份替换清空另一项。旧文件缺少后加字段时按空列表读取。
+未提交的字段沿用已有值，避免整份替换清空另一项。
 
 本插件不接入 MCP：server 定义、连接与 OAuth 归宿主与 `dsh-mcp-connector`；插件只对宿主已注册的
 MCP 做会话级过滤（见 §4 的 MCP 过滤项）。
 
 ## 4. Host scoped 运行时机制（核心）
 
-### 4.0 与官方 Agent 预设的分层
+### 4.1 活性 / 接管 / 忙闲
+
+三个维度各有唯一来源，互不推导：
+
+| 维度 | 唯一真相 | 读取方式 | 回答的问题 |
+|---|---|---|---|
+| 活性 | 宿主 `AgentRegistry` | `ctx.agents.list()` / `ctx.agents.get(id)` | 该对话在进程里还有 Agent 吗 |
+| 接管 | 本插件 `bindings` | `isBound(agent)` | 本插件已给它装上覆盖了吗 |
+| 忙闲 | Agent 自身 | `agent.status` | 它正在处理一轮吗 |
+
+**为什么活性不问 `bindings`。** 注册表在 Agent 进入时写入、离开时删除，且以 sessionId 唯一，
+同时承担「存活」与「运行权排他锁」两重语义；自建表只可能与之漂移。`bindings` 的职责收窄为
+「记录已安装的覆盖及其撤销手段」，它回答的是接管，不是存亡。
+
+**为什么忙闲不参与判活。** `AgentStatus` 只有 `idle | running` 两值，销毁不是第三个状态——
+Agent 从注册表消失后 `ctx.agents.get` 查不到，而对象上的 `status` 仍停在旧值。用 `status` 判活
+永远等不到「已销毁」；反之 `running` 也不代表正在调用模型（等待审批/回答的轮次同样是 running）。
+
+**入池条件。** 接管先安装、成功后才标记 `ready`，失败则 dispose 作用域并移出 `bindings`。
+因此 `bindings` 恒为存活集合的子集，**「已接管但覆盖没生效」在结构上不可表达**。安装失败的会话
+仍可被查询为「存活、未接管」，配置读写照常，只是覆盖不生效——这是可见的降级，不是静默的半接管。
+
+**窗口。** 宿主先写注册表、装配完成、再发 `agent/created`，所以存在「存活但尚未接管」的短窗口
+（毫秒级）。该窗口被显式暴露为 `active && !bound`，前端以警示样式呈现：它短暂出现是正常的，
+**持续出现即故障**。反向窗口不存在——注销必定以 `agent/disposed` 通知。
+
+### 4.2 与官方 Agent 预设的分层
 
 官方 Agent 预设（`@deepseek-ai/dsh-agent-preset`）是一组子插件行，注册在 **preset scope**：
 新会话创建时绑定，空白会话可切换，开聊后锁定；它决定会话**有没有**某类能力（工具、技能目录、
@@ -186,7 +211,7 @@ persona 等），可以整体增减。本插件注册在 **agent scope**，只�
 - **技能**：本插件 mask provider 的 `list()` 用 `ctx.skills.snapshot({ cwd, scope: scopeParentOf(agent) })`
   读父 scope（global + 预设层），并在 agent 层返回同名 mask 候选；按 registry 的「最具体层同名覆盖」
   规则，它能覆盖 global 与预设层的同名技能。因此预设 `customSkillDirs`（如 `dsh-doc`）、`~/.dsh/skills`
-  与内置 `bundled` 技能都能在面板列出并按会话开关。没有活跃会话时（配置页）按默认预设的 scope 读取；
+  与内置 `bundled` 技能都能在面板列出并按会话开关。无存活会话时（配置页）按默认预设的 scope 读取；
   解析根默认 `$DSH_HOME`，避免把 `dsh web` 的启动目录当项目根。
 - **提示词**：三个位置独立配置、可同时生效：keep=不注册同名段（官方 persona 原值生效）；
   remove=注册同名空段（去掉宿主 `complete` 标记、产生撤回写入）；custom/填=注册同名段带该位置
@@ -197,7 +222,9 @@ persona 等），可以整体增减。本插件注册在 **agent scope**，只�
 - **切换**：官方预设切换只允许空白会话，走 scope 父链 `rebind`，不重建 Agent；本插件的 agent scope
   绑定仍有效，切换时官方发出的 `tools/change` 会触发本插件重算 MCP 工具限制。
 
-插件在 `agent/created`（serial，payload `{ agent }`）时为每个 agent 建立运行时：
+插件在 `agent/created`（serial，payload `{ agent }`）时为每个 agent 建立运行时。该事件是**通知**而非
+**授权**：它只保证「此刻可安全装配」，不承担存亡判定。装配成功后才把 binding 标记为 `ready`
+（见 §4.1）；需要判断「还活着吗」的路径一律走 `ctx.agents`，不读 `bindings`。
 
 1. **mint scope**：`createScope(ctx, agent)`（`@deepseek-ai/dsh-scope`），用**插件自己的 ctx** 作 minter，
    这样 `scope.ctx.systemPrompt` / `.skills` / `.tools` / `.workingDirectory` 均可解析；
@@ -236,7 +263,10 @@ persona 等），可以整体增减。本插件注册在 **agent scope**，只�
    本插件段落状态，返回 sections（name/order/source/text/chars/tokens）+ 渲染全文。
 6. **生命周期**：scope 与 `agent/disposed` 绑定；插件卸载时全部 dispose（`ctx.effect` 兜底）。
    会话状态缓存上限 200（LRU），数据以文件为准。
-7. **子 agent 继承**（DSH spawn / fork / team 子会话）：子 agent 是新的 Session，session 层按 id
+7. **接管判定**：`isBound(agent)` = 该 Agent 在 `bindings` 中且 `ready`。所有「本插件是否已生效」
+   的对外回答都来自它；所有「该会话是否在运行」的对外回答都来自 `ctx.agents`。两者不互相顶替
+   （§4.1）。
+8. **子 agent 继承**（DSH spawn / fork / team 子会话）：子 agent 是新的 Session，session 层按 id
    隔离。`agent/created` 时若 `session.header.origin === 'subagent'` 且 `parentSession` 存在，
    且子会话尚无自己的 session 层，则把直接父会话的 session 层（`planId` + `overrides`）复制为子
    会话层；`cwd` 记录子会话自己的目录。父会话若也是子 agent，创建时已复制过自己的父层，因此整条
@@ -264,27 +294,31 @@ fetch })`。门禁由共享 `/api` 通道承担（Host/Origin + 浏览器 cookie
 HTTP 200 承载业务错误，400=非法请求，500=内部错误。所有 op 入参校验：未知字段拒绝、字符串长度上限、
 数组长度上限。`config.locked=true` 时写 op 返回 `ok:false, code:'locked'`。
 
+错误码语义固定：`not-found` = 对象不存在；`not-active` = 会话没有存活的 Agent；`not-bound` = 会话
+存活但本插件尚未接管（真实装配不可用）；`not-active` 与 `not-bound` 不互相顶替，前者是「不在跑」，
+后者是「在跑但没挂上」。
+
 | 类别 | op | 参数 | 返回 |
 |---|---|---|---|
-| 探针 | `ping` | — | plugin/version/dataDir/locked/ops/agents |
-| 概览 | `overview` | — | dataDir/locked/promptMode/agents/layers |
+| 探针 | `ping` | — | plugin/version/dataDir/locked/ops/agents（存活会话 id，供诊断） |
+| 概览 | `overview` | — | `{ dataDir, locked, promptMode, agents, bound, layers }`：`agents` 取自宿主注册表（活性，含 cwd），`bound` 为已接管数量 |
 | 提示词 | `prompt.list` | `{ includeDeleted? }` | `{ items: PromptProfile[] }` |
 | | `prompt.get` | `{ id }` | `{ item }` |
-| | `prompt.create` | `{ name, description?, body, mode?, tags? }` | `{ item }` |
+| | `prompt.create` | `{ name, description?, placement, tags? }` | `{ item }` |
 | | `prompt.update` | `{ id, patch }` | `{ item }` |
 | | `prompt.duplicate` | `{ id }` | `{ item }` |
 | | `prompt.delete` | `{ id }` | `{ item }`（入回收站） |
-| 预览 | `preview.prompt` | `{ sessionId? }` / `{ promptId, cwd?, append? }` / `{ sessionId, promptId?, append? }` | `{ mode: 'session'\|'prompt-only', sections, rendered, chars, tokens, effective }`：会话模式为真实装配；prompt-only 为档案预演；session+promptId/append 为编辑预演（替换本插件段文本） |
+| 预览 | `preview.prompt` | `{ sessionId? }` / `{ promptId, cwd?, append? }` / `{ sessionId, promptId?, append? }` | `{ mode: 'session'\|'prompt-only', sections, rendered, chars, tokens, effective }`：会话模式为真实装配（要求该会话**已被接管**：真实装配必须包含本插件贡献，未接管时返回 `not-bound`，不用「未运行」混淆）；prompt-only 为档案预演；session+promptId/append 为编辑预演（替换本插件段文本） |
 | 能力方案 | `plan.list` / `plan.get` | `{}` / `{id}` | `{ items }` / `{ item }` |
 | | `plan.save` | `{ id?, name, description?, promptId, skills, mcp }` | `{ item }`（无 id=新建） |
 | | `plan.delete` / `plan.duplicate` | `{ id }` | `{ item }` |
 | 作用域 | `layer.list` | — | `{ items: ScopeLayer[] }` |
 | | `layer.set` | `{ scope, key, planId, overrides?, cwd? }` | `{ item }` |
 | | `layer.clear` | `{ scope, key }` | `{ ok }` |
-| 会话 | `session.state` | `{ sessionId }` | `{ layer, effective, sources }` |
-| | `session.set` | `{ sessionId, planId?, overrides? }` | `{ layer, effective }` |
+| 会话 | `session.state` | `{ sessionId }` | `{ active, bound, layers, effective?, prompt?, cwd? }`：`active`=宿主存活，`bound`=本插件已接管。三种组合均合法：不活 → `active:false, bound:false` 且仅 `layers`；存活未接管 → `active:true, bound:false`，给出 `effective` 但覆盖尚未生效；存活且接管 → 全字段 |
+| | `session.set` | `{ sessionId, planId?, overrides? }` | `{ layer, effective? }`：写会话层；已接管时即时刷新并返回 `effective`，未接管时只落盘、等接管时生效 |
 | | `session.reset` | `{ sessionId }` | `{ ok }` |
-| | `session.agents` | — | `{ items: { sessionId, cwd, planId }[] }` |
+| | `session.agents` | — | `{ items: { sessionId, cwd, planId, bound }[] }`：列表来自宿主注册表，`bound` 标注接管 |
 | | `session.prepare` | `{ cwd, planId?, overrides? }` | `{ item: PendingSelection }`（新建会话前选择，agent 创建时按 cwd 消费一次） |
 | | `session.pending` | — | `{ items: PendingSelection[] }` |
 | 设置 | `settings.get` | — | `{ deployment, settings, effective, builtinRoots, knownSources }`：部署配置、用户设置、生效值、内置根与来源候选 |
@@ -322,25 +356,33 @@ HTTP 200 承载业务错误，400=非法请求，500=内部错误。所有 op �
    能力方案编辑器里技能按来源分组展示（组标题与来源页同一套 rank），组头可一键全选/取消，组说明
    取自来源表的 `note`。
 
-2. `conversation.input.left`（id `prompt-scope`）：输入框工具栏按钮，切换会话抽屉。
-3. `shell.overlay`（id `prompt-scope`）：会话抽屉本体（root 级 frame-wide floating layer，
+4. `conversation.input.left`（id `prompt-scope`）：输入框工具栏按钮，切换会话抽屉。
+5. `shell.overlay`（id `prompt-scope`）：会话抽屉本体（root 级 frame-wide floating layer，
    `position: fixed` 相对视口，不受 composer 祖先 containing block 裁剪）——当前能力方案、
    提示词切换、技能勾选（按来源分组，组头全选/取消）、MCP server/工具勾选、预览、恢复默认；
    切换能力方案时下方配置立即按「目标方案 + 三层覆盖」预览，保存后结果与预览一致；遮罩/Esc 关闭。
    首次打开时若该会话无 layer，提示选择能力方案或使用默认。
-4. 插件显示元数据：`locale/{zh,en}.json` 的 `meta.title/description` + `icon.svg`，
-   由宿主 `plugin-inventory` 读取并本地化。
+插件显示元数据：`locale/{zh,en}.json` 的 `meta.title/description` + `icon.svg`，
+由宿主 `plugin-inventory` 读取并本地化。
 
 UI 只用 baseline 模块：`react`、`@deepseek-ai/dsh-client-ui-primitives`（若需要则用原生元素降级）。
 样式用内联 style/CSS 字符串注入（factory 内），不依赖构建期 CSS 管线。中英文 locale 跟随
 `@deepseek-ai/dsh-client-locale`（`ctx.locale.register(NS, {zh,en})`）。所有文案走 `t()`。
+
+**界面上的三个词各对应一个维度**（§4.1），不混用：
+
+- 概览条主数字是**运行中会话**（活性，来自 `overview.agents`），悬停补一句「其中已接管 N 个」。
+- 作用域列表的会话层徽标分两档：`bound` → 「已接管」（常规态）；`active && !bound` →
+  「运行中·未接管」（警示态）。后者是毫秒级窗口，持续出现即故障，因此不静默隐藏。
+- 会话面板：配置读写与技能/MCP 目录按 `active` 启用（目录读的是父 scope，不依赖接管）；只有
+  「预览真实装配」按 `bound` 启用。`active && !bound` 时给出提示：配置可写，但要等接管后才生效。
 
 ## 7. 代码结构（职责边界）
 
 | 目录 / 文件 | 职责 |
 |---|---|
 | `src/index.ts`、`src/config.ts`、`src/http.ts`、`src/storage.ts` | 插件装配、配置校验、管理路由分发与数据目录 |
-| `src/runtime/**` | SessionRuntime（agent scope 注册、提示词/技能/MCP 过滤）、op 注册、技能来源表与补充发现、装配预览 |
+| `src/runtime/**` | SessionRuntime（Agent 接管：agent scope 注册、提示词/技能/MCP 过滤；活性取自宿主注册表）、op 注册、技能来源表与补充发现、装配预览 |
 | `src/store/**`、`src/ops/**` | 数据模型与校验、文件存储、CRUD op |
 | `src/client/**` | Web Client 槽位与组件、locale、样式、会话草稿推导、技能分组 |
 | `scripts/verify-client.mjs`、`scripts/acceptance/**` | Client 产物契约校验与真机验收 |
@@ -356,3 +398,4 @@ store 调用；`src/runtime/**` 通过结构化 `StoreLike` 接口读数据，�
 3. 所有注册走 `ctx.effect`/`ctx.on`/`ctx.tools.register`，卸载无残留。
 4. 不静默吞异常；写失败返回可读错误并保留原文件。
 5. 服务端渲染/预览只读真实装配，不凭本地配置臆造。
+6. 活性只问 `ctx.agents`，接管只问 `bindings`；两者不互相顶替，也不合并成单一布尔对外（§4.1）。

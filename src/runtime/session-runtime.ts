@@ -190,6 +190,17 @@ interface PresetScopeLease {
 	key: ScopeKey;
 }
 
+/**
+ * 宿主 Agent 注册表的最小形状。
+ *
+ * 活性只问它（§4.1）：`@deepseek-ai/dsh-agent` 的 `agents` 服务以 sessionId 为唯一键，
+ * 进入时写入、离开时删除，同时承担「存活」与「运行权排他锁」两重语义。
+ * 用结构化形状而非 import 具体类型，避免为一个只读查询引入实现依赖。
+ */
+interface AgentRegistryLike {
+	list(): Agent[];
+}
+
 /** 取运行时的 `Symbol.asyncDispose`（编译目标 lib 未声明该符号时仍可访问）。 */
 function asyncDisposeSymbol(): symbol | undefined {
 	return (Symbol as unknown as { asyncDispose?: symbol }).asyncDispose;
@@ -204,12 +215,14 @@ async function releasePresetScope(lease: PresetScopeLease): Promise<void> {
 	await (dispose as () => Promise<void>).call(lease);
 }
 
-/** 一个 Agent 的作用域绑定。 */
+/** 一个 Agent 的作用域绑定；存在即表示已接管，`ready` 表示装配已成功完成。 */
 interface AgentBinding {
 	agent: Agent;
 	scope: Scope;
-	/** 会话配置变化后刷新派生注册（当前用于工具 restrict）。 */
+	/** 会话配置变化后刷新派生注册（当前用于工具 restrict）；装配完成前是空实现。 */
 	refresh: () => void;
+	/** 装配是否已成功；失败时该条目会在回收后移除，不会停留。 */
+	ready: boolean;
 }
 
 /**
@@ -238,15 +251,19 @@ export class SessionRuntime {
 		});
 		// 工具注册表变化（如 MCP server 新增工具）时重算会话级 restrict。
 		ctx.on("tools/change", () => {
-			for (const binding of this.bindings.values()) binding.refresh();
+			for (const binding of this.bindings.values()) {
+				if (binding.ready) binding.refresh();
+			}
 		});
 	}
 
-	/** 会话配置变化后刷新该会话的派生注册。 */
+	/** 会话配置变化后刷新该会话的派生注册；未接管时无事可做（配置等接管时生效）。 */
 	refreshSession(sessionId: string): void {
-		const agent = this.agentOf(sessionId);
-		if (agent === undefined) return;
-		this.bindings.get(agent)?.refresh();
+		for (const binding of this.bindings.values()) {
+			if (!binding.ready || String(binding.agent.id) !== sessionId) continue;
+			binding.refresh();
+			return;
+		}
 	}
 
 	/**
@@ -282,8 +299,10 @@ export class SessionRuntime {
 	 */
 	refreshAllSkillCatalogs(): void {
 		resetSkillCache();
-		for (const [agent, binding] of this.bindings) {
+		for (const binding of this.bindings.values()) {
+			if (!binding.ready) continue;
 			binding.refresh();
+			const agent = binding.agent;
 			this.notifyClientSkillCatalog(String(agent.id), this.effective(agent).config.sources.planId);
 		}
 	}
@@ -301,22 +320,35 @@ export class SessionRuntime {
 		return this.deps.ctx;
 	}
 
-	/** 当前已绑定的会话 id 列表。 */
+	// ---------------------------------------------------------------------
+	// 活性：唯一真相是宿主 AgentRegistry（§4.1）。这里不读 bindings。
+	// ---------------------------------------------------------------------
+
+	/** 全部存活 Agent（进程内还有运行体的会话），按注册顺序。 */
+	liveAgents(): Agent[] {
+		const registry = this.deps.ctx.get("agents") as AgentRegistryLike | undefined;
+		return registry === undefined ? [] : registry.list();
+	}
+
+	/** 按会话 id 取存活的 Agent；不存在表示该对话已不在运行。 */
+	liveAgentOf(sessionId: string): Agent | undefined {
+		return this.liveAgents().find((agent) => String(agent.id) === sessionId);
+	}
+
+	// ---------------------------------------------------------------------
+	// 接管：本插件是否已为该 Agent 装上会话级覆盖。接管者必然存活。
+	// ---------------------------------------------------------------------
+
+	/** 该 Agent 是否已被本插件接管（装配已成功）。 */
+	isBound(agent: Agent): boolean {
+		return this.bindings.get(agent)?.ready === true;
+	}
+
+	/** 已接管的会话 id 列表。 */
 	boundSessionIds(): string[] {
-		return [...this.bindings.keys()].map((agent) => String(agent.id));
-	}
-
-	/** 取一个 Agent（按会话 id）。 */
-	agentOf(sessionId: string): Agent | undefined {
-		for (const agent of this.bindings.keys()) {
-			if (String(agent.id) === sessionId) return agent;
-		}
-		return undefined;
-	}
-
-	/** 全部活跃 Agent。 */
-	agents(): Agent[] {
-		return [...this.bindings.keys()];
+		return [...this.bindings.values()]
+			.filter((binding) => binding.ready)
+			.map((binding) => String(binding.agent.id));
 	}
 
 	/** 会话 cwd；拿不到运行时目录时退回会话创建目录，最后退回进程 cwd。 */
@@ -747,26 +779,41 @@ export class SessionRuntime {
 		}
 	}
 
-	/** 把一个 Agent 接入作用域运行时。 */
+	/**
+	 * 把一个 Agent 接入作用域运行时。
+	 *
+	 * 装配成功才标 `ready`（§4.1 入池条件）：失败时先回收作用域再移出 `bindings`，保证
+	 * `bindings` 恒为存活集合的子集，「已接管但覆盖没生效」不可表达。失败的会话对调用方
+	 * 呈现为「存活、未接管」——可见的降级，不是静默的半接管。
+	 */
 	private attach(agent: Agent): void {
 		if (this.bindings.has(agent)) return;
+		let scope: Scope | undefined;
 		try {
 			const subagent = this.isSubagentSession(agent);
 			// 继承必须在 install 之前：refresh() 首次计算 MCP restrict 时就要看到父层配置。
 			if (subagent) this.inheritSessionLayer(agent);
-			const scope = createScope(this.deps.ctx, agent);
+			scope = createScope(this.deps.ctx, agent);
 			const binding: AgentBinding = {
 				agent,
 				scope,
 				refresh: () => {},
+				ready: false,
 			};
 			this.bindings.set(agent, binding);
 			binding.refresh = this.install(agent, scope.ctx);
+			binding.ready = true;
 			// 对话前选择属于用户新建的顶层会话；子 agent 复用同一 cwd 时不能消费它。
 			if (!subagent) this.applyPendingSelection(agent);
 		}
 		catch (error) {
-			this.deps.logger.warn(`[prompt-scope] 绑定会话 ${String(agent.id)} 失败：${errorMessage(error)}`);
+			this.deps.logger.warn(`[prompt-scope] 接管会话 ${String(agent.id)} 失败：${errorMessage(error)}`);
+			this.bindings.delete(agent);
+			if (scope !== undefined) {
+				void scope.dispose().catch((failure: unknown) => {
+					this.deps.logger.warn(`[prompt-scope] 回收未接管会话 ${String(agent.id)} 的作用域失败：${errorMessage(failure)}`);
+				});
+			}
 		}
 	}
 

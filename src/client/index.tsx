@@ -84,6 +84,11 @@ function OverviewBar(props: { t: SlotProps["t"]; data: OverviewInfo; onRefresh?:
 				</span>
 				<span className="dps-muted" title={t("settings.layersHint")}>{t("card.layers", { count: data.layers.length })}</span>
 				<span className="dps-muted" title={t("settings.agentsHint")}>{t("settings.agents")}: {String(data.agents.length)}</span>
+				{data.bound === undefined ? null : (
+					<span className="dps-muted" title={t("settings.boundHint")}>
+						{t("settings.bound", { count: data.bound })}
+					</span>
+				)}
 				{props.onRefresh === undefined ? null : (
 					<Button size="small" disabled={props.busy === true} onClick={props.onRefresh}>
 						{t("refresh")}

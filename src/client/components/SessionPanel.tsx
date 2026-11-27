@@ -138,7 +138,9 @@ function SessionPanelBody(props: { t: Translate; sessionId: string; onClose: () 
 	}, [onClose]);
 
 	const data = state.data;
+	// active=宿主有存活 Agent（可读配置、可列目录）；bound=本插件已接管（覆盖生效、可预览真实装配）。
 	const active = data?.state.active !== false && data?.state.effective !== undefined;
+	const bound = active && data?.state.bound !== false;
 	const sessionLayer = data === undefined ? null : sessionLayerOf(data.state);
 	const profileName = data?.state.effective?.promptId === undefined || data.state.effective.promptId === null
 		? t("plan.promptNone")
@@ -259,6 +261,7 @@ function SessionPanelBody(props: { t: Translate; sessionId: string; onClose: () 
 									{sessionLayer === null ? <div>{t("session.noLayer")}：{t("session.noLayerHint")}</div> : null}
 								</div>
 							)}
+							{active && !bound ? <div className="dps-notice dps-noticeWarn">{t("session.notBound")}</div> : null}
 
 							<div className="dps-panelSection">
 								<h3 className="dps-panelSectionTitle">{t("session.plan")}</h3>
@@ -455,7 +458,7 @@ function SessionPanelBody(props: { t: Translate; sessionId: string; onClose: () 
 				<div className="dps-drawerFooter">
 					<div className="dps-saveBar">
 						<span className="dps-saveHint">{t("session.nextTurn")}</span>
-						<Button onClick={() => setPreviewOpen(true)} disabled={!active}>{t("session.preview")}</Button>
+						<Button onClick={() => setPreviewOpen(true)} disabled={!bound}>{t("session.preview")}</Button>
 						<Button variant="danger" disabled={locked || resetBusy} onClick={() => setConfirmReset(true)}>
 							{t("session.reset")}
 						</Button>

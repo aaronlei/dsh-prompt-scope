@@ -307,7 +307,10 @@ export interface OverviewInfo {
 	dataDir?: string;
 	locked?: boolean;
 	promptMode?: PromptMode;
+	/** 存活会话（宿主注册表口径）。 */
 	agents: AgentSession[];
+	/** 其中已被本插件接管的数量。 */
+	bound?: number;
 	layers: ScopeLayer[];
 }
 
@@ -397,10 +400,17 @@ export interface PreparedSelection {
 	createdAt?: string;
 }
 
-/** `session.state` 返回：运行中的会话才有 `effective`，未运行时只有 `layers`。 */
+/**
+ * `session.state` 返回。
+ *
+ * `active`（宿主是否有存活 Agent）与 `bound`（本插件是否已接管）是两个维度：
+ * 存活即有 `effective`；只有接管后覆盖才真正生效，且真实装配预览可用。
+ */
 export interface SessionStateResult {
-	/** 会话是否已有运行中的 agent。 */
+	/** 会话是否还有存活的 Agent。 */
 	active?: boolean;
+	/** 本插件是否已接管该会话（会话级覆盖已安装）。 */
+	bound?: boolean;
 	/** 三层作用域（按具体程度排列）。 */
 	layers?: {
 		session?: ScopeLayer;
@@ -409,16 +419,18 @@ export interface SessionStateResult {
 	};
 	/** 兼容旧返回：session 层原样字段。 */
 	layer?: ScopeLayer | null;
-	/** 合并结果（含 sources）；未运行会话可能缺失。 */
+	/** 合并结果（含 sources）；没有存活 Agent 时缺失。 */
 	effective?: EffectiveConfig;
 	sources?: unknown;
 }
 
-/** 已知会话（session.agents 返回）。 */
+/** 存活会话（session.agents 返回）。 */
 export interface AgentSession {
 	sessionId: string;
 	cwd?: string;
 	title?: string;
+	/** 本插件是否已接管该会话。 */
+	bound?: boolean;
 }
 
 /** 回收站条目：`ref` 由 Host 生成，恢复时原样回传。 */

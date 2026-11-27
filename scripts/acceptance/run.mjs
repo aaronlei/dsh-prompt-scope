@@ -759,6 +759,7 @@ async function checkRealSessionApi(ctx) {
 	// 1) session.state：活跃会话的合并结果来自探针写入的会话层。
 	const stateA = expectOk(await call("session.state", { sessionId: result.sessionA }), "session.state(探针 A)");
 	assert(stateA.active === true, "探针会话 A 应处于运行中");
+	assert(stateA.bound === true, "探针会话 A 应已被本插件接管");
 	assert(stateA.effective?.promptId === "probe-prompt", `会话 A 的 effective.promptId 不符：${String(stateA.effective?.promptId)}`);
 	assert(String(stateA.effective?.promptAppend ?? "").includes("补充要求"), "会话 A 的 effective.promptAppend 缺失");
 	assert(asStringArray(stateA.effective?.skills?.disabled ?? [], "effective.skills.disabled").includes(result.victim), "会话 A 的技能禁用未体现在 effective");
@@ -767,6 +768,7 @@ async function checkRealSessionApi(ctx) {
 	// 1.5) 子 agent 会话通过 API 查看时也应看到从父会话复制的会话层。
 	const stateChild = expectOk(await call("session.state", { sessionId: result.childSession }), "session.state(子 agent)");
 	assert(stateChild.active === true, "子 agent 会话应处于运行中");
+	assert(stateChild.bound === true, "子 agent 会话应已被本插件接管");
 	assert(stateChild.effective?.promptId === "probe-prompt", `子 agent 的 effective.promptId 未继承父会话：${String(stateChild.effective?.promptId)}`);
 	assert(asStringArray(stateChild.effective?.skills?.disabled ?? [], "child effective.skills.disabled").includes(result.victim), "子 agent 的技能禁用未继承父会话");
 	assert(stateChild.effective?.sources?.sessionLayer === true, "子 agent 应声明自己的 session 层来源（复制自父会话）");
@@ -1260,6 +1262,7 @@ async function checkLayerScope(ctx) {
 
 	const sessionA = expectOk(await call("session.state", { sessionId: SESSION_A, cwd: PROJECT_ROOT }), "session.state(A)");
 	assert(sessionA.active === false, "无活跃 Agent 的会话应返回 active:false");
+	assert(sessionA.bound === false, "没有存活 Agent 时 bound 也应为 false");
 	const resolvedA = asRecord(sessionA.layers, "session.state(A).layers");
 	assert(resolvedA.session?.planId === state.planB.id, "session 层能力方案未生效（session 应优先于 global）");
 	assert(resolvedA.global?.planId === state.planA.id, "global 层未记录");
@@ -1380,6 +1383,11 @@ async function checkOverview(ctx) {
 	assert(body.promptMode === "append", `overview.promptMode 应为 append，实际 ${String(body.promptMode)}`);
 	assert(Array.isArray(body.agents), "overview.agents 必须是数组");
 	assert(Array.isArray(body.layers), "overview.layers 必须是数组");
+	assert(typeof body.bound === "number", "overview.bound 必须是数字（已接管数量）");
+	assert(body.bound <= body.agents.length, "已接管数量不可能超过存活会话数");
+	for (const agent of body.agents) {
+		assert(typeof agent.bound === "boolean", `overview.agents[${String(agent.sessionId)}].bound 必须是布尔值`);
+	}
 }
 
 // ---------------------------------------------------------------------------

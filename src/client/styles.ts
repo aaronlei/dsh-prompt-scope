@@ -238,6 +238,7 @@ body[data-ds-dark-theme] .dps-root {
 	border: 1px solid var(--dps-border); font-size: 11px; line-height: 16px; color: var(--dps-muted);
 }
 .dps-scopeBadgeLive { color: var(--dps-ok); border-color: color-mix(in srgb, var(--dps-ok) 40%, transparent); }
+.dps-scopeBadgeWarn { color: var(--dps-danger); border-color: color-mix(in srgb, var(--dps-danger) 40%, transparent); }
 .dps-scopeRowMeta {
 	display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px;
 	font-size: 11px; color: var(--dps-faint); min-width: 0;

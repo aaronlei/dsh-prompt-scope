@@ -73,7 +73,8 @@ export function apply(ctx: Context, config: PromptScopeConfig): void {
 					dataDir,
 					locked: config.locked,
 					ops: ops.list(),
-					agents: runtime.boundSessionIds(),
+					// 诊断字段与宿主口径一致：存活会话 id（接管数见 overview.bound）。
+					agents: runtime.liveAgents().map((agent) => String(agent.id)),
 				}),
 			});
 		}, "prompt-scope: http route");
