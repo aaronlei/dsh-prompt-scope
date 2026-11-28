@@ -223,6 +223,13 @@ interface AgentBinding {
 	scope: Scope;
 	/** 会话配置变化后刷新派生注册（当前用于工具 restrict）；装配完成前是空实现。 */
 	refresh: () => void;
+	/**
+	 * 只重算三段定制位（0 / 3050 / 10200）的注册状态，不碰工具限制与技能 mask。
+	 *
+	 * 段是否注册取决于「当前生效配置」，因此草稿预览（`withDraftConfig`）必须
+	 * 在装配前后各调一次，否则草稿里新启用的段根本不在装配结果里。
+	 */
+	syncSections: () => void;
 	/** 装配是否已成功；失败时该条目会在回收后移除，不会停留。 */
 	ready: boolean;
 }
@@ -379,6 +386,7 @@ export class SessionRuntime {
 	 *
 	 * 用原始 Agent 的字段装配（cwd、provider/模型变量都不变），但在装配期临时把
 	 * 「读取会话配置」指向草稿结果；水落线过滤与技能 mask 也跟着读草稿，
+	 * 同时重算三段定制位的注册状态（注册与否也属于「装配期读到的配置」），
 	 * 因此预览所见即保存后所得。调用结束（含异常）立即恢复。
 	 */
 	async withDraftConfig<T>(agent: Agent, planId: string | undefined, overrides: OverridesRecord | undefined, run: () => Promise<T>): Promise<T> {
@@ -424,12 +432,28 @@ export class SessionRuntime {
 		const stack = this.effectiveOverrides.get(agent) ?? [];
 		stack.push(preview);
 		this.effectiveOverrides.set(agent, stack);
+		// 三段定制位「是否注册」由生效配置决定，而注册状态本身是闭包里的开关：
+		// 只换配置不会重算它。草稿里新启用的 prefix/suffix（action=custom）或
+		// profile（enabled=true）若不重新同步，装配结果里就只有宿主自带的空段
+		// （`deployment:persona-suffix` 字数 0），预览与保存后所得不一致。
+		// 因此装配前按草稿同步一次，结束后再按已保存配置恢复一次。
+		const binding = this.bindings.get(agent);
+		const resync = (): void => {
+			try {
+				binding?.syncSections();
+			}
+			catch (error) {
+				this.deps.logger.warn(`[prompt-scope] 预览期同步提示词段失败（${String(agent.id)}）：${errorMessage(error)}`);
+			}
+		};
+		resync();
 		try {
 			return await run();
 		}
 		finally {
 			stack.pop();
 			if (stack.length === 0) this.effectiveOverrides.delete(agent);
+			resync();
 		}
 	}
 
@@ -868,10 +892,13 @@ export class SessionRuntime {
 				agent,
 				scope,
 				refresh: () => {},
+				syncSections: () => {},
 				ready: false,
 			};
 			this.bindings.set(agent, binding);
-			binding.refresh = this.install(agent, scope.ctx);
+			const installed = this.install(agent, scope.ctx);
+			binding.refresh = installed.refresh;
+			binding.syncSections = installed.syncSections;
 			binding.ready = true;
 			// 对话前选择属于用户新建的顶层会话；子 agent 复用同一 cwd 时不能消费它。
 			if (!subagent) this.applyPendingSelection(agent);
@@ -897,8 +924,13 @@ export class SessionRuntime {
 		});
 	}
 
-	/** 在 agent 作用域注册全部贡献，返回派生注册的刷新函数。 */
-	private install(agent: Agent, scoped: Context): () => void {
+	/**
+	 * 在 agent 作用域注册全部贡献。
+	 *
+	 * @returns `refresh`：配置变化后刷新全部派生注册；
+	 *          `syncSections`：只重算三段定制位的注册状态（草稿预览用）。
+	 */
+	private install(agent: Agent, scoped: Context): { refresh: () => void; syncSections: () => void } {
 		// 1) 三段定制位：0 / 3050 / 10200 各自独立注册/退役。
 		//    - profile(3050)：本插件自有段，enabled 时注册带正文；否则不注册（段不存在）。
 		//    - prefix(0)/suffix(10200)：用同名 section 覆盖宿主 persona。
@@ -1089,7 +1121,7 @@ export class SessionRuntime {
 
 		// 5) 调用兜底：模型幻觉调用被禁用工具时拒绝。
 		scoped.tools.guard((execution) => this.deniedToolReason(execution.name, agent));
-		return refresh;
+		return { refresh, syncSections: syncSegments };
 	}
 
 	/** 当前配置下应隐藏的 MCP 工具 public 名（供 scope restrict 使用）。 */
