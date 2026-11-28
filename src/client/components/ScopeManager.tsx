@@ -113,6 +113,16 @@ function ScopeTitleButton(props: { title: string; hint: string; onClick: () => v
 	);
 }
 
+/**
+ * 会话页签的一行：已有配置层，或运行中但尚未保存配置的会话。
+ *
+ * 接管只在内存建通道、不落盘，因此「已接管」的会话可以没有任何层文件；
+ * 列表必须把这类会话也显示出来，否则概览的接管数与列表条数对不上。
+ */
+type ScopeRow =
+	| { kind: "layer"; layer: ScopeLayer }
+	| { kind: "live"; agent: AgentSession };
+
 /** 编辑中的作用域层草稿。 */
 interface LayerDraft {
 	scope: ScopeKind;
@@ -161,6 +171,18 @@ function draftOfLayer(layer: ScopeLayer): LayerDraft {
 		planId: layer.planId ?? "",
 		promptAppend,
 		overridesText: JSON.stringify(rest, null, 2),
+	};
+}
+
+/** 为运行中会话新建草稿：预填 sessionId，其余为空。 */
+function emptyDraftOfSession(sessionId: string): LayerDraft {
+	return {
+		scope: "session",
+		key: sessionId,
+		cwd: "",
+		planId: "",
+		promptAppend: "",
+		overridesText: "",
 	};
 }
 
@@ -323,10 +345,29 @@ export function ScopeManager(props: {
 	};
 
 	const layerItems = data?.layers ?? EMPTY_LAYERS;
+	// 接管只在内存建通道、不落盘：已接管的会话可能没有任何层文件。会话页签把这些会话
+	// 补成虚线行，列表条数因此与概览的接管数一致；它们要等用户保存后才产生配置文件。
+	const liveRows = useMemo<ScopeRow[]>(() => {
+		const configured = new Set(layerItems.filter((layer) => layer.scope === "session").map((layer) => layer.key));
+		return agents
+			.filter((agent) => agent.bound === true && !configured.has(agent.sessionId))
+			.map((agent) => ({ kind: "live", agent }));
+	}, [agents, layerItems]);
 	const counts: Record<ScopeKind, number> = { session: 0, workspace: 0, global: 0 };
 	for (const layer of layerItems) counts[layer.scope] += 1;
+	counts.session += liveRows.length;
 	const activeScope = scopeTab;
-	const activeRows = layerItems.filter((layer) => layer.scope === activeScope);
+	const activeRows: ScopeRow[] = activeScope === "session"
+		? [
+			...liveRows,
+			...layerItems
+				.filter((layer) => layer.scope === "session")
+				.map((layer): ScopeRow => ({ kind: "layer", layer })),
+		]
+		: layerItems
+			.filter((layer) => layer.scope === activeScope)
+			.map((layer): ScopeRow => ({ kind: "layer", layer }));
+	const totalRows = layerItems.length + liveRows.length;
 	const totalPages = Math.max(1, Math.ceil(activeRows.length / pageSize));
 	const currentPage = Math.min(page, totalPages);
 	const pageRows = activeRows.slice((currentPage - 1) * pageSize, currentPage * pageSize);
@@ -334,12 +375,12 @@ export function ScopeManager(props: {
 
 	const initialScopeReady = useRef(false);
 	useEffect(() => {
-		if (initialScopeReady.current || layerItems.length === 0) return;
+		if (initialScopeReady.current || totalRows === 0) return;
 		initialScopeReady.current = true;
 		if (counts[scopeTab] !== 0) return;
 		const first = SCOPE_ORDER.find((scope) => counts[scope] > 0);
 		if (first !== undefined) setScopeTab(first);
-	}, [counts, scopeTab, layerItems.length]);
+	}, [counts, scopeTab, totalRows]);
 	useEffect(() => { setPage(1); }, [activeScope, pageSize]);
 	useEffect(() => { setJump(String(currentPage)); }, [currentPage]);
 
@@ -477,10 +518,10 @@ export function ScopeManager(props: {
 			)}
 
 			{state.loading ? <Loading t={t} /> : null}
-			{layerItems.length === 0 && !state.loading ? (
+			{totalRows === 0 && !state.loading ? (
 				<EmptyState title={t("scope.empty")} hint={t("scope.emptyHint")} />
 			) : null}
-			{layerItems.length === 0 ? null : (
+			{totalRows === 0 ? null : (
 				<>
 					<div className="dps-scopeTabs" role="tablist" aria-label={t("scope.scope")}>
 						{SCOPE_ORDER.map((scope) => (
@@ -503,31 +544,36 @@ export function ScopeManager(props: {
 					) : (
 						<>
 							<div className="dps-scopeRows">
-								{pageRows.map((layer) => {
-									const workspace = layer.scope === "workspace"
-										? workspaceByPath.get(normalizeDirectory(layer.cwd ?? layer.key) ?? "")
+								{pageRows.map((row) => {
+									const layer = row.kind === "layer" ? row.layer : undefined;
+									const live = row.kind === "live" ? row.agent : undefined;
+									const scope: ScopeKind = row.kind === "layer" ? row.layer.scope : "session";
+									const key = row.kind === "layer" ? row.layer.key : row.agent.sessionId;
+									const rowCwd = layer?.cwd ?? live?.cwd;
+									const workspace = scope === "workspace"
+										? workspaceByPath.get(normalizeDirectory(layer?.cwd ?? key) ?? "")
 										: undefined;
-									const title = layer.scope === "session"
-										? titleOfSession(layer.key)
-										: layer.scope === "workspace"
-											? workspace?.title ?? layer.cwd ?? layer.key
+									const title = scope === "session"
+										? titleOfSession(key)
+										: scope === "workspace"
+											? workspace?.title ?? layer?.cwd ?? key
 											: t("scope.globalDefault");
-									const planLabel = layer.planId === null
+									const planLabel = layer === undefined || layer.planId === null
 										? t("scope.planNone")
 										: planNames.get(layer.planId) ?? layer.planId;
-									const bound = layer.scope === "session" && boundSessionIds.has(layer.key);
-									const liveOnly = layer.scope === "session" && !bound && activeSessionIds.has(layer.key);
+									const bound = scope === "session" && boundSessionIds.has(key);
+									const liveOnly = scope === "session" && !bound && activeSessionIds.has(key);
 									return (
-										<article className="dps-scopeRow" key={`${layer.scope}-${layer.key}`}>
+										<article className={layer === undefined ? "dps-scopeRow dps-scopeRowLive" : "dps-scopeRow"} key={`${scope}-${key}`}>
 											<div className="dps-scopeRowLine">
 												<div className="dps-scopeRowTitleLine">
-													{layer.scope === "session" && openSession !== undefined ? (
+													{scope === "session" && openSession !== undefined ? (
 														<ScopeTitleButton
 															title={title}
 															hint={t("scope.openSession")}
-															onClick={() => openSession(layer.key)}
+															onClick={() => openSession(key)}
 														/>
-													) : layer.scope === "workspace" && workspace !== undefined && openWorkspace !== undefined ? (
+													) : scope === "workspace" && workspace !== undefined && openWorkspace !== undefined ? (
 														<ScopeTitleButton
 															title={title}
 															hint={t("scope.openWorkspace")}
@@ -542,34 +588,42 @@ export function ScopeManager(props: {
 															{t("scope.liveOnly")}
 														</span>
 													) : null}
+													{live === undefined ? null : (
+														<span className="dps-scopeBadge" title={t("scope.notSavedHint")}>{t("scope.notSaved")}</span>
+													)}
 												</div>
 												<div className="dps-scopeRowActions">
 													<Button
 														size="tiny"
+														title={live === undefined ? undefined : t("scope.notSavedHint")}
 														onClick={() => {
 															setActionError(undefined);
-															setDraft(draftOfLayer(layer));
+															setDraft(layer === undefined ? emptyDraftOfSession(key) : draftOfLayer(layer));
 														}}
 													>
-														{t("edit")}
+														{live === undefined ? t("edit") : t("scope.configSession")}
 													</Button>
-													<Button
-														size="tiny"
-														variant="danger"
-														disabled={locked}
-														onClick={() => setConfirm({ scope: layer.scope, key: layer.key })}
-													>
-														{t("scope.clear")}
-													</Button>
+													{layer === undefined ? null : (
+														<Button
+															size="tiny"
+															variant="danger"
+															disabled={locked}
+															onClick={() => setConfirm({ scope: layer.scope, key: layer.key })}
+														>
+															{t("scope.clear")}
+														</Button>
+													)}
 												</div>
 											</div>
 											<div className="dps-scopeRowMeta">
-												<span className="dps-mono">{layer.key}</span>
-												{layer.cwd === undefined || layer.scope === "workspace" ? null : <span>{layer.cwd}</span>}
-												<span className={layer.planId === null ? "dps-scopePlan dps-scopePlanNone" : "dps-scopePlan"}>
+												<span className="dps-mono">{key}</span>
+												{rowCwd === undefined || scope === "workspace" ? null : <span>{rowCwd}</span>}
+												<span className={layer === undefined || layer.planId === null ? "dps-scopePlan dps-scopePlanNone" : "dps-scopePlan"}>
 													{planLabel}
 												</span>
-												<span className="dps-scopeTime">{formatTime(layer.updatedAt, t)}</span>
+												<span className="dps-scopeTime">
+													{layer === undefined ? t("scope.notSaved") : formatTime(layer.updatedAt, t)}
+												</span>
 											</div>
 										</article>
 									);

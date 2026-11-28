@@ -221,6 +221,7 @@ body[data-ds-dark-theme] .dps-root {
 	background: var(--dsw-alias-interactive-bg-hover, var(--dps-surface-2));
 	border-color: color-mix(in srgb, var(--dps-primary) 35%, var(--dps-border));
 }
+.dps-scopeRowLive { border-style: dashed; }
 .dps-scopeRowLine { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-width: 0; }
 .dps-scopeRowTitleLine { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; }
 .dps-scopeRowTitle {

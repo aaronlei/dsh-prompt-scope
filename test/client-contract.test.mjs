@@ -94,11 +94,15 @@ test("作用域列表: 标签切换、会话标题、紧凑行与分页", () => 
 	assert.match(scopeSource, /dps-scopePager/, "缺少分页控件");
 	assert.match(scopeSource, /buildPages\(currentPage, totalPages\)/, "未生成分页页码");
 	assert.match(scopeSource, /useSessionList\(sessions\)/, "未订阅宿主会话列表");
-	assert.match(scopeSource, /openSession\(layer\.key\)/, "会话层未接入打开会话回调");
+	assert.match(scopeSource, /openSession\(key\)/, "会话层未接入打开会话回调");
 	assert.match(scopeSource, /workspaceByPath\.get\(/, "工作区层未匹配宿主工作区");
 	assert.match(scopeSource, /openWorkspaceFor\(workspace\.workspaceId\)/, "工作区层未接入打开工作区回调");
-	assert.match(scopeSource, /boundSessionIds\.has\(layer\.key\)/, "未标记已接管会话");
-	assert.match(scopeSource, /activeSessionIds\.has\(layer\.key\)/, "未标记存活但未接管的会话");
+	assert.match(scopeSource, /boundSessionIds\.has\(key\)/, "未标记已接管会话");
+	assert.match(scopeSource, /activeSessionIds\.has\(key\)/, "未标记存活但未接管的会话");
+	// 接管不落盘：已接管但没有层文件的会话必须补成行，否则列表条数与概览接管数对不上。
+	assert.match(scopeSource, /kind:\s*"live"/, "未把运行中但未保存配置的会话并入列表");
+	assert.match(scopeSource, /dps-scopeRowLive/, "未区分未保存配置的会话行");
+	assert.match(scopeSource, /emptyDraftOfSession\(key\)/, "未保存配置的会话无法直接建草稿");
 });
 
 test("client 注册: 数据访问只走 postOp(/api/prompt-scope)", () => {
