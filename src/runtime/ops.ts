@@ -13,6 +13,7 @@ import { OpError, type OpRegistry } from "../http.ts";
 import { hostSkillRoots, skillSourceLabels, skillSourceList, skillSourceRoots } from "./host-roots.ts";
 import { mcpCatalog, previewPrompt, skillsCatalog } from "./inspect.ts";
 import { SessionRuntime } from "./session-runtime.ts";
+import { markOrphanSessionLayers } from "./session-presence.ts";
 import { mergeSkillSourceLabels } from "./settings.ts";
 import type { EffectiveConfigRecord, LayerRecord, OverridesRecord, PreviewResult, StoreLike } from "./types.ts";
 import { isPlainObject, workspaceKey } from "../shared.ts";
@@ -139,8 +140,11 @@ export function registerRuntimeOps(registry: OpRegistry, deps: RuntimeOpDeps): v
 	};
 
 	// 活性来自宿主注册表，接管来自 bindings：两者分别返回，不合并成单一布尔。
-	registry.register("overview", () => {
+	// 会话层额外按宿主会话清单对账：找不到对应会话的层标记 `orphaned`，由界面单独分组清理。
+	registry.register("overview", async () => {
 		const agents = runtime.liveAgents();
+		const presence = await runtime.sessionPresence();
+		const marked = markOrphanSessionLayers(store.listLayers(), presence);
 		return {
 			plugin: "dsh-prompt-scope",
 			dataDir: deps.dataDir,
@@ -154,7 +158,11 @@ export function registerRuntimeOps(registry: OpRegistry, deps: RuntimeOpDeps): v
 			// 与存活集合求交：宿主先删注册表再派发 agent/disposed，期间 bindings 还没减，
 			// 直接数 bindings 会让「已接管」短暂超过「运行中」。
 			bound: agents.filter((agent) => runtime.isBound(agent)).length,
-			layers: store.listLayers(),
+			layers: marked.layers,
+			/** 无主会话层 id；界面据此渲染「已删除的会话」分组。 */
+			orphaned: marked.orphaned,
+			/** `unknown` 表示无法读取会话清单，本次不做孤儿判定。 */
+			reconcile: presence.known ? "ok" : "unknown",
 		};
 	});
 
@@ -247,6 +255,43 @@ export function registerRuntimeOps(registry: OpRegistry, deps: RuntimeOpDeps): v
 		runtime.refreshSession(sessionId);
 		runtime.notifyClientSkillCatalog(sessionId, null);
 		return { ok: true };
+	});
+
+	/**
+	 * 清理已删除会话留下的会话层（软删除进回收站）。
+	 *
+	 * 与 `session.reset` 的区别：这里**不受冻结限制**——冻结保护的是活跃会话的提示词缓存，
+	 * 而会话已经不存在；但必须在 Host 侧重算会话清单，确认目标确实无主，
+	 * 不能相信客户端传来的标记（会话可能在两次请求之间被恢复）。
+	 */
+	registry.register("session.prune", async (args) => {
+		assertWritable();
+		const sessionIds = readStringArray(args.sessionIds, "sessionIds", 500, 200);
+		if (sessionIds.length === 0) throw new OpError("bad-request", "至少提供一个会话 id");
+		const presence = await runtime.sessionPresence(true);
+		if (!presence.known) {
+			throw new OpError("unavailable", "暂时无法读取宿主会话清单，不能确认哪些配置已无主；请稍后重试。");
+		}
+		const live = new Set(runtime.liveAgents().map((agent) => String(agent.id)));
+		const cleaned: string[] = [];
+		const skipped: Array<{ sessionId: string; reason: "running" | "exists" | "missing" }> = [];
+		for (const sessionId of sessionIds) {
+			if (live.has(sessionId)) {
+				skipped.push({ sessionId, reason: "running" });
+				continue;
+			}
+			if (presence.ids.has(sessionId)) {
+				skipped.push({ sessionId, reason: "exists" });
+				continue;
+			}
+			if (!store.moveLayerToTrash("session", sessionId)) {
+				skipped.push({ sessionId, reason: "missing" });
+				continue;
+			}
+			cleaned.push(sessionId);
+		}
+		runtime.invalidateSessionPresence();
+		return { cleaned, skipped };
 	});
 
 	registry.register("session.prepare", (args) => {

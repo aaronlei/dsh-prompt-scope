@@ -94,6 +94,13 @@ export interface LayerRecord {
 	derived?: boolean;
 	/** 会话层专属：配置冻结时刻（ISO 8601）；写入后不可撤销。 */
 	frozenAt?: string;
+	/**
+	 * 运行时派生字段：该会话层已找不到对应会话（不落盘）。
+	 *
+	 * 由 `overview` 依据当前会话清单标记；存储层与 `layers/<scope>-<key>.json`
+	 * 都不含这个字段，读取方不能把它当作持久状态。
+	 */
+	orphaned?: boolean;
 	updatedAt: string;
 }
 
@@ -136,6 +143,8 @@ export interface StoreLike {
 	getLayer(scope: ScopeName, key: string): LayerRecord | null | undefined;
 	setLayer(layer: SetLayerInput, options?: { allowMissingPlan?: boolean; preserveUpdatedAt?: boolean }): LayerRecord;
 	clearLayer(scope: ScopeName, key: string): void;
+	/** 软删除一层：写入回收站后移除活动文件；不存在或损坏返回 false。 */
+	moveLayerToTrash(scope: ScopeName, key: string): boolean;
 	listLayers(): LayerRecord[];
 	getSkillSettings(): SkillSettingsRecord | null;
 	saveSkillSettings(input: unknown): SkillSettingsRecord;

@@ -210,6 +210,8 @@ export interface ScopeLayer {
 	snapshot?: { promptId?: string | null };
 	/** 会话层专属：配置已定型的时刻；存在即表示该会话已开始对话、只读。 */
 	frozenAt?: string;
+	/** 运行时派生：宿主会话清单里已找不到该会话；界面据此单独分组。 */
+	orphaned?: boolean;
 	updatedAt: string;
 }
 
@@ -317,6 +319,10 @@ export interface OverviewInfo {
 	/** 其中已被本插件接管的数量。 */
 	bound?: number;
 	layers: ScopeLayer[];
+	/** 已找不到对应会话的会话层 id；与 `layers[].orphaned` 同一口径。 */
+	orphaned?: string[];
+	/** `unknown` 表示这次没能读取会话清单，未做孤儿判定。 */
+	reconcile?: "ok" | "unknown";
 }
 
 /**
@@ -450,6 +456,8 @@ export interface TrashEntry {
 	kind?: string;
 	id?: string;
 	name?: string;
+	/** 仅 `layer` 条目携带：原层的作用域。 */
+	scope?: string;
 	deletedAt?: string;
 	[extra: string]: unknown;
 }

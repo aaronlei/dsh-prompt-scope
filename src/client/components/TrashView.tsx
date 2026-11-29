@@ -1,0 +1,156 @@
+/**
+ * 回收站（管理界面「回收站」页签）。
+ *
+ * 提示词、能力方案与会话层共用同一个软删除目录；这里统一列出、恢复或清空。
+ * 独立成页签是因为回收站已不只服务提示词库：再折叠在提示词页签底部，
+ * 管理方案或会话配置的软删除记录还要先绕到「提示词库」才能找到。
+ *
+ * @module dsh-prompt-scope/client/components/TrashView
+ */
+import { useCallback, useState } from "react";
+import type { ReactNode } from "react";
+import { trash } from "../api.ts";
+import type { TrashEntry, Translate } from "../types.ts";
+import {
+	Button,
+	ConfirmDialog,
+	EmptyState,
+	ErrorNotice,
+	Loading,
+	TabPage,
+	callApi,
+	failureText,
+	formatTime,
+	useAsync,
+	useLocked,
+	useToast,
+} from "./shared.tsx";
+
+/** 回收站条目种类的中文名；未知种类原样显示。 */
+function trashKindLabel(t: Translate, kind: string | undefined): string {
+	return kind === "layer" ? t("trash.kind.layer")
+		: kind === "plan" ? t("trash.kind.plan")
+			: kind === "prompt" ? t("trash.kind.prompt")
+				: kind ?? "";
+}
+
+/** 回收站条目的展示名：会话层用短 id，避免一长串 session key 撑满列表。 */
+function trashDisplayName(t: Translate, entry: TrashEntry): string {
+	if (entry.kind !== "layer") return entry.name ?? entry.id ?? t("unnamed");
+	const key = String(entry.id ?? entry.name ?? "");
+	const core = key.startsWith("session-") ? key.slice("session-".length) : key;
+	return t("trash.layerName", { id: core.length > 12 ? `${core.slice(0, 8)}…` : core });
+}
+
+/** 回收站页签。 */
+export function TrashView(props: { t: Translate }): ReactNode {
+	const { t } = props;
+	const locked = useLocked();
+	const [busy, setBusy] = useState(false);
+	const [confirming, setConfirming] = useState(false);
+	const [actionError, setActionError] = useState<string | undefined>(undefined);
+	const [toast, showToast] = useToast();
+
+	const load = useCallback(async (): Promise<TrashEntry[]> => {
+		const result = await trash.list();
+		if (!result.ok) throw new Error(failureText(result, t));
+		return result.items;
+	}, [t]);
+	const state = useAsync(load, [load]);
+	const entries = state.data ?? [];
+
+	/** 从回收站恢复一条（`ref` 原样回传 Host）。 */
+	const restore = async (entry: TrashEntry): Promise<void> => {
+		setActionError(undefined);
+		const result = await callApi(trash.restore(entry.ref), (failure) => setActionError(failureText(failure, t)));
+		if (result === undefined) return;
+		state.reload();
+		showToast(t("prompt.restored"));
+	};
+
+	/** 清空回收站（不可恢复操作，先确认）。 */
+	const clear = async (): Promise<void> => {
+		setBusy(true);
+		setActionError(undefined);
+		const result = await callApi(trash.clear(), (failure) => setActionError(failureText(failure, t)));
+		setBusy(false);
+		setConfirming(false);
+		if (result === undefined) return;
+		state.reload();
+		showToast(t("prompt.clearTrash"));
+	};
+
+	return (
+		<TabPage>
+			<div className="dps-rowWrap">
+				<span className="dps-muted dps-grow">{t("trash.count", { count: entries.length })}</span>
+				<Button
+					variant="danger"
+					size="small"
+					disabled={locked || entries.length === 0}
+					onClick={() => setConfirming(true)}
+				>
+					{t("prompt.clearTrash")}
+				</Button>
+			</div>
+			<div className="dps-hint">{t("prompt.trashHint")}</div>
+
+			{locked ? <div className="dps-notice dps-noticeWarn">{t("session.locked")}</div> : null}
+			{actionError === undefined ? null : <ErrorNotice message={actionError} />}
+			{state.error === undefined ? null : (
+				<>
+					<ErrorNotice message={t("trash.loadFailed", { error: state.error })} />
+					<Button onClick={state.reload}>{t("retry")}</Button>
+				</>
+			)}
+
+			{state.loading ? <Loading t={t} /> : null}
+			{!state.loading && entries.length === 0 ? (
+				<EmptyState title={t("prompt.trashEmpty")} hint={t("trash.emptyHint")} />
+			) : null}
+			{entries.length === 0 ? null : (
+				<ul className="dps-list">
+					{entries.map((entry, index) => (
+						<li key={`${index}-${String(entry.id ?? entry.name ?? "")}`} className="dps-listItem">
+							<div className="dps-listMain">
+								<span
+									className="dps-listName"
+									title={entry.kind === "layer" ? String(entry.name ?? entry.id ?? "") : undefined}
+								>
+									{trashDisplayName(t, entry)}
+								</span>
+								<span className="dps-listMeta">
+									{entry.kind === "layer" ? null : <span className="dps-mono">{trashKindLabel(t, entry.kind)}</span>}
+									<span>{t("prompt.trashedAt", { time: formatTime(entry.deletedAt, t) })}</span>
+								</span>
+							</div>
+							<div className="dps-listActions">
+								<Button
+									size="small"
+									onClick={() => void restore(entry)}
+									disabled={locked || entry.ref === undefined}
+									title={entry.ref === undefined ? t("unknown") : undefined}
+								>
+									{t("prompt.restore")}
+								</Button>
+							</div>
+						</li>
+					))}
+				</ul>
+			)}
+
+			<ConfirmDialog
+				open={confirming}
+				title={t("confirmDelete")}
+				message={t("prompt.clearTrashConfirm")}
+				confirmLabel={t("prompt.clearTrash")}
+				cancelLabel={t("cancel")}
+				danger
+				busy={busy}
+				onCancel={() => setConfirming(false)}
+				onConfirm={() => void clear()}
+			/>
+			{toast === undefined ? null : <div className="dps-toast">{toast}</div>}
+		</TabPage>
+	);
+}

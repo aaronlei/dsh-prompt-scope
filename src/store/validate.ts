@@ -70,8 +70,8 @@ const WORKSPACE_KEY_PATTERN = /^[0-9a-f]{16}$/;
 /** session 层 key 禁止的字符：路径分隔符、NUL 与其余控制字符。 */
 const SESSION_KEY_FORBIDDEN = /[/\\\u0000-\u001f]/;
 
-/** 回收站文件名（ref）：`<kind>-<id>-<ts>.json`。 */
-const TRASH_REF_PATTERN = /^(prompt|plan)-([a-z0-9][a-z0-9-]{0,63})-(\d{1,20})\.json$/;
+/** 回收站文件名（ref）：`<kind>-<id>-<ts>.json`；`layer` 的 id 是层 key。 */
+const TRASH_REF_PATTERN = /^(prompt|plan|layer)-([a-z0-9][a-z0-9-]{0,63})-(\d{1,20})\.json$/;
 
 /** 断言入参是普通对象。 */
 export function assertRecord(value: unknown, label: string): Record<string, unknown> {

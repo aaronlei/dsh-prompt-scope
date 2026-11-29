@@ -218,6 +218,10 @@ export const sessions = {
 	reset(sessionId: string): Promise<ApiResult<{ ok: boolean }>> {
 		return postOp("session.reset", { sessionId });
 	},
+	/** 清理已删除会话留下的会话层：软删除进回收站，Host 会重新对账确认无主。 */
+	prune(sessionIds: string[]): Promise<ApiResult<{ cleaned: string[]; skipped?: Array<{ sessionId: string; reason: string }> }>> {
+		return postOp("session.prune", { sessionIds });
+	},
 	agents(): Promise<ApiResult<{ items: AgentSession[] }>> {
 		return postOp("session.agents", {});
 	},

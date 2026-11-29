@@ -223,8 +223,8 @@ export interface SkillSettingsInput {
 	disabledSkillSources: string[];
 }
 
-/** 回收站对象种类。 */
-export type TrashKind = "prompt" | "plan";
+/** 回收站对象种类；`layer` 是已删除会话留下的作用域层。 */
+export type TrashKind = "prompt" | "plan" | "layer";
 
 /** 回收站条目；`ref` 是 restore 用的不透明文件名。 */
 export interface TrashEntry {
@@ -232,11 +232,13 @@ export interface TrashEntry {
 	kind: TrashKind;
 	id: string;
 	name: string;
+	/** 仅 `layer` 条目携带：原层的所属作用域。 */
+	scope?: Scope;
 	deletedAt: string;
 }
 
 /** 回收站恢复结果。 */
 export interface TrashRestoreResult {
 	kind: TrashKind;
-	item: PromptProfile | Plan;
+	item: PromptProfile | Plan | ScopeLayer;
 }

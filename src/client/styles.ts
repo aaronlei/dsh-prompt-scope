@@ -209,6 +209,11 @@ body[data-ds-dark-theme] .dps-root {
 .dps-scopeTabActive .dps-scopeTabCount {
 	color: var(--dps-primary); border-color: color-mix(in srgb, var(--dps-primary) 40%, var(--dps-border));
 }
+.dps-scopeTabCountOrphan {
+	color: var(--dps-danger);
+	border-color: color-mix(in srgb, var(--dps-danger) 40%, var(--dps-border));
+	background: transparent;
+}
 .dps-scopeTabHint { margin: 0; font-size: 12px; color: var(--dps-faint); }
 .dps-scopeRows { display: flex; flex-direction: column; gap: 6px; }
 .dps-scopeRow {
@@ -222,6 +227,8 @@ body[data-ds-dark-theme] .dps-root {
 	border-color: color-mix(in srgb, var(--dps-primary) 35%, var(--dps-border));
 }
 .dps-scopeRowLive { border-style: dashed; }
+.dps-scopeRowOrphan { border-style: dashed; background: var(--dps-surface-2); }
+.dps-orphanGroup { margin-top: 14px; }
 .dps-scopeRowLine { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-width: 0; }
 .dps-scopeRowTitleLine { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; }
 .dps-scopeRowTitle {
@@ -245,9 +252,9 @@ body[data-ds-dark-theme] .dps-root {
 	font-size: 11px; color: var(--dps-faint); min-width: 0;
 }
 .dps-scopePlan {
-	padding: 0 6px; border-radius: 999px; border: 1px solid var(--dps-border);
+	padding: 0 6px; border-radius: 6px; border: 1px solid var(--dps-border);
 	background: var(--dps-surface-2); font-size: 11px; line-height: 17px; color: var(--dps-text);
-	max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+	max-width: 100%; overflow-wrap: anywhere;
 }
 .dps-scopePlanNone { color: var(--dps-faint); }
 .dps-scopeTime { font-size: 11px; color: var(--dps-faint); }

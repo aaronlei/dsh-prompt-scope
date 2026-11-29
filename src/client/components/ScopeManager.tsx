@@ -10,7 +10,7 @@
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
-import { layers, overview, plans } from "../api.ts";
+import { layers, overview, plans, sessions as sessionOps } from "../api.ts";
 import type {
 	AgentSession,
 	Overrides,
@@ -213,6 +213,12 @@ const SCOPE_LABEL_KEY: Record<ScopeKind, string> = {
 	global: "scope.global",
 };
 
+/** 会话 id 的短展示形式：去掉 `session-` 前缀，保留前 8 位。 */
+function shortSessionId(key: string): string {
+	const core = key.startsWith("session-") ? key.slice("session-".length) : key;
+	return core.length > 12 ? `${core.slice(0, 8)}…` : core;
+}
+
 /** 解析覆盖项 JSON；非对象返回 `undefined`。 */
 function parseOverrides(text: string): Overrides | undefined {
 	const trimmed = text.trim();
@@ -270,6 +276,8 @@ export function ScopeManager(props: {
 	const [saving, setSaving] = useState(false);
 	const [actionError, setActionError] = useState<string | undefined>(undefined);
 	const [confirm, setConfirm] = useState<{ scope: ScopeKind; key: string } | undefined>(undefined);
+	/** 已删除会话的清理确认；存待清理的会话 id，单条与批量共用。 */
+	const [orphanConfirm, setOrphanConfirm] = useState<{ ids: string[] } | undefined>(undefined);
 	const [busy, setBusy] = useState(false);
 	const [toast, showToast] = useToast();
 	const [scopeTab, setScopeTab] = useState<ScopeKind>("session");
@@ -277,7 +285,7 @@ export function ScopeManager(props: {
 	const [pageSize, setPageSize] = useState(10);
 	const [jump, setJump] = useState("1");
 
-	const load = useCallback(async (): Promise<{ layers: ScopeLayer[]; agents: AgentSession[]; plans: Plan[] }> => {
+	const load = useCallback(async (): Promise<{ layers: ScopeLayer[]; agents: AgentSession[]; plans: Plan[]; reconcile?: "ok" | "unknown" }> => {
 		const [overviewResult, planResult] = await Promise.all([overview(), plans.list()]);
 		if (!overviewResult.ok) throw new Error(failureText(overviewResult, t));
 		if (!planResult.ok) throw new Error(failureText(planResult, t));
@@ -285,7 +293,12 @@ export function ScopeManager(props: {
 			const byScope = SCOPE_ORDER.indexOf(left.scope) - SCOPE_ORDER.indexOf(right.scope);
 			return byScope !== 0 ? byScope : right.updatedAt.localeCompare(left.updatedAt);
 		});
-		return { layers: sorted, agents: overviewResult.agents, plans: planResult.items };
+		return {
+			layers: sorted,
+			agents: overviewResult.agents,
+			plans: planResult.items,
+			...(overviewResult.reconcile !== undefined ? { reconcile: overviewResult.reconcile } : {}),
+		};
 	}, [t]);
 	const state = useAsync(load, [load]);
 
@@ -437,36 +450,82 @@ export function ScopeManager(props: {
 		showToast(t("scope.clearDone"));
 	};
 
+	/** 清理被 Host 跳过时按原因给出可操作的提示。 */
+	const orphanSkipText = (reason: string | undefined): string =>
+		reason === "running" ? t("scope.orphanSkipRunning")
+			: reason === "exists" ? t("scope.orphanSkipExists")
+				: reason === "missing" ? t("scope.orphanSkipMissing")
+					: t("scope.orphanNothing");
+
+	/**
+	 * 清理已删除会话留下的会话层。
+	 *
+	 * Host 会重新对账并拒绝仍在的会话；客户端只负责收集用户勾选/点击的 id。
+	 */
+	const pruneOrphans = async (ids: string[]): Promise<void> => {
+		setBusy(true);
+		setActionError(undefined);
+		const result = await callApi(sessionOps.prune(ids), (failure) => setActionError(failureText(failure, t)));
+		setBusy(false);
+		setOrphanConfirm(undefined);
+		if (result === undefined) return;
+		state.reload();
+		if (result.cleaned.length === 0) {
+			showToast(orphanSkipText(result.skipped?.[0]?.reason));
+			return;
+		}
+		showToast(result.skipped === undefined || result.skipped.length === 0
+			? t("scope.orphanCleared", { count: result.cleaned.length })
+			: t("scope.orphanClearedPartial", { count: result.cleaned.length, skipped: result.skipped.length }));
+	};
+
 	const layerItems = data?.layers ?? EMPTY_LAYERS;
-	// 接管即建档，正常情况下每个已接管会话都有层文件，这里不会有补行。
-	// 保留这段兜底是为了覆盖建档失败的会话（例如磁盘只读）：它们已被接管却不该
-	// 从列表中消失，否则用户既看不到状态也无从排查。
-	const liveRows = useMemo<ScopeRow[]>(() => {
-		const configured = new Set(layerItems.filter((layer) => layer.scope === "session").map((layer) => layer.key));
-		return agents
-			.filter((agent) => agent.bound === true && !configured.has(agent.sessionId))
-			.map((agent) => ({ kind: "live", agent }));
-	}, [agents, layerItems]);
-	const counts: Record<ScopeKind, number> = { session: 0, workspace: 0, global: 0 };
-	for (const layer of layerItems) counts[layer.scope] += 1;
-	counts.session += liveRows.length;
-	const activeScope = scopeTab;
 	// 列表按更新时间倒序：后端的 key 字典序对用户没有意义（会话 key 是随机 UUID，
 	// 与使用顺序无关），用户想找的是"最近动过的那个"。
 	// Host 仍按作用域 + key 返回，排序放在这里，避免影响其他消费方。
 	const updatedDesc = (left: ScopeLayer, right: ScopeLayer): number =>
 		right.updatedAt.localeCompare(left.updatedAt) || right.key.localeCompare(left.key);
+	// 会话层里找不到对应会话的那些单独归组：它们既打不开也不能在会话面板里清理，
+	// 混进主列表只会让「会话」页签看起来有一堆点不开的条目。
+	const orphanRows = useMemo<ScopeLayer[]>(
+		() => layerItems
+			.filter((layer) => layer.scope === "session" && layer.orphaned === true && !activeSessionIds.has(layer.key))
+			.sort(updatedDesc),
+		[layerItems, activeSessionIds],
+	);
+	const orphanIds = useMemo(() => new Set(orphanRows.map((layer) => layer.key)), [orphanRows]);
+	// 除孤儿外的层：主列表、建档失败兜底与计数都只认这部分。
+	const knownLayerItems = useMemo(
+		() => layerItems.filter((layer) => !(layer.scope === "session" && orphanIds.has(layer.key))),
+		[layerItems, orphanIds],
+	);
+	// 接管即建档，正常情况下每个已接管会话都有层文件，这里不会有补行。
+	// 保留这段兜底是为了覆盖建档失败的会话（例如磁盘只读）：它们已被接管却不该
+	// 从列表中消失，否则用户既看不到状态也无从排查。
+	const liveRows = useMemo<ScopeRow[]>(() => {
+		const configured = new Set(knownLayerItems.filter((layer) => layer.scope === "session").map((layer) => layer.key));
+		return agents
+			.filter((agent) => agent.bound === true && !configured.has(agent.sessionId))
+			.map((agent) => ({ kind: "live", agent }));
+	}, [agents, knownLayerItems]);
+	const activeCounts: Record<ScopeKind, number> = { session: 0, workspace: 0, global: 0 };
+	for (const layer of knownLayerItems) activeCounts[layer.scope] += 1;
+	activeCounts.session += liveRows.length;
+	// 页签总数含孤儿：即使没有正常会话，用户也要能看到「已删除的会话」分组。
+	// 界面上把正常计数与孤儿数分开显示（`+N`），避免把已删除会话当成在用会话。
+	const counts: Record<ScopeKind, number> = { ...activeCounts, session: activeCounts.session + orphanRows.length };
+	const activeScope = scopeTab;
 	// filter 已返回新数组，可安全原地排序；liveRows 置顶是因为它代表"建档失败"的异常行，
 	// 这类行没有 updatedAt，混进时间序里反而会被埋没。
 	const activeRows: ScopeRow[] = activeScope === "session"
 		? [
 			...liveRows,
-			...layerItems
+			...knownLayerItems
 				.filter((layer) => layer.scope === "session")
 				.sort(updatedDesc)
 				.map((layer): ScopeRow => ({ kind: "layer", layer })),
 		]
-		: layerItems
+		: knownLayerItems
 			.filter((layer) => layer.scope === activeScope)
 			.sort(updatedDesc)
 			.map((layer): ScopeRow => ({ kind: "layer", layer }));
@@ -626,13 +685,26 @@ export function ScopeManager(props: {
 								}}
 							>
 								{t(SCOPE_LABEL_KEY[scope])}
-								<span className="dps-scopeTabCount">{counts[scope]}</span>
+								<span className="dps-scopeTabCount">{activeCounts[scope]}</span>
+								{scope === "session" && orphanRows.length > 0 ? (
+									<span
+										className="dps-scopeTabCount dps-scopeTabCountOrphan"
+										title={t("scope.orphanTabHint", { count: orphanRows.length })}
+									>
+										+{orphanRows.length}
+									</span>
+								) : null}
 							</button>
 						))}
 					</div>
 					<p className="dps-scopeTabHint">{t(GROUP_HINT_KEY[activeScope])}</p>
+					{activeScope === "session" && data?.reconcile === "unknown" ? (
+						<p className="dps-hint">{t("scope.orphanUnknown")}</p>
+					) : null}
 					{activeRows.length === 0 ? (
-						<EmptyState title={t("scope.empty")} hint={t("scope.emptyHint")} />
+						activeScope === "session" && orphanRows.length > 0
+							? <div className="dps-hint">{t("scope.orphanOnly")}</div>
+							: <EmptyState title={t("scope.empty")} hint={t("scope.emptyHint")} />
 					) : (
 						<>
 							<div className="dps-scopeRows">
@@ -800,6 +872,66 @@ export function ScopeManager(props: {
 							</div>
 						</>
 					)}
+					{activeScope === "session" && orphanRows.length > 0 ? (
+						<details className="dps-details dps-orphanGroup">
+							<summary className="dps-summary">
+								{t("scope.orphanGroup", { count: orphanRows.length })}
+							</summary>
+							<div className="dps-detailsBody dps-stack">
+								<div className="dps-hint">{t("scope.orphanHint")}</div>
+								<div className="dps-scopeRows">
+									{orphanRows.map((layer) => {
+										const inherited = inheritedPlanLabel(layer);
+										const planLabel = inherited ?? (layer.planId === null
+											? t("scope.planNone")
+											: planNames.get(layer.planId) ?? layer.planId);
+										return (
+											<article className="dps-scopeRow dps-scopeRowOrphan" key={`orphan-${layer.key}`}>
+												<div className="dps-scopeRowLine">
+													<div className="dps-scopeRowTitleLine">
+														<span className="dps-scopeRowTitle">
+															{t("scope.orphanTitle", { id: shortSessionId(layer.key) })}
+														</span>
+														<span className="dps-scopeBadge dps-scopeBadgeWarn">{t("scope.orphanBadge")}</span>
+													</div>
+													<div className="dps-scopeRowActions">
+														<Button
+															size="tiny"
+															variant="danger"
+															disabled={locked}
+															onClick={() => setOrphanConfirm({ ids: [layer.key] })}
+														>
+															{t("scope.orphanClear")}
+														</Button>
+													</div>
+												</div>
+												<div className="dps-scopeRowMeta">
+													<span className="dps-mono">{layer.key}</span>
+													{layer.cwd === undefined ? null : <span>{layer.cwd}</span>}
+													<span className={inherited === undefined && layer.planId === null ? "dps-scopePlan dps-scopePlanNone" : "dps-scopePlan"}>
+														{planLabel}
+													</span>
+													<span className="dps-scopeTime" title={t("scope.configUpdatedAtHint")}>
+														{t("scope.configUpdatedAt", { time: formatTime(layer.updatedAt, t) })}
+													</span>
+												</div>
+											</article>
+										);
+									})}
+								</div>
+								<div className="dps-rowWrap">
+									<Button
+										variant="danger"
+										size="small"
+										disabled={locked}
+										onClick={() => setOrphanConfirm({ ids: orphanRows.map((layer) => layer.key) })}
+									>
+										{t("scope.orphanClearAll")}
+									</Button>
+								</div>
+							</div>
+						</details>
+					) : null}
 				</>
 			)}
 
@@ -816,6 +948,23 @@ export function ScopeManager(props: {
 				onCancel={() => setConfirm(undefined)}
 				onConfirm={() => {
 					if (confirm !== undefined) void clearLayer(confirm.scope, confirm.key);
+				}}
+			/>
+			<ConfirmDialog
+				open={orphanConfirm !== undefined}
+				title={t("scope.orphanClear")}
+				message={orphanConfirm === undefined
+					? ""
+					: orphanConfirm.ids.length === 1
+						? t("scope.orphanConfirm", { id: orphanConfirm.ids[0] })
+						: t("scope.orphanConfirmAll", { count: orphanConfirm.ids.length })}
+				confirmLabel={t("scope.orphanClear")}
+				cancelLabel={t("cancel")}
+				danger
+				busy={busy}
+				onCancel={() => setOrphanConfirm(undefined)}
+				onConfirm={() => {
+					if (orphanConfirm !== undefined) void pruneOrphans(orphanConfirm.ids);
 				}}
 			/>
 			{toast === undefined ? null : <div className="dps-toast">{toast}</div>}

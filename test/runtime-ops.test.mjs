@@ -50,8 +50,12 @@ function fakeRuntime(agents, boundIds, staleBoundIds = [], frozenIds = []) {
 	const bound = new Set(boundIds);
 	const frozen = new Set(frozenIds);
 	const calls = [];
-	return {
+	const presence = { known: true, ids: new Set(agents.map((agent) => agent.id)) };
+	const runtime = {
 		calls,
+		presence,
+		sessionPresence: async () => runtime.presence,
+		invalidateSessionPresence: () => {},
 		liveAgents: () => agents,
 		liveAgentOf: (sessionId) => agents.find((agent) => agent.id === sessionId),
 		isBound: (agent) => bound.has(agent.id),
@@ -77,6 +81,7 @@ function fakeRuntime(agents, boundIds, staleBoundIds = [], frozenIds = []) {
 		}),
 		cwdOf: (agent) => agent.session.header.cwd,
 	};
+	return runtime;
 }
 
 /** 空存储；本组 op 只读 layers。 */
@@ -88,7 +93,7 @@ const EMPTY_STORE = {
 };
 
 /** 建 op 注册表并收集 handler。 */
-function setupOps(runtime) {
+function setupOps(runtime, store = EMPTY_STORE, config = BASE_CONFIG) {
 	const handlers = new Map();
 	const registry = {
 		register(op, handler) {
@@ -99,19 +104,19 @@ function setupOps(runtime) {
 	};
 	registerRuntimeOps(registry, {
 		runtime,
-		config: BASE_CONFIG,
-		store: EMPTY_STORE,
+		config,
+		store,
 		dataDir: "/tmp/pscope",
 	});
 	return (op, args = {}) => handlers.get(op)(args);
 }
 
-test("overview: agents 取自宿主存活集合，bound 为其中已接管数量", () => {
+test("overview: agents 取自宿主存活集合，bound 为其中已接管数量", async () => {
 	const agentA = fakeAgent("session-a");
 	const agentB = fakeAgent("session-b");
 	const call = setupOps(fakeRuntime([agentA, agentB], ["session-a"]));
 
-	const result = call("overview");
+	const result = await call("overview");
 	assert.equal(result.agents.length, 2, "存活会话应按宿主注册表返回两条");
 	assert.equal(result.bound, 1, "bound 应等于已接管数量");
 	assert.deepEqual(
@@ -121,13 +126,88 @@ test("overview: agents 取自宿主存活集合，bound 为其中已接管数量
 	);
 });
 
-test("overview: bound 与存活集合求交，已结束会话的残留绑定不计入", () => {
+test("overview: bound 与存活集合求交，已结束会话的残留绑定不计入", async () => {
 	// 宿主先删注册表再派发 agent/disposed：此刻 bindings 里还有 session-a，
 	// 但它已不在存活集合。直接数 bindings 会让「已接管」短暂超过「运行中」。
 	const call = setupOps(fakeRuntime([fakeAgent("session-b")], [], ["session-a"]));
-	const result = call("overview");
+	const result = await call("overview");
 	assert.equal(result.agents.length, 1, "只剩 session-b 存活");
 	assert.equal(result.bound, 0, "残留绑定不得计入 bound，否则会超过运行中会话数");
+});
+
+test("overview: 找不到会话的会话层标记 orphaned，并返回对账状态", async () => {
+	const orphan = { scope: "session", key: "session-gone", planId: null, overrides: {}, snapshot: {}, updatedAt: "" };
+	const live = { scope: "session", key: "session-a", planId: null, overrides: {}, snapshot: {}, updatedAt: "" };
+	const store = { ...EMPTY_STORE, listLayers: () => [orphan, live] };
+	const call = setupOps(fakeRuntime([fakeAgent("session-a")], []), store);
+	const result = await call("overview");
+	assert.equal(result.reconcile, "ok");
+	assert.deepEqual(result.orphaned, ["session-gone"], "只有找不到对应会话的层才是孤儿");
+	assert.equal(result.layers.find((layer) => layer.key === "session-gone")?.orphaned, true);
+	assert.equal(result.layers.find((layer) => layer.key === "session-a")?.orphaned, undefined);
+});
+
+test("overview: 无法读取会话清单时不做孤儿判定", async () => {
+	const runtime = fakeRuntime([], []);
+	runtime.presence = { known: false, ids: new Set() };
+	const store = { ...EMPTY_STORE, listLayers: () => [{ scope: "session", key: "session-x", planId: null, overrides: {}, updatedAt: "" }] };
+	const result = await setupOps(runtime, store)("overview");
+	assert.equal(result.reconcile, "unknown");
+	assert.deepEqual(result.orphaned, [], "清单不可用时宁可漏判，不能误标");
+	assert.equal(result.layers[0].orphaned, undefined);
+});
+
+/** 只提供 session.prune 需要的 store 桩件。 */
+function layerStore(layers) {
+	const cleaned = [];
+	return {
+		cleaned,
+		listLayers: () => layers,
+		getLayer: (scope, key) => layers.find((layer) => layer.scope === scope && layer.key === key),
+		moveLayerToTrash: (scope, key) => {
+			const index = layers.findIndex((layer) => layer.scope === scope && layer.key === key);
+			if (index === -1) return false;
+			layers.splice(index, 1);
+			cleaned.push(key);
+			return true;
+		},
+	};
+}
+
+test("session.prune: 只清理无主会话层，仍在或正在运行的会话拒绝", async () => {
+	const layers = [
+		{ scope: "session", key: "session-gone", planId: null, overrides: {}, updatedAt: "" },
+		{ scope: "session", key: "session-restored", planId: null, overrides: {}, updatedAt: "" },
+		{ scope: "session", key: "session-live", planId: null, overrides: {}, updatedAt: "" },
+	];
+	const runtime = fakeRuntime([fakeAgent("session-live")], ["session-live"]);
+	runtime.presence = { known: true, ids: new Set(["session-live", "session-restored"]) };
+	const store = layerStore(layers);
+	const result = await setupOps(runtime, store)("session.prune", {
+		sessionIds: ["session-gone", "session-restored", "session-live", "session-missing"],
+	});
+	assert.deepEqual(result.cleaned, ["session-gone"], "只有确认无主的层可以清理");
+	assert.deepEqual(store.cleaned, ["session-gone"]);
+	const reasons = Object.fromEntries(result.skipped.map((entry) => [entry.sessionId, entry.reason]));
+	assert.equal(reasons["session-restored"], "exists");
+	assert.equal(reasons["session-live"], "running");
+	assert.equal(reasons["session-missing"], "missing");
+});
+
+test("session.prune: 清单不可用或只读时拒绝清理", async () => {
+	const layers = [{ scope: "session", key: "session-gone", planId: null, overrides: {}, updatedAt: "" }];
+	const runtime = fakeRuntime([], []);
+	runtime.presence = { known: false, ids: new Set() };
+	await assert.rejects(
+		() => setupOps(runtime, layerStore(layers))("session.prune", { sessionIds: ["session-gone"] }),
+		(error) => error instanceof OpError && error.code === "unavailable",
+		"无法确认会话清单时不得清理",
+	);
+	const locked = { ...BASE_CONFIG, locked: true };
+	await assert.rejects(
+		() => setupOps(fakeRuntime([], []), layerStore(layers), locked)("session.prune", { sessionIds: ["session-gone"] }),
+		(error) => error instanceof OpError && error.code === "locked",
+	);
 });
 
 test("session.agents: 逐项给出 bound，未接管也照常列出", () => {

@@ -568,6 +568,30 @@ export class PromptScopeStore {
 		return true;
 	}
 
+	/**
+	 * 软删除一层：先把层快照写入回收站，再移除活动文件。
+	 *
+	 * 只用于「已无对应会话」的会话层清理；正常会话层的清除仍走运行时，
+	 * 以免绕过冻结语义（见 `layer.clear` op 与会话面板的「恢复默认」）。
+	 *
+	 * @returns 是否真的删除；文件不存在或内容损坏时返回 false。
+	 */
+	moveLayerToTrash(scopeInput: Scope, keyInput: string): boolean {
+		const scope = validateScope(scopeInput);
+		const { key } = normalizeLayerKey(scope, keyInput);
+		this.assertWritable();
+		const file = this.layerFile(scope, key);
+		if (!existsSync(file)) return false;
+		const raw = this.readJsonFile(file);
+		if (!isScopeLayer(raw) || raw.scope !== scope || raw.key !== key) {
+			this.warnCorrupt(file);
+			return false;
+		}
+		this.writeJson(this.trashFile(this.allocateTrashRef("layer", key)), { ...raw, deletedAt: nowIso() });
+		unlinkSync(file);
+		return true;
+	}
+
 	/** 列出全部作用域层，按 global→workspace→session、同层按 key 排序。 */
 	listLayers(): ScopeLayer[] {
 		const dir = this.dirOf(DIRS.layers);
@@ -605,13 +629,17 @@ export class PromptScopeStore {
 	/** 列出回收站条目，最近删除在前。 */
 	trashList(): TrashEntry[] {
 		return this.readTrashEntries()
-			.map((entry) => ({
-				ref: entry.ref,
-				kind: entry.kind,
-				id: entry.id,
-				name: entry.item.name,
-				deletedAt: entry.item.deletedAt ?? new Date(entry.stamp).toISOString(),
-			}))
+			.map((entry) => {
+				const deletedAt = (entry.item as { deletedAt?: string }).deletedAt ?? new Date(entry.stamp).toISOString();
+				return {
+					ref: entry.ref,
+					kind: entry.kind,
+					id: entry.id,
+					name: entry.kind === "layer" ? (entry.item as ScopeLayer).key : (entry.item as PromptProfile | Plan).name,
+					...(entry.kind === "layer" ? { scope: (entry.item as ScopeLayer).scope } : {}),
+					deletedAt,
+				};
+			})
 			.sort((left, right) => right.deletedAt.localeCompare(left.deletedAt) || left.ref.localeCompare(right.ref));
 	}
 
@@ -628,7 +656,8 @@ export class PromptScopeStore {
 		const raw = this.readJsonFile(file);
 		if (raw === undefined) throw new StoreError("not-found", `回收站条目不存在：${parsed.ref}`);
 		if (parsed.kind === "prompt") return this.restorePrompt(parsed.id, file, raw);
-		return this.restorePlan(parsed.id, file, raw);
+		if (parsed.kind === "plan") return this.restorePlan(parsed.id, file, raw);
+		return this.restoreLayer(parsed.id, file, raw);
 	}
 
 	/** 清空回收站；返回删除的条目数。 */
@@ -800,10 +829,10 @@ export class PromptScopeStore {
 	}
 
 	/** 读取回收站快照。 */
-	private readTrashEntries(): Array<{ ref: string; kind: TrashKind; id: string; stamp: number; item: PromptProfile | Plan }> {
+	private readTrashEntries(): Array<{ ref: string; kind: TrashKind; id: string; stamp: number; item: PromptProfile | Plan | ScopeLayer }> {
 		const dir = this.dirOf(DIRS.trash);
 		if (!existsSync(dir)) return [];
-		const entries: Array<{ ref: string; kind: TrashKind; id: string; stamp: number; item: PromptProfile | Plan }> = [];
+		const entries: Array<{ ref: string; kind: TrashKind; id: string; stamp: number; item: PromptProfile | Plan | ScopeLayer }> = [];
 		for (const entry of readdirSync(dir, { withFileTypes: true })) {
 			if (!entry.isFile() || !entry.name.endsWith(".json")) continue;
 			let parsed: ReturnType<typeof parseTrashRef>;
@@ -817,8 +846,11 @@ export class PromptScopeStore {
 			const raw = this.readJsonFile(resolveWithin(dir, entry.name));
 			const item = parsed.kind === "prompt"
 				? (isPromptProfile(raw) ? raw : undefined)
-				: (isPlan(raw) ? raw : undefined);
-			if (item === undefined || item.id !== parsed.id) {
+				: parsed.kind === "plan"
+					? (isPlan(raw) ? raw : undefined)
+					: (isScopeLayer(raw) ? raw : undefined);
+			const idOf = (value: PromptProfile | Plan | ScopeLayer): string => "id" in value ? value.id : value.key;
+			if (item === undefined || idOf(item) !== parsed.id) {
 				if (raw !== undefined) this.warnCorrupt(resolveWithin(dir, entry.name));
 				continue;
 			}
@@ -897,5 +929,30 @@ export class PromptScopeStore {
 		this.writeJson(target, item);
 		unlinkSync(trashFile);
 		return { kind: "plan", item };
+	}
+
+	/**
+	 * 从回收站恢复一个作用域层。
+	 *
+	 * 层文件格式与正常写入保持一致：只保留层自身字段，去掉回收站附加的 `deletedAt`。
+	 */
+	private restoreLayer(key: string, trashFile: string, raw: unknown): TrashRestoreResult {
+		if (!isScopeLayer(raw) || raw.key !== key) throw badRequest("回收站会话配置快照已损坏");
+		const target = this.layerFile(raw.scope, raw.key);
+		if (existsSync(target)) throw new StoreError("conflict", `相同 key 的作用域层仍在数据目录中：${raw.key}`);
+		const layer: ScopeLayer = {
+			scope: raw.scope,
+			key: raw.key,
+			planId: raw.planId,
+			...(raw.cwd !== undefined ? { cwd: raw.cwd } : {}),
+			overrides: raw.overrides,
+			...(raw.snapshot !== undefined ? { snapshot: raw.snapshot } : {}),
+			...(raw.derived !== undefined ? { derived: raw.derived } : {}),
+			...(raw.frozenAt !== undefined ? { frozenAt: raw.frozenAt } : {}),
+			updatedAt: raw.updatedAt,
+		};
+		this.writeJson(target, layer);
+		unlinkSync(trashFile);
+		return { kind: "layer", item: layer };
 	}
 }

@@ -401,7 +401,7 @@ HTTP 200 承载业务错误，400=非法请求，500=内部错误。所有 op �
 | 类别 | op | 参数 | 返回 |
 |---|---|---|---|
 | 探针 | `ping` | — | plugin/version/dataDir/locked/ops/agents（存活会话 id，供诊断） |
-| 概览 | `overview` | — | `{ dataDir, locked, promptMode, agents, bound, layers }`：`agents` 取自宿主注册表（活性，含 cwd）；`bound` 为其中已接管数量，与存活集合求交后计数 |
+| 概览 | `overview` | — | `{ dataDir, locked, promptMode, agents, bound, layers, orphaned, reconcile }`：`agents` 取自宿主注册表（活性，含 cwd）；`bound` 为其中已接管数量，与存活集合求交后计数；`layers` 中找不到对应会话的会话层带 `orphaned:true`，其 id 同时列在 `orphaned`；`reconcile` 为 `ok`/`unknown`（`unknown` 表示本次读不到会话清单，未做孤儿判定） |
 | 提示词 | `prompt.list` | `{ includeDeleted? }` | `{ items: PromptProfile[] }` |
 | | `prompt.get` | `{ id }` | `{ item }` |
 | | `prompt.create` | `{ name, description?, placement, tags? }` | `{ item }` |
@@ -418,6 +418,7 @@ HTTP 200 承载业务错误，400=非法请求，500=内部错误。所有 op �
 | 会话 | `session.state` | `{ sessionId }` | `{ active, bound, frozen, layers, effective?, prompt?, cwd? }`：`active`=宿主存活，`bound`=本插件已接管，`frozen`=配置已定型。`frozen` 与活性无关，会话结束后仍为 `true`。不活 → `active:false, bound:false` 且仅 `layers`；存活未接管 → 给出 `effective` 但覆盖尚未生效 |
 | | `session.set` | `{ sessionId, planId?, overrides? }` | `{ layer, effective? }`：写会话层并同步重算快照。**冻结后返回 `locked`**；已接管时刷新并返回 `effective`，未接管时只落盘、等接管时生效 |
 | | `session.reset` | `{ sessionId }` | `{ ok }`：删除 session 层。**冻结后返回 `locked`**——允许重置等于允许绕过冻结；未冻结时本会话随之为工作区层 > 全局层 > 初始状态（全部技能与 MCP 启用、不追加提示词）。 |
+| | `session.prune` | `{ sessionIds: string[] }` | `{ cleaned, skipped }`：清理已删除会话留下的会话层，**软删除进回收站**。Host 先强制重算会话清单，无主才删；`running`/`exists`/`missing` 进 `skipped`。不受冻结限制（冻结保护的是活跃会话的缓存），受 `locked` 限制；清单不可用时返回 `unavailable`。 |
 | | `session.agents` | — | `{ items: { sessionId, cwd, planId, bound }[] }`：列表来自宿主注册表，`bound` 标注接管 |
 | | `session.prepare` | `{ cwd, planId?, overrides? }` | `{ item: PendingSelection }`（新建会话前选择，agent 创建时按 cwd 消费一次） |
 | | `session.pending` | — | `{ items: PendingSelection[] }` |
@@ -425,7 +426,7 @@ HTTP 200 承载业务错误，400=非法请求，500=内部错误。所有 op �
 | | `settings.save` | `{ skillRoots?, agentsRoots?, disabledSkillSources }` | `{ settings, effective }`：按字段部分更新；校验绝对路径/存在的目录/来源标签后写入 `settings.json`，并热失效技能目录 |
 | 能力 | `catalog.skills` | `{ sessionId?, cwd? }` | `{ items: SkillSummary[], sources: SkillRootInfo[], cwd? }`（`sources` 按 rank 升序，供技能分组排序与组说明；有会话时按会话 cwd，无会话时按默认 Agent 预设的 scope 读取；未显式传 `cwd` 时用中性根 `$DSH_HOME`，不把 `dsh web` 的启动目录当项目根） |
 | | `catalog.mcp` | `{ sessionId? }` | `{ servers: [{ name, enabled, tools: [{ name, publicName, enabled }] }] }`：按 agent 的父 scope（预设层）列工具，含本会话已禁用的工具（`enabled=false`），便于重新勾选 |
-| 回收站 | `trash.list` / `trash.restore` / `trash.clear` | — / `{ ref }` / — | items / item / ok |
+| 回收站 | `trash.list` / `trash.restore` / `trash.clear` | — / `{ ref }` / — | items / item / ok：条目种类含 `prompt` / `plan` / `layer`；`layer` 条目恢复回 `layers/` |
 | 数据 | `data.purge` | `{ confirm: 'DELETE' }` | `{ ok }` |
 
 写操作在前端二次确认（`window.confirm` 或自绘确认），Host 亦校验。
@@ -437,7 +438,7 @@ HTTP 200 承载业务错误，400=非法请求，500=内部错误。所有 op �
 1. `sidebar.panellist`（id `dsh-prompt-scope`）：主界面左侧栏入口，注册图标组件；`label` 走 locale 动态求值，
    `order: 50` 排在插件(0)、自动化任务(10)、上下文洞察(20)、MCP连接器(40) 之后，「更多」之前。
 2. `main`（key `dsh-prompt-scope`）：与左侧栏 id 对应的主内容面板，展示**完整管理界面**——概览条 +
-   **提示词库 / 能力方案 / 作用域 / 技能来源 / MCP** 五页签。
+   **提示词库 / 能力方案 / 作用域 / 技能来源 / MCP / 回收站** 六页签。
 3. `plugins.bundle.config`（key `dsh-prompt-scope`）：插件卡片列表摘要；卡片页仅提示从左侧栏进入。
    「技能来源」管理补充发现的根与来源可见性。
 
@@ -496,6 +497,15 @@ UI 只用 baseline 模块：`react`、`@deepseek-ai/dsh-client-ui-primitives`（
   冻结后不再变化。
 - **会话层不提供行内编辑与清除**：唯一入口是点标题打开该会话，在「提示词与能力」浮层里改。
   在作用域页里改会话配置既别扭（要先新建会话再跑回来），也看不到该会话的真实装配效果。
+- **已删除会话留下的会话层单独归组**：DSH 没有删除会话的事件，插件在 `overview` 时用
+  `sessionQuery`（不可用时回退 `$DSH_HOME/sessions` 存档目录）对账，并把找不到对应会话的
+  会话层标为 `orphaned`。这些行不参与打开会话，收在「已删除的会话（N）」折叠区，可逐条或
+  批量清理（`session.prune`，软删除进回收站）。概览条显示待清理数量并可跳到作用域页签；
+  会话页签把正常计数与孤儿数分开显示（`+N`）。对账失败（`reconcile=unknown`）时不显示该分组，
+  宁可不清理也不误删。
+- **跨 Home 防护**：`storageDir` 自定义到 `$DSH_HOME` 之外时，数据目录可能被多个 Home 共用，
+  无法确认会话层属于当前实例；`resolveSessionPresence()` 直接返回 `known:false`（概览
+  `reconcile=unknown`），不做孤儿判定与清理。
 - 「新增作用域层」只在工作区 / 全局页签出现。会话层由插件建档，给入口只会生出无法保存的草稿。
 - 会话面板：配置读写与技能/MCP 目录按 `active` 启用（目录读的是父 scope，不依赖接管）；
   「预览真实装配」按 `bound` 启用；**编辑控件另按 `frozen` 禁用**，冻结时顶部横幅说明原因，

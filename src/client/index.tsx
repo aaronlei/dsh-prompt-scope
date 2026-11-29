@@ -4,7 +4,7 @@
  * 注册五处 UI：
  *   1. `sidebar.panellist`（id `dsh-prompt-scope`）：主界面左侧栏入口，order 50 排在 MCP连接器之后；
  *   2. `main`（key `dsh-prompt-scope`）：点击左侧栏入口后在主内容区展示完整管理界面
- *      （概览 + 提示词库 / 能力方案 / 作用域 / 技能来源 / MCP 页签）；
+ *      （概览 + 提示词库 / 能力方案 / 作用域 / 技能来源 / MCP / 回收站 页签）；
  *   3. `plugins.bundle.config`（key `dsh-prompt-scope`）：插件卡片列表摘要；卡片页只提示从左侧栏进入；
  *   4. `conversation.input.left`（id `dsh-prompt-scope`）：输入框工具条按钮，打开会话抽屉；
  *   5. `shell.overlay`（id `dsh-prompt-scope`）：会话抽屉本体（挂在 frame-wide floating layer，
@@ -29,6 +29,7 @@ import { PromptLibrary } from "./components/PromptLibrary.tsx";
 import { ScopeManager } from "./components/ScopeManager.tsx";
 import { McpSources } from "./components/McpSources.tsx";
 import { SkillSources } from "./components/SkillSources.tsx";
+import { TrashView } from "./components/TrashView.tsx";
 import { SessionOverlay, SessionTrigger } from "./components/SessionPanel.tsx";
 import { Button, ErrorNotice, failureText, useAsync } from "./components/shared.tsx";
 
@@ -36,7 +37,7 @@ import { Button, ErrorNotice, failureText, useAsync } from "./components/shared.
 const inject = ["slots", "locale", "sessions", "workspaces", "uiWorkspace"];
 
 /** 管理界面页签。 */
-type ManagementTab = "prompts" | "plans" | "scopes" | "sources" | "mcp";
+type ManagementTab = "prompts" | "plans" | "scopes" | "sources" | "mcp" | "trash";
 
 /** 页签清单（顺序即展示顺序）。 */
 const TABS: readonly { id: ManagementTab; labelKey: string; introKey: string }[] = [
@@ -45,6 +46,7 @@ const TABS: readonly { id: ManagementTab; labelKey: string; introKey: string }[]
 	{ id: "scopes", labelKey: "tab.scopes", introKey: "tab.intro.scopes" },
 	{ id: "sources", labelKey: "tab.sources", introKey: "sources.hint" },
 	{ id: "mcp", labelKey: "tab.mcp", introKey: "mcp.hint" },
+	{ id: "trash", labelKey: "tab.trash", introKey: "tab.intro.trash" },
 ];
 
 /** 列表里的一句话简介。 */
@@ -73,8 +75,16 @@ function PanelIcon(props: SlotProps): ReactNode {
 }
 
 /** 概览条：数据目录、提示词模式、只读状态与规模（来自 `overview`）。 */
-function OverviewBar(props: { t: SlotProps["t"]; data: OverviewInfo; onRefresh?: () => void; busy?: boolean }): ReactNode {
+function OverviewBar(props: {
+	t: SlotProps["t"];
+	data: OverviewInfo;
+	onRefresh?: () => void;
+	busy?: boolean;
+	onOpenScopes?: () => void;
+}): ReactNode {
 	const { t, data } = props;
+	// 只在对账成功时展示：`unknown` 表示这次读不到会话清单，不能用它提示数量。
+	const orphanCount = data.reconcile === "ok" ? (data.orphaned?.length ?? 0) : 0;
 	return (
 		<div className="dps-overview">
 			<div className="dps-overviewStats">
@@ -87,6 +97,16 @@ function OverviewBar(props: { t: SlotProps["t"]; data: OverviewInfo; onRefresh?:
 					<span className="dps-muted" title={t("settings.boundHint")}>
 						{t("settings.bound", { count: data.bound })}
 					</span>
+				)}
+				{orphanCount === 0 ? null : (
+					<Button
+						size="small"
+						variant="danger"
+						title={t("overview.orphanHint")}
+						onClick={props.onOpenScopes}
+					>
+						{t("overview.orphan", { count: orphanCount })}
+					</Button>
 				)}
 				{props.onRefresh === undefined ? null : (
 					<Button size="small" disabled={props.busy === true} onClick={props.onRefresh}>
@@ -108,7 +128,7 @@ function OverviewBar(props: { t: SlotProps["t"]; data: OverviewInfo; onRefresh?:
 	);
 }
 
-/** 完整管理界面：概览 + 五页签（主侧栏入口对应的 main 面板）。 */
+/** 完整管理界面：概览 + 六页签（主侧栏入口对应的 main 面板）。 */
 function ManagementView(props: {
 	t: SlotProps["t"];
 	sessions?: SessionsService;
@@ -135,6 +155,7 @@ function ManagementView(props: {
 						data={overviewState.data}
 						busy={overviewState.loading}
 						onRefresh={() => setRevision((value) => value + 1)}
+						onOpenScopes={() => setTab("scopes")}
 					/>
 				)
 			) : (
@@ -171,6 +192,7 @@ function ManagementView(props: {
 			) : null}
 			{tab === "sources" ? <SkillSources t={t} /> : null}
 			{tab === "mcp" ? <McpSources t={t} /> : null}
+			{tab === "trash" ? <TrashView t={t} /> : null}
 		</div>
 	);
 }

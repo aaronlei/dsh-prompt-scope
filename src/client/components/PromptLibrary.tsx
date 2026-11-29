@@ -8,9 +8,9 @@
  */
 import { useCallback, useMemo, useRef, useState } from "react";
 import type { ChangeEvent, ReactNode } from "react";
-import { prompts, trash } from "../api.ts";
+import { prompts } from "../api.ts";
 import { clonePlacement, defaultPlacement, placementFromLegacy, placementOf, placementSummary } from "../modes.ts";
-import type { PromptPatch, PromptPlacement, PromptProfile, TrashEntry, Translate } from "../types.ts";
+import type { PromptPatch, PromptPlacement, PromptProfile, Translate } from "../types.ts";
 import {
 	Button,
 	ConfirmDialog,
@@ -103,24 +103,17 @@ export function PromptLibrary(props: { t: Translate }): ReactNode {
 	const [saving, setSaving] = useState(false);
 	const [actionError, setActionError] = useState<string | undefined>(undefined);
 	const [search, setSearch] = useState("");
-	const [confirm, setConfirm] = useState<
-		{ kind: "prompt"; id: string; name: string } | { kind: "trash" } | undefined
-	>(undefined);
+	const [confirm, setConfirm] = useState<{ kind: "prompt"; id: string; name: string } | undefined>(undefined);
 	const [busy, setBusy] = useState(false);
 	const [preview, setPreview] = useState<{ id: string; name: string } | undefined>(undefined);
 	const [toast, showToast] = useToast();
 	const locked = useLocked();
 	const fileInput = useRef<HTMLInputElement | null>(null);
 
-	const load = useCallback(async (): Promise<{ prompts: PromptProfile[]; trash: TrashEntry[]; trashError?: string }> => {
+	const load = useCallback(async (): Promise<{ prompts: PromptProfile[] }> => {
 		const list = await prompts.list(true);
 		if (!list.ok) throw new Error(failureText(list, t));
-		const trashResult = await trash.list();
-		return {
-			prompts: list.items,
-			trash: trashResult.ok ? trashResult.items : [],
-			...(trashResult.ok ? {} : { trashError: failureText(trashResult, t) }),
-		};
+		return { prompts: list.items };
 	}, [t]);
 	const state = useAsync(load, [load]);
 
@@ -178,25 +171,6 @@ export function PromptLibrary(props: { t: Translate }): ReactNode {
 		showToast(t("prompt.duplicated"));
 	};
 
-	/** 从回收站恢复一条（`ref` 原样回传 Host）。 */
-	const restoreTrash = async (entry: TrashEntry): Promise<void> => {
-		const result = await callApi(trash.restore(entry.ref), (failure) => setActionError(failureText(failure, t)));
-		if (result === undefined) return;
-		state.reload();
-		showToast(t("prompt.restored"));
-	};
-
-	/** 清空回收站（不可恢复操作，先确认）。 */
-	const clearTrash = async (): Promise<void> => {
-		setBusy(true);
-		const result = await callApi(trash.clear(), (failure) => setActionError(failureText(failure, t)));
-		setBusy(false);
-		setConfirm(undefined);
-		if (result === undefined) return;
-		state.reload();
-		showToast(t("prompt.clearTrash"));
-	};
-
 	/** 导入用户选择的 JSON 文件；逐条 create，统计成功数。 */
 	const importFile = async (file: File): Promise<void> => {
 		setActionError(undefined);
@@ -243,8 +217,6 @@ export function PromptLibrary(props: { t: Translate }): ReactNode {
 	const exportAll = (): void => {
 		downloadJson("dsh-prompt-scope-prompts.json", { version: 1, prompts: active.map(serializePrompt) });
 	};
-
-	const trashEntries = state.data?.trash ?? [];
 
 	return (
 		<TabPage>
@@ -391,64 +363,17 @@ export function PromptLibrary(props: { t: Translate }): ReactNode {
 				))}
 			</ul>
 
-			<details className="dps-details">
-				<summary className="dps-summary">{t("prompt.trashCount", { count: trashEntries.length })}</summary>
-				<div className="dps-detailsBody dps-stack">
-					<div className="dps-hint">{t("prompt.trashHint")}</div>
-					{state.data?.trashError === undefined ? null : <ErrorNotice message={state.data.trashError} />}
-					{trashEntries.length === 0 ? (
-						<EmptyState title={t("prompt.trashEmpty")} />
-					) : (
-						<>
-							<ul className="dps-list">
-								{trashEntries.map((entry, index) => (
-									<li key={`${index}-${String(entry.id ?? entry.name ?? "")}`} className="dps-listItem">
-										<div className="dps-listMain">
-											<span className="dps-listName">{entry.name ?? entry.id ?? t("unnamed")}</span>
-											<span className="dps-listMeta">
-												<span className="dps-mono">{entry.kind ?? ""}</span>
-												<span>{t("prompt.trashedAt", { time: formatTime(entry.deletedAt, t) })}</span>
-											</span>
-										</div>
-										<div className="dps-listActions">
-											<Button
-												size="small"
-												onClick={() => void restoreTrash(entry)}
-												disabled={locked || entry.ref === undefined}
-												title={entry.ref === undefined ? t("unknown") : undefined}
-											>
-												{t("prompt.restore")}
-											</Button>
-										</div>
-									</li>
-								))}
-							</ul>
-							<div className="dps-rowWrap">
-								<Button variant="danger" size="small" disabled={locked} onClick={() => setConfirm({ kind: "trash" })}>
-									{t("prompt.clearTrash")}
-								</Button>
-							</div>
-						</>
-					)}
-				</div>
-			</details>
-
 			<ConfirmDialog
 				open={confirm !== undefined}
 				title={t("confirmDelete")}
-				message={confirm === undefined
-					? ""
-					: confirm.kind === "prompt"
-						? t("prompt.deleteConfirm", { name: confirm.name })
-						: t("prompt.clearTrashConfirm")}
-				confirmLabel={confirm?.kind === "trash" ? t("prompt.clearTrash") : t("delete")}
+				message={confirm === undefined ? "" : t("prompt.deleteConfirm", { name: confirm.name })}
+				confirmLabel={t("delete")}
 				cancelLabel={t("cancel")}
 				danger
 				busy={busy}
 				onCancel={() => setConfirm(undefined)}
 				onConfirm={() => {
-					if (confirm?.kind === "prompt") void deletePrompt(confirm.id);
-					else if (confirm?.kind === "trash") void clearTrash();
+					if (confirm !== undefined) void deletePrompt(confirm.id);
 				}}
 			/>
 

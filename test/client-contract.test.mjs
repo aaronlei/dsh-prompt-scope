@@ -78,11 +78,11 @@ test("client 注册: 五处槽位与注册键声明齐全", () => {
 	assert.match(clientSource, /locale:\s*NS/, "槽位未绑定 locale 命名空间");
 });
 
-test("管理页签: 统一容器与五页签介绍", () => {
-	assert.match(sharedSource, /export function TabPage\(/, "缺少五个页签共用的容器组件");
+test("管理页签: 统一容器与六页签介绍", () => {
+	assert.match(sharedSource, /export function TabPage\(/, "缺少页签共用的容器组件");
 	assert.match(clientSource, /dps-tabIntro/, "页签下方未统一渲染介绍文案");
-	assert.equal((clientSource.match(/introKey:\s*"/g) ?? []).length, 5, "并非五个页签都配置了介绍文案");
-	for (const key of ["tab.intro.prompts", "tab.intro.plans", "tab.intro.scopes", "sources.hint", "mcp.hint"]) {
+	assert.equal((clientSource.match(/introKey:\s*"/g) ?? []).length, 6, "并非六个页签都配置了介绍文案");
+	for (const key of ["tab.intro.prompts", "tab.intro.plans", "tab.intro.scopes", "sources.hint", "mcp.hint", "tab.intro.trash"]) {
 		assert.ok(localeSource.includes(`"${key}"`), `缺少介绍文案：${key}`);
 	}
 });

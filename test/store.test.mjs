@@ -440,6 +440,51 @@ test("store: listLayers 按 global→workspace→session 排序", (t) => {
 	assert.deepEqual(scopes, ["global", "workspace", "session"]);
 });
 
+test("store: moveLayerToTrash 软删除会话层并可从回收站恢复", (t) => {
+	const { store } = setup(t);
+	const snapshot = {
+		promptId: null,
+		promptAppend: "临时追加",
+		skills: { enabled: ["skill-a"], disabled: [] },
+		mcp: { servers: [], disabled: [], disabledTools: {} },
+		agentsMd: { disabled: [] },
+	};
+	store.setLayer({
+		scope: "session",
+		key: "session-orphan",
+		planId: null,
+		overrides: {},
+		snapshot,
+		frozenAt: "2026-01-01T00:00:00.000Z",
+	});
+	assert.equal(store.moveLayerToTrash("session", "session-orphan"), true, "层存在时应真正删除");
+	assert.equal(store.getLayer("session", "session-orphan"), null, "活动层文件应已移除");
+	assert.deepEqual(store.listLayers(), []);
+	const entry = store.trashList().find((item) => item.kind === "layer");
+	assert.ok(entry !== undefined, "回收站应出现层条目");
+	assert.equal(entry.id, "session-orphan");
+	assert.equal(entry.scope, "session");
+	assert.equal(entry.name, "session-orphan");
+
+	const restored = store.trashRestore(entry.ref);
+	assert.equal(restored.kind, "layer");
+	assert.equal(restored.item.key, "session-orphan");
+	const layer = store.getLayer("session", "session-orphan");
+	assert.equal(layer.frozenAt, "2026-01-01T00:00:00.000Z", "恢复后冻结标记必须保留");
+	assert.equal(layer.snapshot.promptAppend, "临时追加", "恢复后快照内容必须保留");
+	assert.equal(store.trashList().length, 0, "恢复后回收站条目应消失");
+});
+
+test("store: 同一 key 的层已存在时拒绝从回收站恢复", (t) => {
+	const { store } = setup(t);
+	store.setLayer({ scope: "session", key: "session-dup", planId: null });
+	assert.equal(store.moveLayerToTrash("session", "session-dup"), true);
+	const entry = store.trashList().find((item) => item.kind === "layer");
+	store.setLayer({ scope: "session", key: "session-dup", planId: null });
+	assertStoreError(() => store.trashRestore(entry.ref), "conflict");
+	assert.equal(store.trashList().length, 1, "恢复失败时回收站条目不能被删除");
+});
+
 test("store: 损坏的层文件读取返回 null 并告警", (t) => {
 	const { dataDir, store } = setup(t);
 	store.setLayer({ scope: "global", key: "global", planId: null });

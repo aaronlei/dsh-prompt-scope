@@ -15,6 +15,7 @@
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { zstdDecompressSync } from "node:zlib";
+import { resolveDshHome } from "@deepseek-ai/dsh-home-paths";
 import type { Context } from "@deepseek-ai/cordis";
 import type { Agent, PreStepDecision } from "@deepseek-ai/dsh-agent";
 
@@ -50,6 +51,7 @@ import {
 	type DiscoveredSkill,
 } from "./openai-skills.ts";
 import { mergeSkillSources } from "./settings.ts";
+import { resolveSessionPresence, SESSION_PRESENCE_TTL_MS, type SessionPresence } from "./session-presence.ts";
 import type {
 	EffectiveConfigRecord,
 	LayerRecord,
@@ -320,6 +322,8 @@ export class SessionRuntime {
 	 */
 	private readonly recycling = new Set<Promise<void>>();
 	private started = false;
+	/** 会话清单对账缓存；`overview` 与清理共用，避免每次刷新都扫盘。 */
+	private presenceCache: { at: number; presence: SessionPresence } | undefined;
 
 	constructor(deps: SessionRuntimeDeps) {
 		this.deps = deps;
@@ -652,6 +656,39 @@ export class SessionRuntime {
 	/** 按会话 id 取存活的 Agent；不存在表示该对话已不在运行。 */
 	liveAgentOf(sessionId: string): Agent | undefined {
 		return this.liveAgents().find((agent) => String(agent.id) === sessionId);
+	}
+
+	// ---------------------------------------------------------------------
+	// 会话存在性对账：判定孤儿会话层，与 Agent 活性无关。
+	// ---------------------------------------------------------------------
+
+	/**
+	 * 当前仍存在的会话清单。
+	 *
+	 * 会话层按 sessionId 落盘，但插件只感知 Agent 生命周期；会话被外部删除后层会留下。
+	 * 这里读取宿主会话清单（`sessionQuery` 优先、存档目录兜底）用于识别这些无主层。
+	 *
+	 * @param force - 跳过缓存；清理前强制重算，避免用过期清单误删。
+	 * @returns `known:false` 表示无法确认，调用方不得标记或清理。
+	 */
+	async sessionPresence(force = false): Promise<SessionPresence> {
+		const now = Date.now();
+		if (!force && this.presenceCache !== undefined && now - this.presenceCache.at < SESSION_PRESENCE_TTL_MS) {
+			return this.presenceCache.presence;
+		}
+		const presence = await resolveSessionPresence({
+			ctx: this.deps.ctx,
+			home: resolveDshHome(),
+			dataDir: this.deps.dataDir,
+			warn: (message) => this.deps.logger.warn(message),
+		});
+		this.presenceCache = { at: now, presence };
+		return presence;
+	}
+
+	/** 使会话清单缓存失效（清理后调用，下一次读取重新对账）。 */
+	invalidateSessionPresence(): void {
+		this.presenceCache = undefined;
 	}
 
 	// ---------------------------------------------------------------------
