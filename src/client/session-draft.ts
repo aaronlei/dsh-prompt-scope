@@ -233,26 +233,27 @@ function applyOverrides(target: Overrides, next: Overrides | undefined): void {
 }
 
 /**
- * 按「目标能力方案 + 三层覆盖」重算面板草稿。
+ * 按「目标能力方案 + 三层已保存覆盖」重算面板草稿。
  *
- * 切换能力方案时使用：保存会写入 `planId` 和未保存的覆盖项，因此预览必须同样把
- * 三层覆盖（global → workspace → session）叠加到目标方案上——下面每个控件显示的
- * 就是「点保存后会生效的样子」，用户不用先保存再回看，切回原方案也会恢复。
+ * 切换能力方案是整体选择：**未保存的字段改动不参与预览**，否则切到新方案后
+ * 技能 / MCP / AGENTS.md 仍被旧改动覆盖，看起来像「切了方案却没反应」。
+ * 会话层只叠加已保存的 `overrides`，与保存后重算快照的输入保持一致——下面每个
+ * 控件显示的就是「点保存后会生效的样子」，用户不用先保存再回看。
  *
  * @param data - 面板数据。
- * @param draft - 当前草稿；dirty 字段会作为待提交覆盖参与预览。
+ * @param draft - 当前草稿（只取 `prepareCwd` 等非配置字段）；未保存改动会被丢弃。
  * @param planId - 目标能力方案；空串表示不绑定。
- * @returns 更新后的草稿（`planId`、各控件显示值与 dirty 标记保留）。
+ * @returns 更新后的草稿（`planId`、各控件显示值；dirty 标记全部复位）。
  */
 export function previewDraft(data: PanelData, draft: PanelDraft, planId: string): PanelDraft {
 	const plan = planId === "" ? undefined : data.plans.find((candidate) => candidate.id === planId);
-	// 会话层用「保存后会提交的覆盖」：现有覆盖 + 用户未保存的改动。
+	// 只叠加已保存的三层覆盖：未保存改动属于旧方案，切换时丢弃。
 	const overrides: Overrides = {};
 	const layers = data.state.layers;
 	const byScope: Record<string, Overrides | undefined> = {
 		global: layers?.global?.overrides,
 		workspace: layers?.workspace?.overrides,
-		session: overridesOf(data, draft),
+		session: layers?.session?.overrides,
 	};
 	for (const scope of LAYER_MERGE_ORDER) applyOverrides(overrides, byScope[scope]);
 
@@ -294,5 +295,7 @@ export function previewDraft(data: PanelData, draft: PanelDraft, planId: string)
 		serverEnabled,
 		toolEnabled,
 		instructionEnabled,
+		// 切换方案即丢弃未保存的字段改动：下面显示的值就是保存后会落地的值。
+		dirty: { promptAppend: false, skills: false, mcp: false, agentsMd: false },
 	};
 }

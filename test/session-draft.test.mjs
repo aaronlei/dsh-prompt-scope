@@ -307,7 +307,7 @@ test("previewDraft: 三层覆盖叠加到目标方案（工作区追加文本 + 
 	assert.equal(preview.skillEnabled.a, false, "会话层技能覆盖优先于方案默认");
 });
 
-test("previewDraft: 保留未保存的追加文本改动", () => {
+test("previewDraft: 切换方案时丢弃未保存的字段改动", () => {
 	const data = panelData({ plans: [plan("plan-x")] });
 	const base = draftOf(data, "");
 	const draft = {
@@ -316,8 +316,55 @@ test("previewDraft: 保留未保存的追加文本改动", () => {
 		dirty: { ...base.dirty, promptAppend: true },
 	};
 	const preview = previewDraft(data, draft, "plan-x");
-	assert.equal(preview.promptAppend, "typed", "切换方案时不应丢掉未保存的追加文本");
-	assert.equal(preview.dirty.promptAppend, true);
+	assert.equal(preview.promptAppend, "", "切换方案时应回到目标方案的追加文本，旧改动不参与预览");
+	assert.equal(preview.dirty.promptAppend, false, "切换后未保存标记复位");
+});
+
+test("previewDraft: 改了技能后切换会话域方案，技能按新方案显示", () => {
+	const data = panelData({
+		plans: [
+			plan("plan-a", { skills: { enabled: ["a"], disabled: [] } }),
+			plan("plan-b", { skills: { enabled: ["b"], disabled: [] } }),
+		],
+		skills: [{ name: "a" }, { name: "b" }],
+	});
+	const base = draftOf(data, "");
+	// 先选 plan-a，再手动改技能（未保存），然后切到 plan-b。
+	const changed = {
+		...base,
+		planId: "plan-a",
+		skillEnabled: { a: false, b: true },
+		dirty: { ...base.dirty, skills: true },
+	};
+	const preview = previewDraft(data, changed, "plan-b");
+	assert.equal(preview.planId, "plan-b");
+	assert.equal(preview.skillEnabled.a, false, "plan-b 的白名单外技能应显示未启用");
+	assert.equal(preview.skillEnabled.b, true, "plan-b 的白名单内技能应显示启用");
+	assert.equal(preview.dirty.skills, false, "切换方案后旧的技能改动不应继续作为覆盖");
+});
+
+test("previewDraft: 改了 MCP 与 AGENTS.md 后切换方案，按目标方案显示", () => {
+	const data = panelData({
+		plans: [{
+			...plan("plan-off", { mcp: { servers: [], disabled: ["dw"], disabledTools: {} } }),
+			agentsMd: { disabled: ["AGENTS.md"] },
+		}],
+		servers: [{ name: "dw", tools: [{ name: "query" }] }, { name: "gh", tools: [] }],
+		instructionFiles: [{ displayPath: "AGENTS.md", absolutePath: "/repo/AGENTS.md", enabled: true }],
+	});
+	const base = draftOf(data, "");
+	const changed = {
+		...base,
+		serverEnabled: { dw: true, gh: true },
+		toolEnabled: { dw: { query: true }, gh: {} },
+		instructionEnabled: { "AGENTS.md": true },
+		dirty: { ...base.dirty, mcp: true, agentsMd: true },
+	};
+	const preview = previewDraft(data, changed, "plan-off");
+	assert.equal(preview.serverEnabled.dw, false, "方案停用 dw 应体现在预览里，不被旧改动覆盖");
+	assert.equal(preview.instructionEnabled["AGENTS.md"], false, "方案停用 AGENTS.md 应体现在预览里");
+	assert.equal(preview.dirty.mcp, false);
+	assert.equal(preview.dirty.agentsMd, false);
 });
 
 test("previewDraft: 方案级 AGENTS.md 禁用名单进入预览", () => {
