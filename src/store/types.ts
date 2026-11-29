@@ -101,6 +101,22 @@ export interface AgentsMdSelection {
 }
 
 /** 作用域层。key：global 固定 "global"；workspace=sha1(cwd) 前 16 位；session=sessionId。 */
+/**
+ * 会话层物化的完整生效配置。
+ *
+ * 与运行时 `EffectiveConfigRecord` 同形，但独立声明：存储层不应反向依赖运行时层，
+ * 且磁盘格式需要独立演进。两者的一致性由转换函数保证，测试覆盖。
+ */
+export interface LayerSnapshot {
+	/** 生效的提示词档案 id；null = 不追加。 */
+	promptId: string | null;
+	/** 临时追加文本。 */
+	promptAppend: string;
+	skills: SkillSelection;
+	mcp: McpSelection;
+	agentsMd: AgentsMdSelection;
+}
+
 export interface ScopeLayer {
 	scope: Scope;
 	key: string;
@@ -109,6 +125,24 @@ export interface ScopeLayer {
 	/** 仅 workspace 层记录原始 cwd。 */
 	cwd?: string;
 	overrides: Overrides;
+	/**
+	 * 会话层专属：建档时物化的完整生效配置。
+	 *
+	 * 存在即表示该层已定型，装配只读它、不再实时合并上层——这样工作区/全局层
+	 * 后续变更不会穿透到已有会话，系统提示词在整个会话生命周期内保持不变。
+	 * 非会话层不带此字段。
+	 */
+	snapshot?: LayerSnapshot;
+	/**
+	 * 会话层专属：是否基于某个能力方案调整而来（仅作溯源，不参与装配）。
+	 */
+	derived?: boolean;
+	/**
+	 * 会话层专属：配置冻结时刻（ISO 8601）。
+	 *
+	 * 用户在会话中发出第一条消息时写入，此后该会话配置只读。一旦写入不再撤销。
+	 */
+	frozenAt?: string;
 	updatedAt: string;
 }
 
@@ -120,6 +154,12 @@ export interface ScopeLayerInput {
 	planId: string | null;
 	cwd?: string;
 	overrides?: Overrides;
+	/** 会话层专属：物化的完整生效配置；非 session 作用域忽略。 */
+	snapshot?: LayerSnapshot;
+	/** 会话层专属：是否基于能力方案调整而来。 */
+	derived?: boolean;
+	/** 会话层专属：冻结时刻；写入后不可再由普通编辑清除。 */
+	frozenAt?: string;
 	updatedAt?: string;
 }
 

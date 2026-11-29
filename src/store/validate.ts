@@ -11,7 +11,7 @@ import { isAbsolute, resolve, sep } from "node:path";
 import type { PromptMode } from "../config.ts";
 import { placementFromLegacyMode, type PersonaAction, type PromptPlacement } from "../placement.ts";
 import { isPlainObject, workspaceKey } from "../shared.ts";
-import type { Overrides, PlanInput, PromptInput, PromptPatch, Scope, ScopeLayerInput, SkillSettingsInput, TrashKind } from "./types.ts";
+import type { LayerSnapshot, Overrides, PlanInput, PromptInput, PromptPatch, Scope, ScopeLayerInput, SkillSettingsInput, TrashKind } from "./types.ts";
 
 /** 错误码：路由层据此决定 HTTP 状态与响应体。 */
 export type StoreErrorCode = "bad-request" | "not-found" | "conflict" | "locked";
@@ -351,25 +351,89 @@ export function validateOverrides(value: unknown): Overrides {
 	return result;
 }
 
-/** 校验 layer.set 入参。 */
-export function validateLayerSetInput(value: unknown): ScopeLayerInput {
+/**
+ * 校验 layer.set 入参。
+ *
+ * @param options.allowSession - 是否允许写入会话层。用户手工写入（HTTP `layer.set`）
+ *   一律禁止；会话层只能由运行时在接管时建档，运行时内部写入传 `true`。
+ */
+export function validateLayerSetInput(value: unknown, options?: { allowSession?: boolean }): ScopeLayerInput {
 	const record = assertRecord(value, "layer");
-	assertKnownKeys(record, ["scope", "key", "planId", "overrides", "cwd"], "layer");
+	// 快照与冻结标记只允许运行时内部写入：它们是派生数据，不接受外部构造，
+	// 因此不放进用户侧的白名单，只在 allowSession 内部写入时放行。
+	const internal = options?.allowSession === true;
+	assertKnownKeys(
+		record,
+		internal
+			? ["scope", "key", "planId", "overrides", "cwd", "snapshot", "derived", "frozenAt"]
+			: ["scope", "key", "planId", "overrides", "cwd"],
+		"layer",
+	);
 	const scope = validateScope(record.scope);
+	// 会话层只能由运行时在接管时建档，用户无法手工创建（见需求 §7）。
+	if (scope === "session" && !internal) {
+		throw badRequest("会话层由插件在接管会话时自动创建，请在对应会话的能力面板中配置");
+	}
 	const normalized = normalizeLayerKey(scope, record.key, record.cwd);
-	// session 层也允许记录 cwd（运行时用于恢复会话上下文）；workspace 的 cwd 参与 key 推导。
 	const cwd = normalized.cwd
 		?? (record.cwd === undefined || record.cwd === null || record.cwd === ""
 			? undefined
 			: assertText(record.cwd, "cwd", { max: 4096, min: 1 }));
 	if (record.planId === undefined) throw badRequest("layer.planId 必须显式提供（可为 null）");
 	const planId = record.planId === null ? null : assertSlug(record.planId, "layer.planId");
+	// 快照与冻结只属于会话层，其他作用域携带一律忽略，避免把派生数据写进全局/工作区层。
+	const sessionOnly = scope === "session";
+	const snapshot = internal && sessionOnly && record.snapshot !== undefined
+		? validateLayerSnapshot(record.snapshot)
+		: undefined;
+	const frozenAt = internal && sessionOnly && record.frozenAt !== undefined
+		? assertText(record.frozenAt, "layer.frozenAt", { max: 64, min: 1 })
+		: undefined;
+	const derived = internal && sessionOnly && record.derived !== undefined
+		? assertBoolean(record.derived, "layer.derived")
+		: undefined;
 	return {
 		scope,
 		key: normalized.key,
 		planId,
 		...(cwd !== undefined ? { cwd } : {}),
 		overrides: validateOverrides(record.overrides),
+		...(snapshot !== undefined ? { snapshot } : {}),
+		...(frozenAt !== undefined ? { frozenAt } : {}),
+		...(derived !== undefined ? { derived } : {}),
+	};
+}
+
+/**
+ * 校验会话层快照。
+ *
+ * 快照由运行时从合并结果生成，不来自 HTTP 入参，因此这里只做形态校验，
+ * 供读取磁盘文件时防守损坏数据。
+ */
+export function validateLayerSnapshot(value: unknown): LayerSnapshot {
+	const record = assertRecord(value, "snapshot");
+	assertKnownKeys(record, ["promptId", "promptAppend", "skills", "mcp", "agentsMd"], "snapshot");
+	const skills = validateSkillOverride(record.skills ?? {}, "snapshot.skills");
+	const mcp = validateMcpOverride(record.mcp ?? {}, "snapshot.mcp");
+	const agentsMd = record.agentsMd === undefined ? {} : assertRecord(record.agentsMd, "snapshot.agentsMd");
+	return {
+		promptId: record.promptId === null ? null : assertSlug(record.promptId, "snapshot.promptId"),
+		promptAppend: record.promptAppend === undefined || record.promptAppend === null
+			? ""
+			: assertText(record.promptAppend, "snapshot.promptAppend", { max: LIMITS.promptAppend }),
+		// 快照是完整配置：未提供的子字段按「全启用」补齐，不留 undefined。
+		skills: { enabled: skills.enabled ?? [], disabled: skills.disabled ?? [] },
+		mcp: {
+			servers: mcp.servers ?? [],
+			...(mcp.disabled !== undefined ? { disabled: mcp.disabled } : {}),
+			disabledTools: mcp.disabledTools ?? {},
+			...(mcp.knownTools !== undefined ? { knownTools: mcp.knownTools } : {}),
+		},
+		agentsMd: {
+			disabled: agentsMd.disabled === undefined
+				? []
+				: normalizeStringList(agentsMd.disabled, "snapshot.agentsMd.disabled"),
+		},
 	};
 }
 

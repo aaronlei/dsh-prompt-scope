@@ -42,14 +42,34 @@ function fakeAgent(sessionId) {
  *
  * @param agents - 存活 Agent 列表（宿主注册表口径）。
  * @param boundIds - 其中已被接管的会话 id。
+ * @param staleBoundIds - 已登记绑定但已不在存活集合里的会话 id，模拟宿主先删
+ *   注册表、`agent/disposed` 尚未送达的窗口。
+ * @param frozenIds - 已冻结（用户已发过消息）的会话 id。
  */
-function fakeRuntime(agents, boundIds) {
+function fakeRuntime(agents, boundIds, staleBoundIds = [], frozenIds = []) {
 	const bound = new Set(boundIds);
+	const frozen = new Set(frozenIds);
+	const calls = [];
 	return {
+		calls,
 		liveAgents: () => agents,
 		liveAgentOf: (sessionId) => agents.find((agent) => agent.id === sessionId),
 		isBound: (agent) => bound.has(agent.id),
-		boundSessionIds: () => agents.filter((agent) => bound.has(agent.id)).map((agent) => agent.id),
+		isFrozen: (sessionId) => frozen.has(sessionId),
+		boundSessionIds: () => [...bound, ...staleBoundIds],
+		setSessionLayer: (agent, planId, overrides) => {
+			calls.push(["setSessionLayer", agent.id, planId, overrides]);
+			return { scope: "session", key: agent.id, planId, overrides, updatedAt: "" };
+		},
+		refreshSnapshot: (agent, planId, derived) => {
+			calls.push(["refreshSnapshot", agent.id, planId, derived]);
+		},
+		refreshSession: (sessionId) => {
+			calls.push(["refreshSession", sessionId]);
+		},
+		notifyClientSkillCatalog: (sessionId, planId) => {
+			calls.push(["notifyClientSkillCatalog", sessionId, planId]);
+		},
 		effective: (agent) => ({
 			cwd: agent.session.header.cwd,
 			prompt: undefined,
@@ -99,6 +119,15 @@ test("overview: agents 取自宿主存活集合，bound 为其中已接管数量
 		[["session-a", true], ["session-b", false]],
 		"每个存活会话都要标注自己是否已被接管",
 	);
+});
+
+test("overview: bound 与存活集合求交，已结束会话的残留绑定不计入", () => {
+	// 宿主先删注册表再派发 agent/disposed：此刻 bindings 里还有 session-a，
+	// 但它已不在存活集合。直接数 bindings 会让「已接管」短暂超过「运行中」。
+	const call = setupOps(fakeRuntime([fakeAgent("session-b")], [], ["session-a"]));
+	const result = call("overview");
+	assert.equal(result.agents.length, 1, "只剩 session-b 存活");
+	assert.equal(result.bound, 0, "残留绑定不得计入 bound，否则会超过运行中会话数");
 });
 
 test("session.agents: 逐项给出 bound，未接管也照常列出", () => {
@@ -164,4 +193,41 @@ test("preview.prompt: 草稿预览参数必须搭配 sessionId", async () => {
 		(error) => error instanceof OpError && error.code === "bad-request",
 		"没有 sessionId 时草稿预览应返回 bad-request",
 	);
+});
+
+test("session.set: 冻结后拒绝修改，提示新建会话", async () => {
+	const call = setupOps(fakeRuntime([fakeAgent("session-a")], ["session-a"], [], ["session-a"]));
+	await assert.rejects(
+		() => call("session.set", { sessionId: "session-a", planId: null }),
+		(error) => error instanceof OpError && error.code === "locked",
+		"已开始对话的会话不得再修改配置",
+	);
+});
+
+test("session.set: 冻结前允许修改，且写后重算快照", async () => {
+	const runtime = fakeRuntime([fakeAgent("session-a")], ["session-a"]);
+	const call = setupOps(runtime);
+	const result = await call("session.set", { sessionId: "session-a", planId: null });
+	assert.ok(result.layer !== undefined, "冻结前应正常写入");
+	const order = runtime.calls.map((entry) => entry[0]);
+	assert.ok(
+		order.indexOf("refreshSnapshot") > order.indexOf("setSessionLayer"),
+		"写层之后必须重算快照，否则装配仍读旧值、用户的操作等于没生效",
+	);
+});
+
+test("session.reset: 冻结后拒绝恢复默认", () => {
+	const call = setupOps(fakeRuntime([], [], [], ["session-a"]));
+	assert.throws(
+		() => call("session.reset", { sessionId: "session-a" }),
+		(error) => error instanceof OpError && error.code === "locked",
+		"允许重置等于允许绕过冻结",
+	);
+});
+
+test("session.state: 冻结与会话活性无关，不存活时也返回 frozen", () => {
+	const call = setupOps(fakeRuntime([], [], [], ["session-done"]));
+	const result = call("session.state", { sessionId: "session-done" });
+	assert.equal(result.active, false);
+	assert.equal(result.frozen, true, "会话已结束，但冻结状态必须保留");
 });

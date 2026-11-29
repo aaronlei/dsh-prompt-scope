@@ -98,11 +98,45 @@ test("作用域列表: 标签切换、会话标题、紧凑行与分页", () => 
 	assert.match(scopeSource, /workspaceByPath\.get\(/, "工作区层未匹配宿主工作区");
 	assert.match(scopeSource, /openWorkspaceFor\(workspace\.workspaceId\)/, "工作区层未接入打开工作区回调");
 	assert.match(scopeSource, /boundSessionIds\.has\(key\)/, "未标记已接管会话");
-	assert.match(scopeSource, /activeSessionIds\.has\(key\)/, "未标记存活但未接管的会话");
-	// 接管不落盘：已接管但没有层文件的会话必须补成行，否则列表条数与概览接管数对不上。
-	assert.match(scopeSource, /kind:\s*"live"/, "未把运行中但未保存配置的会话并入列表");
-	assert.match(scopeSource, /dps-scopeRowLive/, "未区分未保存配置的会话行");
-	assert.match(scopeSource, /emptyDraftOfSession\(key\)/, "未保存配置的会话无法直接建草稿");
+	// 接管状态只有持续超阈值才算故障：瞬时未接管是宿主串行派发的正常时序。
+	assert.match(scopeSource, /liveOnlySessionIds\.has\(key\)/, "未标记持续未接管的会话");
+	assert.match(scopeSource, /useStaleLiveOnly/, "缺少持续未接管的阈值判定");
+	assert.match(scopeSource, /TAKEOVER_FAILURE_MS/, "未定义接管失败阈值");
+	// 会话层由插件建档；建档失败时仍要有兜底行，不能让已接管会话从列表消失。
+	assert.match(scopeSource, /kind:\s*"live"/, "未把建档失败的已接管会话并入列表");
+	assert.match(scopeSource, /dps-scopeRowLive/, "未区分无层文件的会话行");
+	// 会话层不能手工新建：作用域下拉只给 workspace/global。
+	assert.match(scopeSource, /CREATABLE_SCOPES/, "未限定可新建的作用域");
+	assert.doesNotMatch(
+		scopeSource,
+		/SCOPE_ORDER\.map\(\s*\(scope\)\s*=>\s*\(\s*<option/,
+		"作用域下拉仍在用包含 session 的全量列表",
+	);
+	assert.doesNotMatch(scopeSource, /scope\.knownSessions/, "「已知会话」选择器应已移除");
+
+	// 回归：「建档失败」徽标只能出现在无层文件的行（live 兜底行）。
+	// 判据必须是 layer === undefined，写成 live === undefined 会让所有正常行都误报。
+	assert.doesNotMatch(
+		scopeSource,
+		/live === undefined \? null : \(\s*<span className="dps-scopeBadge"/,
+		"「建档失败」徽标判据写反：应以 layer === undefined 为准",
+	);
+	assert.match(scopeSource, /layer === undefined \? \(\s*<span className="dps-scopeBadge"/, "缺少以 layer 为准的建档失败徽标");
+
+	// 会话层不再提供行内编辑/清除：唯一入口是打开会话，在「提示词与能力」浮层里改。
+	assert.match(scopeSource, /scope === "session" \? null :/, "会话行仍提供行内编辑按钮");
+	assert.doesNotMatch(scopeSource, /emptyDraftOfSession/, "会话行内建草稿的入口应已移除");
+	// 工作区/全局层仍需要编辑与清除。
+	assert.match(scopeSource, /\{t\("edit"\)\}/, "工作区/全局层的编辑按钮丢失");
+
+	// 列表按更新时间倒序：后端按 key 字典序返回，会话 key 是随机 UUID，对用户无意义。
+	assert.match(scopeSource, /updatedDesc/, "缺少按更新时间排序的比较函数");
+	assert.match(scopeSource, /right\.updatedAt\.localeCompare\(left\.updatedAt\)/, "排序方向不是倒序");
+	// 时间列必须标清楚含义：它是配置写入时间，不是会话最近对话时间（易误读）。
+	assert.match(scopeSource, /scope\.configUpdatedAt/, "会话行未标注时间为「配置更新于」");
+	assert.match(scopeSource, /scope\.configUpdatedAtHint/, "缺少配置更新时间与对话时间的区分说明");
+	// sort 必须跟在 filter 之后：filter 返回新数组，原地排序才不会污染 data.layers。
+	assert.match(scopeSource, /\.filter\([\s\S]{0,80}?\)\s*\n?\s*\.sort\(updatedDesc\)/, "sort 未跟在 filter 之后，可能原地修改原始层列表");
 });
 
 test("client 注册: 数据访问只走 postOp(/api/prompt-scope)", () => {

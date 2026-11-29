@@ -78,6 +78,7 @@ function fakeRuntime(syncCalls) {
 		promptById: (id) => store.getPrompt(id),
 	};
 	// 把需要互相调用的原型方法挂到同一个对象上，让 `this` 一致。
+	runtime.readLayer = SessionRuntime.prototype.readLayer;
 	runtime.effectiveWith = SessionRuntime.prototype.effectiveWith;
 	runtime.effective = SessionRuntime.prototype.effective;
 	runtime.renderSegments = SessionRuntime.prototype.renderSegments;

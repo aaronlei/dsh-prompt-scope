@@ -106,6 +106,10 @@ export function registerStoreOps(registry: OpRegistry, deps: StoreOpDeps): void 
 			const input = argsOf(args, ["scope", "key"], "layer.clear");
 			const scope = validateScope(input.scope);
 			const { key } = normalizeLayerKey(scope, input.key);
+			// 会话层由运行时管理：清除等于绕过冻结与建档约定，用户侧一律拒绝。
+			if (scope === "session") {
+				throw new StoreError("bad-request", "会话层由插件自动管理，不能在作用域面板中清除；如需恢复默认，请在对应会话中操作");
+			}
 			store.clearLayer(scope, key);
 			return { ok: true };
 		},

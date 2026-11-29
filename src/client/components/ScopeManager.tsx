@@ -45,6 +45,76 @@ import {
 /** 作用域下拉与列表分组的顺序：由具体到通用。 */
 const SCOPE_ORDER: ScopeKind[] = ["session", "workspace", "global"];
 
+/**
+ * 「新增作用域层」可选的作用域。
+ *
+ * 会话层不在此列：它由插件在接管会话时自动建档，用户只在对应会话的能力面板中配置。
+ * 允许在这里手工建会话层会造出没有对应会话的孤儿层，也让同一份配置有两个入口。
+ */
+const CREATABLE_SCOPES: ScopeKind[] = ["workspace", "global"];
+
+/**
+ * 判定为「接管失败」所需的持续时长。
+ *
+ * 瞬时未接管是正常时序：宿主先写注册表、再串行派发 `agent/created`，
+ * 排在前面的监听器可能 await 落盘，窗口可达数百毫秒。持续超过该阈值仍未被接管，
+ * 才说明装配失败或补绑空转，值得在界面上告警。
+ */
+const TAKEOVER_FAILURE_MS = 3000;
+
+/**
+ * 跟踪「运行中但未接管」持续超阈值的会话。
+ *
+ * 正常窗口只有几百毫秒，因此短时间内出现不算故障、不打扰用户；
+ * 只有跨过一次刷新仍然未接管，才判定为异常。
+ *
+ * @param activeIds - 宿主注册表里的存活会话。
+ * @param boundIds - 已被本插件接管的会话。
+ * @returns 确认接管失败的会话 id。
+ */
+function useStaleLiveOnly(activeIds: ReadonlySet<string>, boundIds: ReadonlySet<string>): ReadonlySet<string> {
+	const sinceRef = useRef(new Map<string, number>());
+	const [stale, setStale] = useState<ReadonlySet<string>>(() => new Set());
+	// 用内容签名比较而不是对象引用：父组件每次渲染都可能传入新 Set，
+	// 以引用做依赖会让定时器被反复清掉重建，阈值永远跨不过去、告警永远不出现。
+	const signature = useMemo(
+		() => `${[...activeIds].sort().join(",")}|${[...boundIds].sort().join(",")}`,
+		[activeIds, boundIds],
+	);
+
+	useEffect(() => {
+		const since = sinceRef.current;
+		const now = Date.now();
+		for (const id of activeIds) {
+			if (boundIds.has(id)) {
+				since.delete(id);
+				continue;
+			}
+			if (!since.has(id)) since.set(id, now);
+		}
+		// 会话已结束或已被接管：清理记录，避免陈旧条目影响下次判定。
+		for (const id of [...since.keys()]) {
+			if (!activeIds.has(id) || boundIds.has(id)) since.delete(id);
+		}
+		const deadline = Date.now() - TAKEOVER_FAILURE_MS;
+		const settle = (): void => {
+			const next = new Set<string>();
+			for (const [id, at] of since) {
+				if (at <= deadline) next.add(id);
+			}
+			setStale(next);
+		};
+		// 已跨过阈值的条目直接确认，不必再等一个计时周期。
+		settle();
+		if (since.size === 0) return undefined;
+		const timer = setTimeout(settle, TAKEOVER_FAILURE_MS);
+		return () => clearTimeout(timer);
+		// 依赖内容签名而非 Set 引用，签名不变时定时器不会被无谓重置。
+	}, [signature]);
+
+	return stale;
+}
+
 /** 分组说明文案。 */
 const GROUP_HINT_KEY: Record<ScopeKind, string> = {
 	session: "scope.group.sessionHint",
@@ -174,18 +244,6 @@ function draftOfLayer(layer: ScopeLayer): LayerDraft {
 	};
 }
 
-/** 为运行中会话新建草稿：预填 sessionId，其余为空。 */
-function emptyDraftOfSession(sessionId: string): LayerDraft {
-	return {
-		scope: "session",
-		key: sessionId,
-		cwd: "",
-		planId: "",
-		promptAppend: "",
-		overridesText: "",
-	};
-}
-
 /** 新建草稿。 */
 function emptyDraft(scope: ScopeKind): LayerDraft {
 	return {
@@ -262,6 +320,7 @@ export function ScopeManager(props: {
 		() => new Set(agents.filter((agent) => agent.bound === true).map((agent) => agent.sessionId)),
 		[agents],
 	);
+	const liveOnlySessionIds = useStaleLiveOnly(activeSessionIds, boundSessionIds);
 	const titleOfSession = useCallback(
 		(id: string): string => sessionTitles.get(id) ?? id,
 		[sessionTitles],
@@ -345,8 +404,9 @@ export function ScopeManager(props: {
 	};
 
 	const layerItems = data?.layers ?? EMPTY_LAYERS;
-	// 接管只在内存建通道、不落盘：已接管的会话可能没有任何层文件。会话页签把这些会话
-	// 补成虚线行，列表条数因此与概览的接管数一致；它们要等用户保存后才产生配置文件。
+	// 接管即建档，正常情况下每个已接管会话都有层文件，这里不会有补行。
+	// 保留这段兜底是为了覆盖建档失败的会话（例如磁盘只读）：它们已被接管却不该
+	// 从列表中消失，否则用户既看不到状态也无从排查。
 	const liveRows = useMemo<ScopeRow[]>(() => {
 		const configured = new Set(layerItems.filter((layer) => layer.scope === "session").map((layer) => layer.key));
 		return agents
@@ -357,15 +417,24 @@ export function ScopeManager(props: {
 	for (const layer of layerItems) counts[layer.scope] += 1;
 	counts.session += liveRows.length;
 	const activeScope = scopeTab;
+	// 列表按更新时间倒序：后端的 key 字典序对用户没有意义（会话 key 是随机 UUID，
+	// 与使用顺序无关），用户想找的是"最近动过的那个"。
+	// Host 仍按作用域 + key 返回，排序放在这里，避免影响其他消费方。
+	const updatedDesc = (left: ScopeLayer, right: ScopeLayer): number =>
+		right.updatedAt.localeCompare(left.updatedAt) || right.key.localeCompare(left.key);
+	// filter 已返回新数组，可安全原地排序；liveRows 置顶是因为它代表"建档失败"的异常行，
+	// 这类行没有 updatedAt，混进时间序里反而会被埋没。
 	const activeRows: ScopeRow[] = activeScope === "session"
 		? [
 			...liveRows,
 			...layerItems
 				.filter((layer) => layer.scope === "session")
+				.sort(updatedDesc)
 				.map((layer): ScopeRow => ({ kind: "layer", layer })),
 		]
 		: layerItems
 			.filter((layer) => layer.scope === activeScope)
+			.sort(updatedDesc)
 			.map((layer): ScopeRow => ({ kind: "layer", layer }));
 	const totalRows = layerItems.length + liveRows.length;
 	const totalPages = Math.max(1, Math.ceil(activeRows.length / pageSize));
@@ -399,17 +468,22 @@ export function ScopeManager(props: {
 		<TabPage>
 			<div className="dps-rowWrap">
 				<span className="dps-muted dps-grow">{t("scope.priority")}</span>
-				<Button
-					variant="primary"
-					disabled={locked}
-					title={locked ? t("session.locked") : undefined}
-					onClick={() => {
-						setActionError(undefined);
-						setDraft(emptyDraft(activeScope));
-					}}
-				>
-					{t("scope.newLayer")}
-				</Button>
+				{/* 会话层不能手工新建：它由插件在接管会话时自动建档，
+				    用户只能在对应会话的「提示词与能力」浮层里配置。
+				    在这里给一个新增按钮只会生出一份无法保存的草稿。 */}
+				{activeScope === "session" ? null : (
+					<Button
+						variant="primary"
+						disabled={locked}
+						title={locked ? t("session.locked") : undefined}
+						onClick={() => {
+							setActionError(undefined);
+							setDraft(emptyDraft(activeScope));
+						}}
+					>
+						{t("scope.newLayer")}
+					</Button>
+				)}
 			</div>
 
 			{locked ? <div className="dps-notice dps-noticeWarn">{t("session.locked")}</div> : null}
@@ -436,7 +510,7 @@ export function ScopeManager(props: {
 						<div className="dps-fieldRow">
 							<Field label={t("scope.scope")}>
 								<Select value={draft.scope} onChange={(next) => changeScope(next as ScopeKind)}>
-									{SCOPE_ORDER.map((scope) => (
+									{CREATABLE_SCOPES.map((scope) => (
 										<option key={scope} value={scope}>{t(SCOPE_LABEL_KEY[scope])}</option>
 									))}
 								</Select>
@@ -472,28 +546,7 @@ export function ScopeManager(props: {
 									<TextInput value={draft.key} onChange={(key) => patchDraft({ key })} placeholder="sha1(cwd) 前 16 位" />
 								</Field>
 							</>
-						) : (
-							<>
-								<Field label={t("scope.knownSessions")}>
-									<div className="dps-rowWrap">
-										{(data?.agents ?? []).length === 0 ? <span className="dps-muted">{t("empty")}</span> : null}
-										{(data?.agents ?? []).map((agent) => (
-											<Button
-												key={agent.sessionId}
-												size="small"
-												onClick={() => patchDraft({ key: agent.sessionId })}
-												title={titleOfSession(agent.sessionId)}
-											>
-												{titleOfSession(agent.sessionId)}
-											</Button>
-										))}
-									</div>
-								</Field>
-								<Field label={t("scope.key")} hint={t("scope.sessionKeyHint")}>
-									<TextInput value={draft.key} onChange={(key) => patchDraft({ key })} />
-								</Field>
-							</>
-						)}
+						) : null}
 
 						<Field label={t("scope.promptAppend")}>
 							<TextArea
@@ -531,7 +584,12 @@ export function ScopeManager(props: {
 								role="tab"
 								aria-selected={activeScope === scope}
 								className={activeScope === scope ? "dps-scopeTab dps-scopeTabActive" : "dps-scopeTab"}
-								onClick={() => setScopeTab(scope)}
+								onClick={() => {
+									setScopeTab(scope);
+									// 切页签时丢弃编辑草稿：会话页签没有行内编辑入口，
+									// 留着上一个页签的草稿会让编辑面板看起来是在改会话层。
+									setDraft(null);
+								}}
 							>
 								{t(SCOPE_LABEL_KEY[scope])}
 								<span className="dps-scopeTabCount">{counts[scope]}</span>
@@ -562,7 +620,10 @@ export function ScopeManager(props: {
 										? t("scope.planNone")
 										: planNames.get(layer.planId) ?? layer.planId;
 									const bound = scope === "session" && boundSessionIds.has(key);
-									const liveOnly = scope === "session" && !bound && activeSessionIds.has(key);
+									// 只有持续未接管才告警：瞬时窗口是宿主串行派发的正常时序。
+									const liveOnly = scope === "session" && !bound && liveOnlySessionIds.has(key);
+									// 会话已开始对话后配置定型，行内不再提供编辑与清除。
+									const frozenRow = scope === "session" && layer?.frozenAt !== undefined;
 									return (
 										<article className={layer === undefined ? "dps-scopeRow dps-scopeRowLive" : "dps-scopeRow"} key={`${scope}-${key}`}>
 											<div className="dps-scopeRowLine">
@@ -588,22 +649,26 @@ export function ScopeManager(props: {
 															{t("scope.liveOnly")}
 														</span>
 													) : null}
-													{live === undefined ? null : (
+													{layer === undefined ? (
 														<span className="dps-scopeBadge" title={t("scope.notSavedHint")}>{t("scope.notSaved")}</span>
-													)}
+													) : null}
 												</div>
 												<div className="dps-scopeRowActions">
-													<Button
-														size="tiny"
-														title={live === undefined ? undefined : t("scope.notSavedHint")}
-														onClick={() => {
-															setActionError(undefined);
-															setDraft(layer === undefined ? emptyDraftOfSession(key) : draftOfLayer(layer));
-														}}
-													>
-														{live === undefined ? t("edit") : t("scope.configSession")}
-													</Button>
-													{layer === undefined ? null : (
+													{/* 会话层不提供行内编辑：唯一入口是打开该会话，在「提示词与能力」浮层里改。
+													    在这里改会话配置既别扭（要先新建会话再跑回来），
+													    也无法在改之前看到该会话的真实装配效果。 */}
+													{scope === "session" ? null : (
+														<Button
+															size="tiny"
+															onClick={() => {
+																setActionError(undefined);
+																setDraft(draftOfLayer(layer!));
+															}}
+														>
+															{t("edit")}
+														</Button>
+													)}
+													{layer === undefined || scope === "session" ? null : (
 														<Button
 															size="tiny"
 															variant="danger"
@@ -621,8 +686,12 @@ export function ScopeManager(props: {
 												<span className={layer === undefined || layer.planId === null ? "dps-scopePlan dps-scopePlanNone" : "dps-scopePlan"}>
 													{planLabel}
 												</span>
-												<span className="dps-scopeTime">
-													{layer === undefined ? t("scope.notSaved") : formatTime(layer.updatedAt, t)}
+												<span className="dps-scopeTime" title={scope === "session" ? t("scope.configUpdatedAtHint") : undefined}>
+													{layer === undefined
+														? t("scope.notSaved")
+														: scope === "session"
+															? t("scope.configUpdatedAt", { time: formatTime(layer.updatedAt, t) })
+															: formatTime(layer.updatedAt, t)}
 												</span>
 											</div>
 										</article>

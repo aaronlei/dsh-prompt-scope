@@ -139,19 +139,24 @@ export function registerRuntimeOps(registry: OpRegistry, deps: RuntimeOpDeps): v
 	};
 
 	// 活性来自宿主注册表，接管来自 bindings：两者分别返回，不合并成单一布尔。
-	registry.register("overview", () => ({
-		plugin: "dsh-prompt-scope",
-		dataDir: deps.dataDir,
-		locked: config.locked,
-		promptMode: config.promptMode,
-		agents: runtime.liveAgents().map((agent) => ({
-			sessionId: String(agent.id),
-			cwd: runtime.cwdOf(agent),
-			bound: runtime.isBound(agent),
-		})),
-		bound: runtime.boundSessionIds().length,
-		layers: store.listLayers(),
-	}));
+	registry.register("overview", () => {
+		const agents = runtime.liveAgents();
+		return {
+			plugin: "dsh-prompt-scope",
+			dataDir: deps.dataDir,
+			locked: config.locked,
+			promptMode: config.promptMode,
+			agents: agents.map((agent) => ({
+				sessionId: String(agent.id),
+				cwd: runtime.cwdOf(agent),
+				bound: runtime.isBound(agent),
+			})),
+			// 与存活集合求交：宿主先删注册表再派发 agent/disposed，期间 bindings 还没减，
+			// 直接数 bindings 会让「已接管」短暂超过「运行中」。
+			bound: agents.filter((agent) => runtime.isBound(agent)).length,
+			layers: store.listLayers(),
+		};
+	});
 
 	registry.register("session.agents", () => ({
 		items: runtime.liveAgents().map((agent) => {
@@ -167,12 +172,15 @@ export function registerRuntimeOps(registry: OpRegistry, deps: RuntimeOpDeps): v
 
 	registry.register("session.state", (args) => {
 		const sessionId = readSessionId(args);
+		// 冻结是会话层属性，与活性无关：会话结束、插件重启后仍然有效。
+		const frozen = runtime.isFrozen(sessionId);
 		const agent = runtime.liveAgentOf(sessionId);
 		if (agent === undefined) {
 			const cwd = readString(args, "cwd", { max: 4096 });
 			return {
 				active: false,
 				bound: false,
+				frozen,
 				layers: layersOfSession(store, sessionId, cwd),
 			};
 		}
@@ -180,6 +188,7 @@ export function registerRuntimeOps(registry: OpRegistry, deps: RuntimeOpDeps): v
 		return {
 			active: true,
 			bound: runtime.isBound(agent),
+			frozen,
 			sessionId,
 			cwd: effective.cwd,
 			prompt: effective.prompt ?? null,
@@ -191,6 +200,11 @@ export function registerRuntimeOps(registry: OpRegistry, deps: RuntimeOpDeps): v
 	registry.register("session.set", async (args) => {
 		assertWritable();
 		const sessionId = readSessionId(args);
+		// 配置在会话开始（用户发出第一条消息）后冻结，此后只能预览不能修改：
+		// 中途改任何能力项都会改变系统提示词，使该会话的全部前缀缓存失效。
+		if (runtime.isFrozen(sessionId)) {
+			throw new OpError("locked", "本会话已开始对话，配置已锁定，不能再修改。如需不同配置，请新建会话。");
+		}
 		// null = 显式不使用能力方案；undefined = 本次不改动（同样落到 null）。
 		const planId = args.planId === null || args.planId === undefined
 			? null
@@ -204,6 +218,9 @@ export function registerRuntimeOps(registry: OpRegistry, deps: RuntimeOpDeps): v
 		const agent = runtime.liveAgentOf(sessionId);
 		if (agent !== undefined) {
 			const layer = runtime.setSessionLayer(agent, planId, overrides);
+			// 改了配置必须同步重算快照：快照是该会话生效配置的唯一权威副本，
+			// 不刷新则装配仍读旧值，用户的操作等于没生效。
+			runtime.refreshSnapshot(agent, planId, planId !== null && Object.keys(overrides).length > 0);
 			runtime.refreshSession(sessionId);
 			const effective = runtime.effective(agent).config;
 			// 浏览器端按会话缓存技能目录；保存后主动失效，避免 `/` 菜单继续展示旧名单。
@@ -211,13 +228,9 @@ export function registerRuntimeOps(registry: OpRegistry, deps: RuntimeOpDeps): v
 			return { layer, effective };
 		}
 		const cwd = readString(args, "cwd", { max: 4096 });
-		const layer = store.setLayer({
-			scope: "session",
-			key: sessionId,
-			planId,
-			...(cwd !== undefined ? { cwd } : {}),
-			overrides,
-		});
+		// 未运行的会话同样要带快照落盘：层一旦存在，装配就只读快照，
+		// 缺快照会等到下次接管才按当时的上层配置补齐，可能已不是保存时的值。
+		const layer = runtime.setSessionLayerOffline(sessionId, planId, overrides, cwd);
 		runtime.notifyClientSkillCatalog(sessionId, planId);
 		return { layer };
 	});
@@ -225,6 +238,10 @@ export function registerRuntimeOps(registry: OpRegistry, deps: RuntimeOpDeps): v
 	registry.register("session.reset", (args) => {
 		assertWritable();
 		const sessionId = readSessionId(args);
+		// 冻结不可逆：允许重置等于允许绕过冻结，原则失效（见需求 §2.5）。
+		if (runtime.isFrozen(sessionId)) {
+			throw new OpError("locked", "本会话已开始对话，配置已锁定，不能恢复默认。如需不同配置，请新建会话。");
+		}
 		// 清层与活性无关：会话已结束时也要能清掉历史层（store 是唯一数据源）。
 		store.clearLayer("session", sessionId);
 		runtime.refreshSession(sessionId);

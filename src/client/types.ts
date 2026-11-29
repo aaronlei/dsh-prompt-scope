@@ -206,6 +206,8 @@ export interface ScopeLayer {
 	/** workspace 层记录的原始 cwd。 */
 	cwd?: string;
 	overrides: Overrides;
+	/** 会话层专属：配置已定型的时刻；存在即表示该会话已开始对话、只读。 */
+	frozenAt?: string;
 	updatedAt: string;
 }
 
@@ -404,14 +406,20 @@ export interface PreparedSelection {
 /**
  * `session.state` 返回。
  *
- * `active`（宿主是否有存活 Agent）与 `bound`（本插件是否已接管）是两个维度：
- * 存活即有 `effective`；只有接管后覆盖才真正生效，且真实装配预览可用。
+ * 三个独立维度：
+ * - `active`：宿主是否有存活 Agent；
+ * - `bound`：本插件是否已接管（会话级覆盖已安装，真实装配预览可用）；
+ * - `frozen`：会话是否已开始对话（配置定型、此后只读）。
+ *
+ * `frozen` 与会话是否在运行无关：会话结束、插件重启后仍然有效。
  */
 export interface SessionStateResult {
 	/** 会话是否还有存活的 Agent。 */
 	active?: boolean;
 	/** 本插件是否已接管该会话（会话级覆盖已安装）。 */
 	bound?: boolean;
+	/** 本会话是否已开始对话、配置是否已锁定。 */
+	frozen?: boolean;
 	/** 三层作用域（按具体程度排列）。 */
 	layers?: {
 		session?: ScopeLayer;

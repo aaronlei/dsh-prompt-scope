@@ -38,6 +38,7 @@ import {
 	resolveWithin,
 	StoreError,
 	validateLayerSetInput,
+	validateLayerSnapshot,
 	validatePlanInput,
 	validatePromptInput,
 	validatePromptPatch,
@@ -139,12 +140,25 @@ function isPlan(value: unknown): value is Plan {
 
 function isScopeLayer(value: unknown): value is ScopeLayer {
 	if (!isPlainObject(value)) return false;
-	return (value.scope === "global" || value.scope === "workspace" || value.scope === "session")
-		&& typeof value.key === "string"
-		&& (value.planId === null || typeof value.planId === "string")
-		&& (value.cwd === undefined || typeof value.cwd === "string")
-		&& isPlainObject(value.overrides)
-		&& typeof value.updatedAt === "string";
+	if (!(value.scope === "global" || value.scope === "workspace" || value.scope === "session")) return false;
+	if (typeof value.key !== "string") return false;
+	if (!(value.planId === null || typeof value.planId === "string")) return false;
+	if (!(value.cwd === undefined || typeof value.cwd === "string")) return false;
+	if (!isPlainObject(value.overrides)) return false;
+	if (typeof value.updatedAt !== "string") return false;
+	// 会话层快照字段：旧文件没有，缺失合法；存在时必须是正确形态。
+	if (value.derived !== undefined && typeof value.derived !== "boolean") return false;
+	if (value.frozenAt !== undefined && typeof value.frozenAt !== "string") return false;
+	if (value.snapshot !== undefined) {
+		if (value.scope !== "session") return false;
+		try {
+			validateLayerSnapshot(value.snapshot);
+		}
+		catch {
+			return false;
+		}
+	}
+	return true;
 }
 
 function isSkillSettings(value: unknown): value is SkillSettings {
@@ -510,19 +524,34 @@ export class PromptScopeStore {
 	 *
 	 * @throws StoreError not-found：`planId` 非 null 但能力方案不存在。
 	 */
-	setLayer(input: ScopeLayerInput): ScopeLayer {
+	setLayer(input: ScopeLayerInput, options?: { allowMissingPlan?: boolean; preserveUpdatedAt?: boolean }): ScopeLayer {
 		this.assertWritable();
-		const clean = validateLayerSetInput(input);
-		if (clean.planId !== null && !existsSync(this.recordFile(DIRS.plans, clean.planId))) {
+		const clean = validateLayerSetInput(input, { allowSession: true });
+		// allowMissingPlan：迁移与冻结改写已有层时用。方案被删除后，引用它的旧层
+		// 仍然要能补快照、补冻结标记，否则这些层永远停在半迁移状态。
+		// 用户侧写入不传该开关，仍然要求方案存在。
+		if (options?.allowMissingPlan !== true && clean.planId !== null && !existsSync(this.recordFile(DIRS.plans, clean.planId))) {
 			throw new StoreError("not-found", `能力方案不存在：${clean.planId}`);
 		}
+		// 读取既有层：会话层用它继承冻结标记，各作用域都用它判断是否保留 updatedAt。
+		const existing = this.getLayer(clean.scope, clean.key);
 		const layer: ScopeLayer = {
 			scope: clean.scope,
 			key: clean.key,
 			planId: clean.planId,
 			...(clean.cwd !== undefined ? { cwd: clean.cwd } : {}),
 			overrides: clean.overrides ?? {},
-			updatedAt: nowIso(),
+			...(clean.snapshot !== undefined ? { snapshot: clean.snapshot } : {}),
+			...(clean.derived !== undefined ? { derived: clean.derived } : {}),
+			// 冻结不可逆：写入后不接受普通编辑把它清掉。
+			...(clean.frozenAt !== undefined
+				? { frozenAt: clean.frozenAt }
+				: existing?.frozenAt !== undefined ? { frozenAt: existing.frozenAt } : {}),
+			// preserveUpdatedAt：迁移补字段时用。迁移不是用户行为，不该把「配置更新于」
+			// 刷成启动时刻，否则列表按时间排序会被一次性打平。
+			updatedAt: options?.preserveUpdatedAt === true && existing?.updatedAt !== undefined
+				? existing.updatedAt
+				: nowIso(),
 		};
 		this.writeJson(this.layerFile(layer.scope, layer.key), layer);
 		return layer;

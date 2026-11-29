@@ -11,6 +11,7 @@
 export type ScopeName = "global" | "workspace" | "session";
 
 import type { PromptPlacement } from "../placement.ts";
+import type { LayerSnapshot } from "../store/types.ts";
 
 /** 提示词注入方式（四态；旧值 `replace` 加载时迁移为 `replace-both`；仅兼容保留）。 */
 export type PromptMode = "append" | "replace-prefix" | "replace-suffix" | "replace-both";
@@ -87,6 +88,12 @@ export interface LayerRecord {
 	planId: string | null;
 	cwd?: string;
 	overrides: OverridesRecord;
+	/** 会话层专属：建档/重算时物化的完整生效配置；存在即表示该层已定型。 */
+	snapshot?: LayerSnapshot;
+	/** 会话层专属：是否基于能力方案调整而来（仅溯源）。 */
+	derived?: boolean;
+	/** 会话层专属：配置冻结时刻（ISO 8601）；写入后不可撤销。 */
+	frozenAt?: string;
 	updatedAt: string;
 }
 
@@ -113,6 +120,12 @@ export interface SetLayerInput {
 	planId: string | null;
 	cwd?: string;
 	overrides: OverridesRecord;
+	/** 会话层专属：物化的完整生效配置。 */
+	snapshot?: LayerSnapshot;
+	/** 会话层专属：是否基于能力方案调整而来。 */
+	derived?: boolean;
+	/** 会话层专属：冻结时刻。 */
+	frozenAt?: string;
 }
 
 /** store 的最小结构化接口（由 src/store 实现）。 */
@@ -121,7 +134,7 @@ export interface StoreLike {
 	getPrompt(id: string): PromptRecord | undefined;
 	getPlan(id: string): PlanRecord | undefined;
 	getLayer(scope: ScopeName, key: string): LayerRecord | null | undefined;
-	setLayer(layer: SetLayerInput): LayerRecord;
+	setLayer(layer: SetLayerInput, options?: { allowMissingPlan?: boolean; preserveUpdatedAt?: boolean }): LayerRecord;
 	clearLayer(scope: ScopeName, key: string): void;
 	listLayers(): LayerRecord[];
 	getSkillSettings(): SkillSettingsRecord | null;

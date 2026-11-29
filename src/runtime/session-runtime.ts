@@ -12,8 +12,9 @@
  *
  * @module dsh-prompt-scope/runtime/session-runtime
  */
-import { statSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
+import { zstdDecompressSync } from "node:zlib";
 import type { Context } from "@deepseek-ai/cordis";
 import type { Agent, PreStepDecision } from "@deepseek-ai/dsh-agent";
 
@@ -57,6 +58,7 @@ import type {
 	PromptRecord,
 	StoreLike,
 } from "./types.ts";
+import type { LayerSnapshot } from "../store/types.ts";
 import { nowIso, workspaceKey } from "../shared.ts";
 import { errorMessage, renderTemplate, type TemplateVars } from "./util.ts";
 
@@ -235,6 +237,75 @@ interface AgentBinding {
 }
 
 /**
+ * 会话层快照与生效配置之间的转换。
+ *
+ * 两者字段同形，只有 `sources` 是 `EffectiveConfigRecord` 独有（快照不记录来源，
+ * 来源留在会话层的 `planId` / `derived` 上）。转换集中在此，避免两个方向各自维护一份
+ * 字段拷贝——尤其 `mcp` 有 4 个可选字段，漏一个就是静默丢数据。
+ */
+
+/** 深拷贝各名单，切断与来源对象的共享引用。 */
+function cloneSelection(source: {
+	skills: { enabled: string[]; disabled: string[] };
+	mcp: { servers: string[]; disabled?: string[]; disabledTools: Record<string, string[]>; knownTools?: Record<string, string[]> };
+	agentsMd: { disabled: string[] };
+}): Pick<EffectiveConfigRecord, "skills" | "mcp" | "agentsMd"> {
+	return {
+		skills: { enabled: [...source.skills.enabled], disabled: [...source.skills.disabled] },
+		mcp: {
+			servers: [...source.mcp.servers],
+			...(source.mcp.disabled !== undefined ? { disabled: [...source.mcp.disabled] } : {}),
+			disabledTools: { ...source.mcp.disabledTools },
+			...(source.mcp.knownTools !== undefined ? { knownTools: { ...source.mcp.knownTools } } : {}),
+		},
+		agentsMd: { disabled: [...source.agentsMd.disabled] },
+	};
+}
+
+/** 生效配置 → 快照：丢掉 `sources`，其余字段深拷贝。 */
+function snapshotOf(config: EffectiveConfigRecord): LayerSnapshot {
+	return {
+		promptId: config.promptId,
+		promptAppend: config.promptAppend,
+		...cloneSelection(config),
+	};
+}
+
+/**
+ * 快照 → 生效配置。
+ *
+ * `sources` 按「该会话已物化」补齐：装配不再合并上层，因此 workspace/global 恒为 false。
+ */
+function snapshotToEffective(layer: LayerRecord): EffectiveConfigRecord {
+	const snapshot = layer.snapshot!;
+	return {
+		promptId: snapshot.promptId,
+		promptAppend: snapshot.promptAppend,
+		...cloneSelection(snapshot),
+		sources: {
+			planId: layer.planId,
+			sessionLayer: true,
+			workspaceLayer: false,
+			globalLayer: false,
+		},
+	};
+}
+
+/**
+ * 空配置快照：代表「全部技能与 MCP 启用、不追加提示词、不绑定方案」。
+ *
+ * 由 {@link snapshotOf} 从空配置派生，而不是手写字面量——手写会与字段定义各维护一份。
+ */
+const EMPTY_SNAPSHOT: LayerSnapshot = snapshotOf({
+	promptId: null,
+	promptAppend: "",
+	skills: { enabled: [], disabled: [] },
+	mcp: { servers: [], disabledTools: {} },
+	agentsMd: { disabled: [] },
+	sources: { planId: null, sessionLayer: true, workspaceLayer: false, globalLayer: false },
+});
+
+/**
  * 会话运行时。
  */
 export class SessionRuntime {
@@ -243,6 +314,11 @@ export class SessionRuntime {
 	private readonly pending = new Map<string, PendingSelection>();
 	/** 保存前预览的临时配置栈：仅装配期间存在，不写存储；支持同一会话并发预览。 */
 	private readonly effectiveOverrides = new Map<Agent, EffectiveContext[]>();
+	/**
+	 * 在途的作用域回收：`detach` 不阻塞事件派发，但必须留下句柄，
+	 * 否则插件卸载时无法确认这些注册已经释放。
+	 */
+	private readonly recycling = new Set<Promise<void>>();
 	private started = false;
 
 	constructor(deps: SessionRuntimeDeps) {
@@ -254,6 +330,9 @@ export class SessionRuntime {
 		if (this.started) return;
 		this.started = true;
 		const ctx = this.deps.ctx;
+		// 迁移必须先于补绑：补绑会读会话层，历史层若还没物化快照，
+		// 会被 ensureSessionLayer 按当时的上层配置补齐，可能不是会话当年的值。
+		this.migrateSessionLayers();
 		ctx.on("agent/created", ({ agent }) => {
 			this.attach(agent);
 		});
@@ -265,6 +344,216 @@ export class SessionRuntime {
 			for (const binding of this.bindings.values()) {
 				if (binding.ready) binding.refresh();
 			}
+		});
+		// 补绑已在运行的 Agent：订阅只覆盖将来的 created 事件，插件热重载或
+		// 晚于 Agent 加载时，在跑会话否则要等下一次生命周期事件才被接管。
+		// attach 自带 has() 去重，这里重复调用是安全的。
+		for (const agent of this.liveAgents()) this.attach(agent, false);
+	}
+
+	/**
+	 * 启动时把历史会话层物化为快照。
+	 *
+	 * 旧版会话层只记 `planId` + `overrides`，是「活引用」：上层一变它就跟着变。
+	 * 新版要求会话配置定型，因此启动时一次性展开成完整快照。
+	 *
+	 * 幂等：已有 `snapshot` 或已冻结的层跳过。失败只记日志，不阻断插件加载——
+	 * 一个损坏的会话层不应该让整个插件起不来。
+	 */
+	private migrateSessionLayers(): void {
+		let layers: LayerRecord[];
+		try {
+			layers = this.deps.store.listLayers();
+		}
+		catch (error) {
+			this.deps.logger.warn(`[prompt-scope] 读取作用域层失败，跳过会话层迁移：${errorMessage(error)}`);
+			return;
+		}
+		const index = this.sessionArchiveIndex();
+		let snapshotted = 0;
+		let frozen = 0;
+		for (const layer of layers) {
+			if (layer.scope !== "session") continue;
+			const needsSnapshot = layer.snapshot === undefined;
+			// 已有冻结标记的不重复判；否则按存档里的用户消息补判——插件上线前就聊过很多轮的
+			// 历史会话不会再触发 `agent/pre-step`，只能在这里比对存档。
+			const needsFreeze = layer.frozenAt === undefined && index.answered(layer.key);
+			if (!needsSnapshot && !needsFreeze) continue;
+			const config = needsSnapshot ? this.mergedForLayer(layer) : undefined;
+			try {
+				this.deps.store.setLayer({
+					scope: "session",
+					key: layer.key,
+					planId: layer.planId,
+					...(layer.cwd !== undefined ? { cwd: layer.cwd } : {}),
+					overrides: layer.overrides,
+					// 方案已被删除等情况按空配置建档：保留层本身，不丢用户的会话记录。
+					...(needsSnapshot
+						? { snapshot: config === undefined ? EMPTY_SNAPSHOT : snapshotOf(config) }
+						: layer.snapshot !== undefined ? { snapshot: layer.snapshot } : {}),
+					derived: layer.planId !== null && Object.keys(layer.overrides).length > 0,
+					...(needsFreeze ? { frozenAt: nowIso() } : {}),
+				}, { allowMissingPlan: true, preserveUpdatedAt: true });
+				if (needsSnapshot) snapshotted += 1;
+				if (needsFreeze) frozen += 1;
+			}
+			catch (error) {
+				this.deps.logger.warn(`[prompt-scope] 迁移会话层 ${layer.key} 失败：${errorMessage(error)}`);
+			}
+		}
+		if (snapshotted > 0 || frozen > 0) {
+			this.deps.logger.warn(
+				`[prompt-scope] 历史会话层迁移完成：物化快照 ${String(snapshotted)} 个、补齐冻结 ${String(frozen)} 个`,
+			);
+		}
+	}
+
+	/**
+	 * 建立「会话 id → 是否有用户消息」的索引。
+	 *
+	 * DSH 把每个会话的日志存成 `sessions/<工作目录编码>/<sessionId>/session.v4.jsonl.zstd`。
+	 * 存量会话不在内存里，`SessionStore.get()` 拿不到，只能读存档。
+	 *
+	 * 失败一律按「无用户消息」处理：宁可让一个未使用的会话保持可编辑，
+	 * 也不要把用户还没开始用的会话误锁。
+	 */
+	private sessionArchiveIndex(): { answered: (sessionId: string) => boolean } {
+		const roots: string[] = [];
+		try {
+			// 数据目录是 `<DSH_HOME>/prompt-scope`，会话存档在 `<DSH_HOME>/sessions`。
+			roots.push(join(this.deps.dataDir, "..", "sessions"));
+		}
+		catch {
+			/* 路径不可用时退化为「全部未开始」。 */
+		}
+		const answered = new Set<string>();
+		for (const root of roots) {
+			let dirs: string[];
+			try {
+				if (!existsSync(root)) continue;
+				dirs = readdirSync(root);
+			}
+			catch (error) {
+				this.deps.logger.warn(`[prompt-scope] 读取会话存档目录失败：${errorMessage(error)}`);
+				continue;
+			}
+			for (const dir of dirs) {
+				const parent = join(root, dir);
+				let sessions: string[];
+				try {
+					sessions = readdirSync(parent);
+				}
+				catch {
+					continue;
+				}
+				for (const sessionId of sessions) {
+					if (answered.has(sessionId)) continue;
+					if (this.archiveHasUserMessage(join(parent, sessionId))) answered.add(sessionId);
+				}
+			}
+		}
+		return { answered: (sessionId: string) => answered.has(sessionId) };
+	}
+
+	/**
+	 * 判断单个会话存档里是否有用户消息。
+	 *
+	 * 存档是 zstd 压缩的 JSONL；Node 内置 zstd，无需额外依赖。
+	 * 损坏或不可读时返回 false，由调用方按「未开始」处理。
+	 */
+	private archiveHasUserMessage(sessionDir: string): boolean {
+		const file = join(sessionDir, "session.v4.jsonl.zstd");
+		if (!existsSync(file)) return false;
+		try {
+			const raw = zstdDecompressSync(readFileSync(file)).toString("utf8");
+			for (const line of raw.split("\n")) {
+				if (line === "" || !line.includes("user/message")) continue;
+				try {
+					if ((JSON.parse(line) as { type?: unknown }).type === "user/message") return true;
+				}
+				catch {
+					/* 单行损坏跳过，不影响其余行。 */
+				}
+			}
+			return false;
+		}
+		catch (error) {
+			this.deps.logger.warn(`[prompt-scope] 读取会话存档 ${sessionDir} 失败：${errorMessage(error)}`);
+			return false;
+		}
+	}
+
+	/**
+	 * 合并出生效值，不读已有快照。
+	 *
+	 * 建档、重算快照与启动迁移都只要「若取这组层，结果是什么」，与「当前已生效什么」无关，
+	 * 因此共用这一条路径；`effectiveWith` 不在此列——它要优先读快照。
+	 *
+	 * @param session - 会话层；`undefined` 表示按「没有会话层」合并。
+	 * @param cwd - 会话目录，决定工作区层。
+	 * @param label - 日志里标识这次合并的对象。
+	 */
+	private mergeLayers(
+		session: LayerRecord | undefined,
+		cwd: string | undefined,
+		label: string,
+	): EffectiveConfigRecord | undefined {
+		try {
+			return mergeEffective({
+				global: this.readLayer("global", "global"),
+				workspace: cwd === undefined ? undefined : this.readLayer("workspace", workspaceKey(cwd)),
+				session,
+				getPlan: (id) => this.deps.store.getPlan(id),
+			});
+		}
+		catch (error) {
+			this.deps.logger.warn(`[prompt-scope] 合并 ${label} 配置失败：${errorMessage(error)}`);
+			return undefined;
+		}
+	}
+
+	/** 按一条会话层自身配置合并出生效值（迁移用）。 */
+	private mergedForLayer(layer: LayerRecord): EffectiveConfigRecord | undefined {
+		return this.mergeLayers(layer, layer.cwd, `历史会话层 ${layer.key}`);
+	}
+
+	/**
+	 * 为未运行的会话写入带快照的会话层。
+	 *
+	 * 走这里而不是让调用方直接 `store.setLayer`，是为了守住「会话层必带快照」：
+	 * 层一旦落盘，装配就只读快照，没有快照的会话层会被当成「待物化」，
+	 * 下次补绑时按当时的上层配置补齐——那可能已经不是用户保存时的值了。
+	 *
+	 * @param sessionId - 目标会话。
+	 * @param planId - 能力方案绑定。
+	 * @param overrides - 逐字段覆盖。
+	 * @param cwd - 会话目录；参与工作区层查找。
+	 * @returns 写入的会话层。
+	 */
+	setSessionLayerOffline(
+		sessionId: string,
+		planId: string | null,
+		overrides: OverridesRecord,
+		cwd: string | undefined,
+	): LayerRecord {
+		const existing = this.readLayer("session", sessionId);
+		const draft: LayerRecord = {
+			scope: "session",
+			key: sessionId,
+			planId,
+			...(cwd !== undefined ? { cwd } : existing?.cwd !== undefined ? { cwd: existing.cwd } : {}),
+			overrides,
+			updatedAt: existing?.updatedAt ?? nowIso(),
+		};
+		const config = this.mergedForLayer(draft);
+		return this.deps.store.setLayer({
+			scope: "session",
+			key: sessionId,
+			planId,
+			...(draft.cwd !== undefined ? { cwd: draft.cwd } : {}),
+			overrides,
+			...(config !== undefined ? { snapshot: snapshotOf(config) } : {}),
+			derived: planId !== null && Object.keys(overrides).length > 0,
 		});
 	}
 
@@ -318,12 +607,26 @@ export class SessionRuntime {
 		}
 	}
 
-	/** 停止并回收全部绑定。 */
+	/**
+	 * 停止并回收全部绑定。
+	 *
+	 * 单条回收失败不能阻断其余：否则剩余作用域与注册会在进程内残留。
+	 * 无论成败都要清空索引，并等待 `detach` 留下的在途回收结束。
+	 */
 	async dispose(): Promise<void> {
-		for (const binding of this.bindings.values()) {
-			await binding.scope.dispose();
-		}
+		const scopes = [...this.bindings.values()].map((binding) => binding.scope);
 		this.bindings.clear();
+		this.effectiveOverrides.clear();
+		const results = await Promise.allSettled([
+			...scopes.map(async (scope) => scope.dispose()),
+			...this.recycling,
+		]);
+		for (const result of results) {
+			if (result.status === "rejected") {
+				this.deps.logger.warn(`[prompt-scope] 插件卸载时回收会话作用域失败：${errorMessage(result.reason)}`);
+			}
+		}
+		this.recycling.clear();
 	}
 
 	/** 插件级上下文（服务访问入口）。 */
@@ -391,16 +694,7 @@ export class SessionRuntime {
 	 */
 	async withDraftConfig<T>(agent: Agent, planId: string | undefined, overrides: OverridesRecord | undefined, run: () => Promise<T>): Promise<T> {
 		const cwd = this.cwdOf(agent);
-		const layerFor = (scope: "global" | "workspace" | "session", key: string): LayerRecord | undefined => {
-			try {
-				return this.deps.store.getLayer(scope, key) ?? undefined;
-			}
-			catch (error) {
-				this.deps.logger.warn(`[prompt-scope] 读取 ${scope} 层失败：${errorMessage(error)}`);
-				return undefined;
-			}
-		};
-		const saved = layerFor("session", String(agent.id));
+		const saved = this.readLayer("session", String(agent.id));
 		// 草稿里的 overrides 是「保存后会提交的整份覆盖」（含已有覆盖 + 未保存改动），
 		// 直接替换会话层；planId 空串表示不绑定，等价于 session.set 的 null。
 		const sessionLayer: LayerRecord = {
@@ -412,8 +706,8 @@ export class SessionRuntime {
 			updatedAt: saved?.updatedAt ?? "",
 		};
 		const config = mergeEffective({
-			global: layerFor("global", "global"),
-			workspace: layerFor("workspace", workspaceKey(cwd)),
+			global: this.readLayer("global", "global"),
+			workspace: this.readLayer("workspace", workspaceKey(cwd)),
 			session: sessionLayer,
 			getPlan: (id) => {
 				try {
@@ -462,19 +756,18 @@ export class SessionRuntime {
 		const draft = this.effectiveOverrides.get(agent)?.at(-1);
 		if (draft !== undefined) return draft;
 		const cwd = this.cwdOf(agent);
-		const layerFor = (scope: "global" | "workspace" | "session", key: string): LayerRecord | undefined => {
-			try {
-				return this.deps.store.getLayer(scope, key) ?? undefined;
-			}
-			catch (error) {
-				this.deps.logger.warn(`[prompt-scope] 读取 ${scope} 层失败：${errorMessage(error)}`);
-				return undefined;
-			}
-		};
+		const sessionLayer = this.readLayer("session", String(agent.id));
+		// 会话层已物化快照时直接读快照，不再合并上层：这是「会话配置冻结」的核心，
+		// 工作区/全局层后续变更因此不会穿透到既有会话。
+		if (sessionLayer?.snapshot !== undefined) {
+			const config = snapshotToEffective(sessionLayer);
+			const prompt = config.promptId === null ? undefined : this.promptById(config.promptId);
+			return { config, prompt, cwd };
+		}
 		const config = mergeEffective({
-			global: layerFor("global", "global"),
-			workspace: layerFor("workspace", workspaceKey(cwd)),
-			session: layerFor("session", String(agent.id)),
+			global: this.readLayer("global", "global"),
+			workspace: this.readLayer("workspace", workspaceKey(cwd)),
+			session: sessionLayer,
 			getPlan: (id) => {
 				try {
 					return this.deps.store.getPlan(id);
@@ -486,6 +779,218 @@ export class SessionRuntime {
 		});
 		const prompt = config.promptId === null ? undefined : this.promptById(config.promptId);
 		return { config, prompt, cwd };
+	}
+
+	// ---------------------------------------------------------------------
+	// 会话层建档与快照
+	// ---------------------------------------------------------------------
+
+	/**
+	 * 读取一层；不存在或读取失败都返回 undefined。
+	 *
+	 * 配置是「尽量给出结果」的查询：单层读不到时退化为不参与合并，由调用方继续，
+	 * 而不是让整个装配失败。
+	 */
+	private readLayer(scope: "global" | "workspace" | "session", key: string): LayerRecord | undefined {
+		try {
+			return this.deps.store.getLayer(scope, key) ?? undefined;
+		}
+		catch (error) {
+			this.deps.logger.warn(`[prompt-scope] 读取 ${scope} 层失败（${key}）：${errorMessage(error)}`);
+			return undefined;
+		}
+	}
+
+	/**
+	 * 读取会话层；不存在返回 undefined。
+	 */
+	private sessionLayerOf(agent: Agent): LayerRecord | undefined {
+		return this.readLayer("session", String(agent.id));
+	}
+
+	/**
+	 * 建档：为会话写一份已物化的会话层。
+	 *
+	 * 接管成功后立即调用，即使未绑定任何能力方案也建档——空配置是合法配置，
+	 * 它代表「全部技能与 MCP 启用、不追加提示词」。这样每个被接管的会话都有
+	 * 对应文件，界面不必再用「未保存配置」这类补丁解释状态。
+	 *
+	 * @param planId - 建档时绑定的能力方案；用于溯源，不参与后续装配。
+	 * @param derived - 是否在方案基础上做过调整。
+	 * @returns 写入的会话层；失败时返回 undefined（已记日志，不影响接管）。
+	 */
+	private materialize(agent: Agent, planId: string | null, derived: boolean): LayerRecord | undefined {
+		const config = this.mergedFor(agent);
+		if (config === undefined) return undefined;
+		try {
+			return this.deps.store.setLayer({
+				scope: "session",
+				key: String(agent.id),
+				planId,
+				cwd: this.cwdOf(agent),
+				overrides: {},
+				snapshot: snapshotOf(config),
+				derived,
+			});
+		}
+		catch (error) {
+			this.deps.logger.warn(`[prompt-scope] 为会话 ${String(agent.id)} 建档失败：${errorMessage(error)}`);
+			return undefined;
+		}
+	}
+
+	/**
+	 * 重算并覆盖会话层快照。
+	 *
+	 * 任何一次配置变更都要调用：快照是「当前生效配置」的唯一权威副本，
+	 * 改了配置却不刷新快照，装配仍读旧值，用户的操作等于没生效。
+	 *
+	 * @param agent - 目标会话；会话层不存在时不动（建档由 {@link materialize} 负责）。
+	 * @param planId - 变更后的方案绑定。
+	 * @param derived - 是否在方案基础上做过调整。
+	 */
+	refreshSnapshot(agent: Agent, planId: string | null, derived: boolean): void {
+		const existing = this.sessionLayerOf(agent);
+		if (existing === undefined) return;
+		if (existing.frozenAt !== undefined) return;
+		const config = this.mergedFor(agent, { planId, overrides: existing.overrides });
+		if (config === undefined) return;
+		try {
+			this.deps.store.setLayer({
+				scope: "session",
+				key: String(agent.id),
+				planId,
+				cwd: this.cwdOf(agent),
+				overrides: existing.overrides,
+				snapshot: snapshotOf(config),
+				derived,
+			});
+		}
+		catch (error) {
+			this.deps.logger.warn(`[prompt-scope] 重算会话 ${String(agent.id)} 快照失败：${errorMessage(error)}`);
+		}
+	}
+
+	/**
+	 * 按给定的会话层配置合并出生效值（建档与重算快照用）。
+	 *
+	 * 与 {@link effectiveWith} 的区别：这里不接受草稿栈，也不读已有快照，
+	 * 只回答「若按这组会话层配置，合并结果是什么」。
+	 *
+	 * @param sessionOverride - 覆盖会话层的 `planId` / `overrides`；省略则用已保存的会话层。
+	 */
+	private mergedFor(
+		agent: Agent,
+		sessionOverride?: { planId: string | null; overrides: OverridesRecord },
+	): EffectiveConfigRecord | undefined {
+		const cwd = this.cwdOf(agent);
+		const existing = this.sessionLayerOf(agent);
+		const sessionLayer: LayerRecord | undefined = sessionOverride === undefined
+			? existing
+			: {
+				scope: "session",
+				key: String(agent.id),
+				planId: sessionOverride.planId,
+				cwd,
+				overrides: sessionOverride.overrides,
+				updatedAt: existing?.updatedAt ?? nowIso(),
+			};
+		return this.mergeLayers(sessionLayer, cwd, `会话 ${String(agent.id)}`);
+	}
+
+	/**
+	 * 判断会话是否已冻结（用户在会话中发出过第一条消息）。
+	 */
+	isFrozen(sessionId: string): boolean {
+		try {
+			return this.deps.store.getLayer("session", sessionId)?.frozenAt !== undefined;
+		}
+		catch (error) {
+			this.deps.logger.warn(`[prompt-scope] 读取会话冻结状态失败（${sessionId}）：${errorMessage(error)}`);
+			return false;
+		}
+	}
+
+	/**
+	 * 会话历史里是否已有用户消息。
+	 *
+	 * 这是「会话是否已开始」的唯一判据：用户没发过消息就不会有任何一轮推理，
+	 * 也不会有系统消息，因此不需要额外的边界条件。
+	 *
+	 * `agent/pre-step` 只在产生新消息时触发，无法覆盖「插件上线前就已经聊过很多轮」的
+	 * 历史会话；接管时用本方法补齐，这些会话第一次打开就是锁定的。
+	 *
+	 * @param agent - 目标会话。
+	 * @returns 是否已开始对话。读取失败按「未开始」处理，避免误锁用户尚未使用的会话。
+	 */
+	private hasUserMessage(agent: Agent): boolean {
+		try {
+			const session = agent.session as unknown as {
+				snapshotEvents?: () => readonly { type?: unknown }[];
+			};
+			const events = session.snapshotEvents?.();
+			if (events === undefined) return false;
+			return events.some((event) => event.type === "user/message");
+		}
+		catch (error) {
+			this.deps.logger.warn(`[prompt-scope] 读取会话 ${String(agent.id)} 历史失败：${errorMessage(error)}`);
+			return false;
+		}
+	}
+
+	/**
+	 * 若会话历史里已有用户消息，立即冻结。
+	 *
+	 * 与 `agent/pre-step` 的分工：`pre-step` 负责新增会话的首次发言（首次见到消息就锁），
+	 * 本方法负责接管瞬间的补判——历史会话在插件上线前就聊过很多轮，`pre-step` 不会
+	 * 为那些既成事实再跑一次，只能在这里比对历史。
+	 *
+	 * @param agent - 目标会话。
+	 * @returns 是否因此变成冻结态。
+	 */
+	freezeIfStarted(agent: Agent): boolean {
+		if (this.isFrozen(String(agent.id))) return false;
+		// 建档必须先于冻结：冻结要保留快照，无层可冻结时先补建一份。
+		this.ensureSessionLayer(agent);
+		if (!this.hasUserMessage(agent)) return false;
+		return this.freeze(agent);
+	}
+
+	/**
+	 * 冻结会话配置。
+	 *
+	 * 由 `agent/pre-step` 首次见到用户消息时调用。写入后不可撤销，
+	 * 此后该会话的配置变更一律被拒绝。
+	 *
+	 * @returns 是否发生了状态变化（已是冻结态返回 false）。
+	 */
+	freeze(agent: Agent): boolean {
+		const sessionId = String(agent.id);
+		const existing = this.sessionLayerOf(agent);
+		if (existing === undefined) {
+			// 极少数情况：接管时未建档成功，冻结时补建一份再冻结。
+			const created = this.materialize(agent, null, false);
+			if (created === undefined) return false;
+			return this.freeze(agent);
+		}
+		if (existing.frozenAt !== undefined) return false;
+		try {
+			this.deps.store.setLayer({
+				scope: "session",
+				key: sessionId,
+				planId: existing.planId,
+				cwd: this.cwdOf(agent),
+				overrides: existing.overrides,
+				...(existing.snapshot !== undefined ? { snapshot: existing.snapshot } : {}),
+				...(existing.derived !== undefined ? { derived: existing.derived } : {}),
+				frozenAt: nowIso(),
+			}, { allowMissingPlan: true });
+			return true;
+		}
+		catch (error) {
+			this.deps.logger.warn(`[prompt-scope] 冻结会话 ${sessionId} 失败：${errorMessage(error)}`);
+			return false;
+		}
 	}
 
 	/** 按 id 取未删除的提示词档案。 */
@@ -502,7 +1007,7 @@ export class SessionRuntime {
 	/**
 	 * 渲染会话的三个定制位（模板变量已替换）。
 	 *
-	 * profile 段还会追加会话级临时文本 `promptAppend`（下一轮生效）。
+	 * profile 段还会追加会话级临时文本 `promptAppend`；该值随会话快照定型，开始对话后不再变。
 	 * 若档案没有 placement（ migration 前的极端情况），退回 append 行为：
 	 * 正文放 profile。
 	 */
@@ -876,11 +1381,15 @@ export class SessionRuntime {
 	/**
 	 * 把一个 Agent 接入作用域运行时。
 	 *
-	 * 装配成功才标 `ready`：失败时先回收作用域再移出 `bindings`，保证
-	 * `bindings` 恒为存活集合的子集，「已接管但覆盖没生效」不可表达。失败的会话对调用方
-	 * 呈现为「存活、未接管」——可见的降级，不是静默的半接管。
+	 * 装配成功才标 `ready`：失败时先回收作用域再移出 `bindings`，因此「已接管但装配失败」
+	 * 不可表达。失败的会话对调用方呈现为「存活、未接管」——可见的降级，不是静默的半接管。
+	 * 生命周期口径上 `bindings` 是存活集合的子集，但宿主先删注册表再派发 `agent/disposed`，
+	 * 这条不变量在派发完成前有一个同步窗口，对外聚合必须与 `liveAgents()` 求交。
+	 *
+	 * @param consumePending - 是否消费对话前选择。只有真正新建的会话才消费；
+	 *   启动补绑的既有会话在插件加载前就存在，消费会误占用户为下一个新会话做的选择。
 	 */
-	private attach(agent: Agent): void {
+	private attach(agent: Agent, consumePending = true): void {
 		if (this.bindings.has(agent)) return;
 		let scope: Scope | undefined;
 		try {
@@ -901,16 +1410,17 @@ export class SessionRuntime {
 			binding.syncSections = installed.syncSections;
 			binding.ready = true;
 			// 对话前选择属于用户新建的顶层会话；子 agent 复用同一 cwd 时不能消费它。
-			if (!subagent) this.applyPendingSelection(agent);
+			if (consumePending && !subagent) this.applyPendingSelection(agent);
+			// 接管即建档：子 agent 只继承父会话快照，不单独建档（避免无人管理的僵尸层）。
+			if (!subagent) this.ensureSessionLayer(agent);
+			// 历史会话补判：`agent/pre-step` 只在产生新消息时触发，插件上线前就聊过很多轮的
+			// 会话不会走到那段逻辑，否则它们要等下一次发言才被冻结，期间界面允许编辑。
+			if (!subagent) this.freezeIfStarted(agent);
 		}
 		catch (error) {
 			this.deps.logger.warn(`[prompt-scope] 接管会话 ${String(agent.id)} 失败：${errorMessage(error)}`);
 			this.bindings.delete(agent);
-			if (scope !== undefined) {
-				void scope.dispose().catch((failure: unknown) => {
-					this.deps.logger.warn(`[prompt-scope] 回收未接管会话 ${String(agent.id)} 的作用域失败：${errorMessage(failure)}`);
-				});
-			}
+			if (scope !== undefined) this.recycle(scope);
 		}
 	}
 
@@ -919,9 +1429,24 @@ export class SessionRuntime {
 		const binding = this.bindings.get(agent);
 		if (binding === undefined) return;
 		this.bindings.delete(agent);
-		void binding.scope.dispose().catch((error: unknown) => {
-			this.deps.logger.warn(`[prompt-scope] 回收会话 ${String(agent.id)} 作用域失败：${errorMessage(error)}`);
-		});
+		this.recycle(binding.scope);
+	}
+
+	/**
+	 * 回收一个作用域并登记在途句柄。
+	 *
+	 * 事件派发是同步的，不能在这里 await；但必须留下句柄，否则插件卸载时
+	 * 无法确认注册已经释放。失败只记录，不影响其他会话的回收。
+	 */
+	private recycle(scope: Scope): void {
+		const task = scope.dispose()
+			.catch((error: unknown) => {
+				this.deps.logger.warn(`[prompt-scope] 回收会话作用域失败：${errorMessage(error)}`);
+			})
+			.finally(() => {
+				this.recycling.delete(task);
+			});
+		this.recycling.add(task);
 	}
 
 	/**
@@ -1044,7 +1569,11 @@ export class SessionRuntime {
 		//        - 只切命中的那一段，切到下一个同前缀或结尾；
 		//        - 先用 source.changes[].path 确认该文件确实在本次消息里，降低误切；
 		//        - **不改 source 字段**，保住宿主的 baseline 对账，否则下一轮会被重新注入。
-		scoped.on("agent/pre-step", async (_payload, next) => {
+		scoped.on("agent/pre-step", async (payload, next) => {
+			// 配置冻结的判定点：首次见到用户消息即锁定本会话配置。
+			// 放在 next() 之前——即使用户消息随后被取消，也已经「开始对话」了，
+			// 之后改配置同样会导致缓存失效，因此冻结时机取更早的一侧。
+			if (payload.messages.length > 0) this.freeze(agent);
 			const decision = await next();
 			try {
 				return this.filterInstructionMessages(agent, decision);
@@ -1258,6 +1787,43 @@ export class SessionRuntime {
 		// 否则禁用 server 时目录段残留，模型仍能看到"有这么些工具"。
 		const server = mcpSectionServer(section.name);
 		return server === undefined || !this.isServerEnabled(config, server);
+	}
+
+	/**
+	 * 确保会话有已物化的会话层。
+	 *
+	 * 三种情况：
+	 * 1. 没有层文件 → 建档（含快照）；
+	 * 2. 有层文件但没有快照（历史数据或外部写入）→ 就地物化，保留其 planId/overrides；
+	 * 3. 已有快照 → 不动。
+	 *
+	 * 已冻结的会话不做任何写入：它的快照就是冻结时的值，不得重算。
+	 */
+	private ensureSessionLayer(agent: Agent): void {
+		const existing = this.sessionLayerOf(agent);
+		if (existing?.frozenAt !== undefined) return;
+		if (existing?.snapshot !== undefined) return;
+		if (existing === undefined) {
+			this.materialize(agent, null, false);
+			return;
+		}
+		// 已有层但缺快照：按其自身配置合并后补齐，planId 为 null 表示显式不绑定。
+		const config = this.mergedFor(agent, { planId: existing.planId, overrides: existing.overrides });
+		if (config === undefined) return;
+		try {
+			this.deps.store.setLayer({
+				scope: "session",
+				key: String(agent.id),
+				planId: existing.planId,
+				cwd: this.cwdOf(agent),
+				overrides: existing.overrides,
+				snapshot: snapshotOf(config),
+				derived: existing.planId !== null && Object.keys(existing.overrides).length > 0,
+			});
+		}
+		catch (error) {
+			this.deps.logger.warn(`[prompt-scope] 为会话 ${String(agent.id)} 物化快照失败：${errorMessage(error)}`);
+		}
 	}
 
 	/** 新建会话时消费一条匹配 cwd 的 pending 选择。 */

@@ -6,7 +6,8 @@
  *
  * 面板数据来自 Host：`session.state` 给出三层作用域与合并结果，`catalog.skills` /
  * `catalog.mcp` 给出当前会话可选的技能与 MCP，`session.pending` 给出尚未消费的
- * 会话前选择。保存走 `session.set`，恢复默认走 `session.reset`；改动从下一轮请求生效。
+ * 会话前选择。保存走 `session.set`，恢复默认走 `session.reset`；
+ * 改动在会话发出第一条消息时定型，之后配置锁定。
  *
  * @module dsh-prompt-scope/client/components/SessionPanel
  */
@@ -133,6 +134,13 @@ function SessionPanelBody(props: { t: Translate; sessionId: string; onClose: () 
 	// active=宿主有存活 Agent（可读配置、可列目录）；bound=本插件已接管（覆盖生效、可预览真实装配）。
 	const active = data?.state.active !== false && data?.state.effective !== undefined;
 	const bound = active && data?.state.bound !== false;
+	/**
+	 * frozen=本会话已开始对话，配置已定型、此后只读。
+	 *
+	 * 与 active/bound 都不同维度：会话结束、插件重启后仍保持冻结。
+	 * 冻结后唯一可用的操作是预览，保存与恢复默认都必须禁用。
+	 */
+	const frozen = data?.state.frozen === true;
 	const sessionLayer = data === undefined ? null : sessionLayerOf(data.state);
 	const profileName = data?.state.effective?.promptId === undefined || data.state.effective.promptId === null
 		? t("plan.promptNone")
@@ -273,7 +281,11 @@ function SessionPanelBody(props: { t: Translate; sessionId: string; onClose: () 
 								<div>{t("session.profile")}: {profileName}</div>
 								<div>{t("session.promptMode")}: {t(modeLabelKey(data.state.effective?.promptMode))}</div>
 								<div>{t("session.sourcePlan")}: {sourcePlanName}</div>
-								<div className="dps-faint">{t("session.nextTurn")}</div>
+								<div className="dps-faint">
+									{frozen
+										? t("session.frozenEffective")
+										: dirty ? t("session.dirtyHint") : t("session.nextTurn")}
+								</div>
 							</div>
 
 							{active ? null : (
@@ -283,11 +295,14 @@ function SessionPanelBody(props: { t: Translate; sessionId: string; onClose: () 
 								</div>
 							)}
 							{active && !bound ? <div className="dps-notice dps-noticeWarn">{t("session.notBound")}</div> : null}
+							{frozen ? <div className="dps-notice">{t("session.frozen")}</div> : null}
 
 							<div className="dps-panelSection">
 								<h3 className="dps-panelSectionTitle">{t("session.plan")}</h3>
 								<Select
 									value={draft.planId}
+									disabled={frozen}
+									title={frozen ? t("session.frozenHint") : undefined}
 									onChange={(planId) => setDraft(previewDraft(data, draft, planId))}
 								>
 									<option value="">{t("session.planDefault")}</option>
@@ -310,6 +325,7 @@ function SessionPanelBody(props: { t: Translate; sessionId: string; onClose: () 
 								<h3 className="dps-panelSectionTitle">{t("session.promptAppend")}</h3>
 								<TextArea
 									value={draft.promptAppend}
+									disabled={frozen}
 									onChange={(promptAppend) => setDraft({
 										...draft,
 										promptAppend,
@@ -328,6 +344,7 @@ function SessionPanelBody(props: { t: Translate; sessionId: string; onClose: () 
 										{data.skillsError === undefined ? null : <ErrorNotice message={data.skillsError} />}
 										<SkillGroups
 											t={t}
+											disabled={frozen}
 											groups={skillGroups}
 											checkedOf={(name) => draft.skillEnabled[name] !== false}
 											onToggle={(name, checked) => setDraft({
@@ -353,6 +370,7 @@ function SessionPanelBody(props: { t: Translate; sessionId: string; onClose: () 
 													<Checkbox
 														key={file.displayPath}
 														checked={draft.instructionEnabled[file.displayPath] !== false}
+														disabled={frozen}
 														label={<span className="dps-mono">{file.displayPath}</span>}
 														onChange={(checked) => setDraft({
 															...draft,
@@ -378,6 +396,7 @@ function SessionPanelBody(props: { t: Translate; sessionId: string; onClose: () 
 															<div className="dps-cardBody dps-stack">
 																<Checkbox
 																	checked={serverChecked}
+																	disabled={frozen}
 																	label={<span className="dps-label dps-mono">{server.name}</span>}
 																	onChange={(checked) => setDraft({
 																		...draft,
@@ -398,7 +417,7 @@ function SessionPanelBody(props: { t: Translate; sessionId: string; onClose: () 
 																			<Checkbox
 																				key={tool.name}
 																				checked={draft.toolEnabled[server.name]?.[tool.name] !== false}
-																				disabled={!serverChecked}
+																				disabled={frozen || !serverChecked}
 																				label={<span className="dps-mono">{tool.name}</span>}
 																				onChange={(checked) => setDraft({
 																					...draft,
@@ -488,15 +507,16 @@ function SessionPanelBody(props: { t: Translate; sessionId: string; onClose: () 
 						<Button onClick={() => setPreviewOpen(true)} disabled={!bound}>{t("session.preview")}</Button>
 						<Button
 							variant="danger"
-							disabled={locked || resetBusy || (sessionLayer === null && !dirty)}
-							title={sessionLayer === null && !dirty ? t("session.resetDisabledHint") : undefined}
+							disabled={locked || frozen || resetBusy || (sessionLayer === null && !dirty)}
+							title={frozen ? t("session.frozenHint") : sessionLayer === null && !dirty ? t("session.resetDisabledHint") : undefined}
 							onClick={() => setConfirmReset(true)}
 						>
 							{t("session.reset")}
 						</Button>
 						<Button
 							variant="primary"
-							disabled={saving || locked || draft === undefined}
+							disabled={saving || locked || frozen || draft === undefined}
+							title={frozen ? t("session.frozenHint") : undefined}
 							onClick={() => void saveDraft()}
 						>
 							{saving ? t("saving") : t("session.apply")}
@@ -507,7 +527,7 @@ function SessionPanelBody(props: { t: Translate; sessionId: string; onClose: () 
 							</span>
 						) : null}
 					</div>
-					<div className="dps-saveHint">{dirty ? t("session.dirtyHint") : t("session.nextTurn")}</div>
+					<div className="dps-saveHint">{frozen ? t("session.frozenEffective") : dirty ? t("session.dirtyHint") : t("session.nextTurn")}</div>
 				</div>
 
 				<Preview
