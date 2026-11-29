@@ -94,10 +94,22 @@ interface Plan {
 interface ScopeLayer {
   scope: 'global' | 'workspace' | 'session'
   key: string
-  planId: string | null
+  planId: string | null        // 会话层里降级为溯源信息，装配不再读它
   cwd?: string                 // workspace 层记录原始 cwd
   overrides: Overrides         // 该层对能力方案的局部覆盖
+  snapshot?: LayerSnapshot     // 仅会话层：建档时物化的完整生效配置
+  derived?: boolean            // 仅会话层：是否基于能力方案调整而来（溯源）
+  frozenAt?: string            // 仅会话层：配置冻结时刻；写入后不可撤销
   updatedAt: string
+}
+
+/** 会话层物化的完整生效配置；与运行时 EffectiveConfigRecord 同形。 */
+interface LayerSnapshot {
+  promptId: string | null
+  promptAppend: string
+  skills: { enabled: string[]; disabled: string[] }
+  mcp: McpSelection
+  agentsMd: { disabled: string[] }
 }
 
 /** 逐字段覆盖（undefined=不覆盖，null=显式清空）。 */
@@ -207,11 +219,63 @@ Agent 从注册表消失后 `ctx.agents.get` 查不到，而对象上的 `status
 
 **接管 ≠ 改写。** 通道是否建立与内容是否被改写是两件事：合并配置为空（不绑能力方案、无任何层、
 无 overrides）时，三个定制位都不注册、deny 列表为空、技能不裁剪，装配结果与未接管时一致。
-此时「已接管」回答的是「接下来的配置改动会即时生效」，而不是「已经改了什么」。
+此时「已接管」回答的是「本会话已按当前配置装配」，而不是「已经改写了默认行为」。
 
 **窗口。** 宿主先写注册表、装配完成、再发 `agent/created`，所以存在「存活但尚未接管」的短窗口
 （毫秒级）。该窗口被显式暴露为 `active && !bound`，前端以警示样式呈现：它短暂出现是正常的，
-**持续出现即故障**。反向窗口不存在——注销必定以 `agent/disposed` 通知。
+**持续出现即故障**。
+
+逐项字段（`overview.agents[].bound`、`session.agents[].bound`、`session.state.bound`）都以存活集合
+驱动，所以「已接管但不在运行」在结构上不可表达。聚合数字则不同：宿主先删注册表、再派发
+`agent/disposed`，两者之间 `bindings` 尚未减一，直接数它会短暂得到「已接管 > 运行中」。因此
+`overview.bound` 取 `liveAgents().filter(isBound).length`。
+
+**补绑。** 事件订阅只覆盖将来创建的 Agent。插件热重载或晚于 Agent 加载时，此前已在运行的会话
+不会收到 `agent/created`，要等它下一次生命周期事件（`resume` / `clear` / `compact`）才被接管。
+`start()` 因此在订阅完成后对 `liveAgents()` 补绑一次，把这些会话直接接上；补绑传
+`consumePending=false`，因为对话前选择属于用户即将新建的会话，不该被既有会话消费。
+
+### 4.1.1 配置冻结与快照
+
+会话的生效配置在「用户发出第一条消息」那一刻定型，此后不再随任何输入变化。这是为了让该会话的
+系统提示词在整个生命周期内恒定，从而让前缀缓存持续命中——中途改任何能力项都会使缓存全部失效。
+
+**四个状态各自回答一个问题**，互不推导：
+
+| 状态 | 存储位置 | 回答的问题 |
+|---|---|---|
+| `active` | 宿主 `AgentRegistry` | 进程里还有这个 Agent 吗 |
+| `bound` | 运行时 `bindings` | 本插件给它装上会话级覆盖了吗 |
+| `frozen` | 会话层 `frozenAt` | 这个会话已经开过口吗 |
+| 快照 | 会话层 `snapshot` | 它定型时生效的完整配置是什么 |
+
+`frozen` 与 `active` / `bound` 都不同维度：会话结束、插件重启、进程重开，冻结状态都保留。
+
+**冻结判定。** `agent/pre-step` 首次携带非空 `messages` 时写入 `frozenAt`。判定放在 `next()` 之前：
+即使该消息随后被取消，也已经「开始对话」，之后改配置同样会使缓存失效。`frozenAt` 一旦写入不可撤销，
+连 `session.reset` 也要拒绝——否则冻结可被绕过。
+
+历史会话不会再次触发 `agent/pre-step`。接管时用 `freezeIfStarted()` 比对会话事件流里有没有
+`user/message`，有则立即冻结，不等下一次发言。
+
+**快照物化（方案 A）。** 接管成功即为会话建档，把「当时生效的合并结果」物化成完整配置写入
+`snapshot`，即使没绑定任何能力方案（空配置也是合法配置）。此后 `effectiveWith()` 只读快照，
+**不再实时合并**工作区层与全局层；`planId` 降级为溯源信息。
+
+用「多存一份展开结果」换「既有会话永不漂移」：否则改一次全局方案，所有复用它的会话立即跟着变，
+缓存照样全废。快照存完整 `EffectiveConfigRecord` 形状，不存与上层的差异——存差异会重新引入依赖。
+
+**快照重算。** 任何一次会话配置变更都必须同步重算并覆盖快照，写入与重算属于同一次操作。
+冻结后不再重算：配置已定型，重算等于改配置。
+
+**子 agent 不单独建档**，只继承父会话快照，避免留下无人管理的僵尸层文件。
+
+**启动迁移。** 旧版会话层只有 `planId`，是活引用。插件启动时先把它们物化成快照，再执行补绑——
+顺序不能反：补绑会读会话层，没快照的层会按当时的上层配置补齐，可能已不是会话当年的值。
+
+迁移幂等（已有 `snapshot` 或 `frozenAt` 即跳过），并保留原 `updatedAt`：迁移不是用户行为，
+不该把「配置更新于」刷成启动时刻，否则列表按时间排序会被一次性打平。引用的方案已被删除时，
+按空配置建档而不抛错，保留会话记录。
 
 ### 4.2 与官方 Agent 预设的分层
 
@@ -256,7 +320,8 @@ persona 等），可以整体增减。本插件注册在 **agent scope**，只�
      （source=`openai-project` / `openai-custom`，rank 分别为 150 / 400），`get()` 读取 SKILL.md 正文。
      被禁用的补充技能同样返回 invocation=false 的 mask 版本；与宿主同名时以宿主为准。
    效果：`dsh-tool-skill` 的目录、`skill` 工具、`/` 菜单三处同时过滤/呈现（都以 invocation 为准）。
-   provider 在 `list()` 内实时读会话状态，对话中变更下一轮即生效；目录扫描有 2s 缓存。
+   provider 在 `list()` 内实时读会话状态，配置变更会在下一次装配生效；目录扫描有 2s 缓存。
+   会话冻结后 `session.set` 一律拒绝，因此运行中的会话实际不会发生配置变更（§4.1.1）。
    `session.set` / `session.reset` / `data.purge` 写完层后还会发出 `agent-preset/selected`
    （`src/runtime/notify.ts`）：Web Client 的 `ui-skill` 按会话缓存 `skills/list` 结果，只监听该事件、
    `plugin-manager/changed` 与 `connection/reset` 三个失效信号；不发通知时 `/` 菜单会保留旧名单
@@ -321,7 +386,7 @@ HTTP 200 承载业务错误，400=非法请求，500=内部错误。所有 op �
 | 类别 | op | 参数 | 返回 |
 |---|---|---|---|
 | 探针 | `ping` | — | plugin/version/dataDir/locked/ops/agents（存活会话 id，供诊断） |
-| 概览 | `overview` | — | `{ dataDir, locked, promptMode, agents, bound, layers }`：`agents` 取自宿主注册表（活性，含 cwd），`bound` 为已接管数量 |
+| 概览 | `overview` | — | `{ dataDir, locked, promptMode, agents, bound, layers }`：`agents` 取自宿主注册表（活性，含 cwd）；`bound` 为其中已接管数量，与存活集合求交后计数 |
 | 提示词 | `prompt.list` | `{ includeDeleted? }` | `{ items: PromptProfile[] }` |
 | | `prompt.get` | `{ id }` | `{ item }` |
 | | `prompt.create` | `{ name, description?, placement, tags? }` | `{ item }` |
@@ -333,11 +398,11 @@ HTTP 200 承载业务错误，400=非法请求，500=内部错误。所有 op �
 | | `plan.save` | `{ id?, name, description?, promptId, skills, mcp }` | `{ item }`（无 id=新建） |
 | | `plan.delete` / `plan.duplicate` | `{ id }` | `{ item }` |
 | 作用域 | `layer.list` | — | `{ items: ScopeLayer[] }` |
-| | `layer.set` | `{ scope, key, planId, overrides?, cwd? }` | `{ item }` |
-| | `layer.clear` | `{ scope, key }` | `{ ok }` |
-| 会话 | `session.state` | `{ sessionId }` | `{ active, bound, layers, effective?, prompt?, cwd? }`：`active`=宿主存活，`bound`=本插件已接管。三种组合均合法：不活 → `active:false, bound:false` 且仅 `layers`；存活未接管 → `active:true, bound:false`，给出 `effective` 但覆盖尚未生效；存活且接管 → 全字段 |
-| | `session.set` | `{ sessionId, planId?, overrides? }` | `{ layer, effective? }`：写会话层；已接管时即时刷新并返回 `effective`，未接管时只落盘、等接管时生效 |
-| | `session.reset` | `{ sessionId }` | `{ ok }`：删除 session 层（本会话单独保存的能力方案/技能/MCP/AGENTS.md 开关），本会话随之为工作区层 > 全局层 > 初始状态（全部技能与 MCP 启用、不追加提示词）；客户端 reset 成功后 reload，未保存草稿一并丢弃。按钮在既无 session 层又无未保存改动时禁用。 |
+| | `layer.set` | `{ scope, key, planId, overrides?, cwd? }` | `{ item }`：`scope` 只接受 `global` / `workspace`；传入 `session` 一律拒绝，会话层由运行时建档 |
+| | `layer.clear` | `{ scope, key }` | `{ ok }`：同样拒绝 `session` |
+| 会话 | `session.state` | `{ sessionId }` | `{ active, bound, frozen, layers, effective?, prompt?, cwd? }`：`active`=宿主存活，`bound`=本插件已接管，`frozen`=配置已定型。`frozen` 与活性无关，会话结束后仍为 `true`。不活 → `active:false, bound:false` 且仅 `layers`；存活未接管 → 给出 `effective` 但覆盖尚未生效 |
+| | `session.set` | `{ sessionId, planId?, overrides? }` | `{ layer, effective? }`：写会话层并同步重算快照。**冻结后返回 `locked`**；已接管时刷新并返回 `effective`，未接管时只落盘、等接管时生效 |
+| | `session.reset` | `{ sessionId }` | `{ ok }`：删除 session 层。**冻结后返回 `locked`**——允许重置等于允许绕过冻结；未冻结时本会话随之为工作区层 > 全局层 > 初始状态（全部技能与 MCP 启用、不追加提示词）。 |
 | | `session.agents` | — | `{ items: { sessionId, cwd, planId, bound }[] }`：列表来自宿主注册表，`bound` 标注接管 |
 | | `session.prepare` | `{ cwd, planId?, overrides? }` | `{ item: PendingSelection }`（新建会话前选择，agent 创建时按 cwd 消费一次） |
 | | `session.pending` | — | `{ items: PendingSelection[] }` |
@@ -394,16 +459,24 @@ UI 只用 baseline 模块：`react`、`@deepseek-ai/dsh-client-ui-primitives`（
 样式用内联 style/CSS 字符串注入（factory 内），不依赖构建期 CSS 管线。中英文 locale 跟随
 `@deepseek-ai/dsh-client-locale`（`ctx.locale.register(NS, {zh,en})`）。所有文案走 `t()`。
 
-**界面上的三个词各对应一个维度**（§4.1），不混用：
+**界面上的词各对应一个维度**（§4.1、§4.1.1），不混用：
 
-- 概览条主数字是**运行中会话**（活性，来自 `overview.agents`），悬停补一句「其中已接管 N 个」。
-- 作用域列表的会话层徽标分两档：`bound` → 「已接管」（常规态）；`active && !bound` →
-  「运行中·未接管」（警示态）。后者是毫秒级窗口，持续出现即故障，因此不静默隐藏。
-- 作用域「会话」页签的数据源是 `layers ∪ 已接管的运行中会话`：接管只在内存建通道、不落盘，
-  已接管但没保存过配置的会话没有层文件。只按层渲染会让列表条数少于概览的接管数，
-  因此这类会话以虚线行 + 「未保存配置」徽标补出，可直接在行内建草稿。
-- 会话面板：配置读写与技能/MCP 目录按 `active` 启用（目录读的是父 scope，不依赖接管）；只有
-  「预览真实装配」按 `bound` 启用。`active && !bound` 时给出提示：配置可写，但要等接管后才生效。
+- 概览条只显示**已接管会话 N 个**（已接管必然在运行中，不需要再并列一个「运行中会话」）。
+- 作用域列表的会话层徽标分两档：`bound` → 「已接管」（常规态）；`active && !bound` **持续超过
+  3 秒** → 「运行中·未接管」（警示态）。阈值是必要的：宿主串行派发 `agent/created`，排在前面的
+  监听器可能 await 落盘，正常窗口可达数百毫秒；只有跨过阈值仍未接管才说明装配失败。
+- 作用域「会话」页签的数据源就是 `layers`：接管即建档，每个已接管会话都有层文件。
+  仍保留「无层文件」的兜底行，仅用于建档失败（如数据目录只读）时不让会话从列表消失，
+  此时显示「建档失败」徽标。
+- 会话列表按 `updatedAt` **倒序**（后端按 `scope + key` 返回，排序在前端做）。会话行的时间列
+  标注为「配置更新于 …」并附悬停说明：它是配置文件最后写入时间，不是会话最近对话时间，
+  冻结后不再变化。
+- **会话层不提供行内编辑与清除**：唯一入口是点标题打开该会话，在「提示词与能力」浮层里改。
+  在作用域页里改会话配置既别扭（要先新建会话再跑回来），也看不到该会话的真实装配效果。
+- 「新增作用域层」只在工作区 / 全局页签出现。会话层由插件建档，给入口只会生出无法保存的草稿。
+- 会话面板：配置读写与技能/MCP 目录按 `active` 启用（目录读的是父 scope，不依赖接管）；
+  「预览真实装配」按 `bound` 启用；**编辑控件另按 `frozen` 禁用**，冻结时顶部横幅说明原因，
+  保存与恢复默认一并置灰。
 
 ### 6.1 界面用词表
 
@@ -416,7 +489,7 @@ UI 只用 baseline 模块：`react`、`@deepseek-ai/dsh-client-ui-primitives`（
 | `keep` / `remove` / `custom` | 不动 / 去掉 / 自定义 | `PromptPlacement` |
 | section、order | 段、顺序值（`0` / `3050` / `10200` 作为顺序值原样显示，不译成「第几段」） | §4.2 |
 | 存活 / 活性 | 运行中 | §4.1 |
-| 接管 / bound | 已接管（通道已建立、之后改配置即时生效；不代表已经改写了内容） | §4.1 |
+| 接管 / bound | 已接管（本会话按当前配置装配；不代表已经改写了默认行为） | §4.1 |
 | 真实装配 / 保存后效果 | 预览提示词（保存前预演，不是保存后复核） | §5 `preview.prompt` |
 
 **两套编号严禁混用**：skill 来源优先级叫 **rank**（界面显示 `rank 300`），system prompt 拼接

@@ -5,6 +5,9 @@
 > 版本：2026-11-25，支持 DeepSeek Harness **>=0.2.2-rc.3 <0.3.0**（验收基线 0.2.3-alpha.2，web profile，Node ≥ 22）
 > 状态：已实现并通过真机验收（Host + Web Client）；本文是行为契约与验收依据
 >
+> **增量修订**：会话配置的时点语义（开始对话后冻结）、会话层物化为快照、会话层入口唯一化，
+> 由 `docs/requirements-session-freeze.md` 取代本文对应条款；冲突处以该文为准。
+>
 > **术语**：用户界面的「能力方案」= 一套「提示词档案 + 技能名单 + MCP 名单」。代码、HTTP op 与磁盘
 > 布局统一使用 `plan`（`plan.*`、`plans/<id>.json`、`planId`），与界面术语「能力方案」一一对应。
 > 「Agent 预设」专指 DSH 官方的组合级功能（`@deepseek-ai/dsh-agent-preset`），与本插件的能力方案无关。

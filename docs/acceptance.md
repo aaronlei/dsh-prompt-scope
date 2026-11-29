@@ -249,12 +249,19 @@ node scripts/acceptance/run.mjs --serve
     multiple active Loader sources）。
 12. **探针直接写会话层文件**后，必须 `ctx.emit("tools/change")` 让 agent scope 的 restrict 重算，
     否则工具视图仍是旧快照；`agent/created` 监听器绑定完成前需留出余量（探针为 300ms）。
+    探针写入的会话层必须带 `snapshot`：冻结机制下装配只读快照，缺快照的层会被当作待迁移数据处理。
 13. **探针会创建真实 Agent**，会话日志默认写 `$DSH_HOME/sessions/<projectKey(cwd)>/`。验收必须同时用
     `--patch` 覆盖 `session-persistence-jsonl.root` 到临时目录（`writeStorageOverlay(..., { sessionsDir })`），
     否则会污染用户会话目录；`isolation` 检查按 `projectKey(probe.workDir)` 精确断言用户目录没有该目录、
     临时会话根目录里有该目录。
 14. **`assembly-check.mjs` 的 `addPlugin` 必须 `await`**：pnpm 安装是异步的，未等待时 `startWeb` 可能在
     profile 写入 bundle 前读取清单，导致插件不在组合树、探针拿不到 `prompt-scope:profile` 段（偶发 FAIL）。
+15. **配置冻结**：会话发出第一条消息后 `frozenAt` 写入会话层，此后 `session.set` 与 `session.reset`
+    均返回 `code:"locked"`。验收须覆盖两个方向：冻结前可正常写入；冻结后被拒绝。
+    不要用「新建后立即写」来验收保存路径——那只能证明未冻结分支可用。
+16. **历史会话**：`agent/pre-step` 只在有新消息时触发，覆盖不到插件上线前就聊过很多轮的历史会话。
+    接管时另有补判（比对会话事件流里的 `user/message`），启动迁移也会据存档补写 `frozenAt`。
+    验收历史会话时**不要先发消息**：打开即应为锁定态，否则说明补判失效。
 
 ## 8. 已知限制与待办
 
