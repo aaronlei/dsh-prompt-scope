@@ -206,6 +206,8 @@ export interface ScopeLayer {
 	/** workspace 层记录的原始 cwd。 */
 	cwd?: string;
 	overrides: Overrides;
+	/** 会话层专属：建档/重算时物化的完整生效配置；存在即表示该层已定型。 */
+	snapshot?: { promptId?: string | null };
 	/** 会话层专属：配置已定型的时刻；存在即表示该会话已开始对话、只读。 */
 	frozenAt?: string;
 	updatedAt: string;

@@ -545,6 +545,8 @@ export class SessionRuntime {
 			overrides,
 			updatedAt: existing?.updatedAt ?? nowIso(),
 		};
+		// 按三层实时合并：会话层未绑定方案时继承上层（`planId=null` 不阻断），
+		// 保存后的快照因此与实时装配一致。
 		const config = this.mergedForLayer(draft);
 		return this.deps.store.setLayer({
 			scope: "session",
@@ -594,8 +596,11 @@ export class SessionRuntime {
 	}
 
 	/**
-	 * 技能来源设置变化后刷新全部目录：
-	 * 清 OpenAI 扫描缓存、让活跃会话的 mask provider 失效，并通知浏览器端丢弃 `/` 菜单缓存。
+	 * 配置变化后刷新全部派生注册。
+	 *
+	 * 用于技能来源设置变化，以及能力方案 / 作用域层 / 提示词档案的写入：这些都会改变
+	 * 运行中会话的生效配置（未冻结会话实时合并），必须重算段注册、技能 mask 与 MCP restrict。
+	 * 同时清 OpenAI 扫描缓存，并通知浏览器端丢弃 `/` 菜单缓存。
 	 */
 	refreshAllSkillCatalogs(): void {
 		resetSkillCache();
@@ -695,16 +700,22 @@ export class SessionRuntime {
 	async withDraftConfig<T>(agent: Agent, planId: string | undefined, overrides: OverridesRecord | undefined, run: () => Promise<T>): Promise<T> {
 		const cwd = this.cwdOf(agent);
 		const saved = this.readLayer("session", String(agent.id));
+		// 冻结后配置不可改，「保存后」已经不存在：预览直接按真实装配跑（快照），忽略草稿。
+		if (saved?.frozenAt !== undefined && saved.snapshot !== undefined) return run();
 		// 草稿里的 overrides 是「保存后会提交的整份覆盖」（含已有覆盖 + 未保存改动），
 		// 直接替换会话层；planId 空串表示不绑定，等价于 session.set 的 null。
+		const draftPlanId = planId === undefined ? (saved?.planId ?? null) : (planId === "" ? null : planId);
+		const draftOverrides = overrides ?? saved?.overrides ?? {};
 		const sessionLayer: LayerRecord = {
 			scope: "session",
 			key: String(agent.id),
-			planId: planId === undefined ? (saved?.planId ?? null) : (planId === "" ? null : planId),
-			overrides: overrides ?? saved?.overrides ?? {},
+			planId: draftPlanId,
+			overrides: draftOverrides,
 			cwd,
 			updatedAt: saved?.updatedAt ?? "",
 		};
+		// 与保存路径同一条合并规则：未冻结时按三层实时合并（会话层 planId 为 null 时
+		// 继承工作区/全局方案），草稿只提供覆盖项。
 		const config = mergeEffective({
 			global: this.readLayer("global", "global"),
 			workspace: this.readLayer("workspace", workspaceKey(cwd)),
@@ -757,9 +768,10 @@ export class SessionRuntime {
 		if (draft !== undefined) return draft;
 		const cwd = this.cwdOf(agent);
 		const sessionLayer = this.readLayer("session", String(agent.id));
-		// 会话层已物化快照时直接读快照，不再合并上层：这是「会话配置冻结」的核心，
-		// 工作区/全局层后续变更因此不会穿透到既有会话。
-		if (sessionLayer?.snapshot !== undefined) {
+		// 配置在「用户发出第一条消息」时定型：冻结前每次装配都实时合并三层，
+		// 冻结后才只读物化快照。建档时写下的快照只是占位与历史迁移的降级依据，
+		// 不能让「先打开会话、后配方案」的会话定型在方案配置之前。
+		if (sessionLayer?.frozenAt !== undefined && sessionLayer.snapshot !== undefined) {
 			const config = snapshotToEffective(sessionLayer);
 			const prompt = config.promptId === null ? undefined : this.promptById(config.promptId);
 			return { config, prompt, cwd };
@@ -853,6 +865,7 @@ export class SessionRuntime {
 		const existing = this.sessionLayerOf(agent);
 		if (existing === undefined) return;
 		if (existing.frozenAt !== undefined) return;
+		// 按三层实时合并（未冻结，配置未定型）：覆盖项叠在继承来的方案上。
 		const config = this.mergedFor(agent, { planId, overrides: existing.overrides });
 		if (config === undefined) return;
 		try {
@@ -864,7 +877,7 @@ export class SessionRuntime {
 				overrides: existing.overrides,
 				snapshot: snapshotOf(config),
 				derived,
-			});
+			}, { allowMissingPlan: true });
 		}
 		catch (error) {
 			this.deps.logger.warn(`[prompt-scope] 重算会话 ${String(agent.id)} 快照失败：${errorMessage(error)}`);
@@ -974,6 +987,9 @@ export class SessionRuntime {
 			return this.freeze(agent);
 		}
 		if (existing.frozenAt !== undefined) return false;
+		// 冻结即定型：用当前实时合并结果物化快照，而不是沿用建档时的旧值。
+		// 「先打开会话、后配方案」的会话必须在这里拿到最新配置，否则会带着空快照定型。
+		const config = this.mergedFor(agent);
 		try {
 			this.deps.store.setLayer({
 				scope: "session",
@@ -981,7 +997,9 @@ export class SessionRuntime {
 				planId: existing.planId,
 				cwd: this.cwdOf(agent),
 				overrides: existing.overrides,
-				...(existing.snapshot !== undefined ? { snapshot: existing.snapshot } : {}),
+				...(config !== undefined
+					? { snapshot: snapshotOf(config) }
+					: existing.snapshot !== undefined ? { snapshot: existing.snapshot } : {}),
 				...(existing.derived !== undefined ? { derived: existing.derived } : {}),
 				frozenAt: nowIso(),
 			}, { allowMissingPlan: true });
@@ -1303,6 +1321,9 @@ export class SessionRuntime {
 
 	/** 把一个 agent 的当前状态写入会话层（恢复默认时用 null 覆盖）。 */
 	setSessionLayer(agent: Agent, planId: string | null, overrides: PendingSelection["overrides"]): LayerRecord {
+		// 写层与物化快照属于同一次操作：快照按三层实时合并（未冻结的会话装配也走这条路径），
+		// 因此「继承自工作区/全局方案 + 本会话覆盖」不会在保存时丢失。
+		const config = this.mergedFor(agent, { planId, overrides });
 		// updatedAt 由存储层生成，调用方只提交可写字段。
 		return this.deps.store.setLayer({
 			scope: "session",
@@ -1310,6 +1331,7 @@ export class SessionRuntime {
 			planId,
 			cwd: this.cwdOf(agent),
 			overrides,
+			...(config !== undefined ? { snapshot: snapshotOf(config) } : {}),
 		});
 	}
 
@@ -1371,7 +1393,11 @@ export class SessionRuntime {
 				planId: parentLayer.planId,
 				cwd: this.cwdOf(agent),
 				overrides: parentLayer.overrides,
-			});
+				// 子会话跟随父会话的定型结果：父会话已冻结时复制快照与冻结标记，
+				// 否则子会话会重新实时合并，拿到与父会话不一致的配置。
+				...(parentLayer.snapshot !== undefined ? { snapshot: parentLayer.snapshot } : {}),
+				...(parentLayer.frozenAt !== undefined ? { frozenAt: parentLayer.frozenAt } : {}),
+			}, { allowMissingPlan: true });
 		}
 		catch (error) {
 			this.deps.logger.warn(`[prompt-scope] 子会话 ${key} 继承父会话层失败：${errorMessage(error)}`);
@@ -1410,7 +1436,12 @@ export class SessionRuntime {
 			binding.syncSections = installed.syncSections;
 			binding.ready = true;
 			// 对话前选择属于用户新建的顶层会话；子 agent 复用同一 cwd 时不能消费它。
-			if (consumePending && !subagent) this.applyPendingSelection(agent);
+			// 选择可能绑定能力方案，必须重算派生注册（段文本 / 技能 mask / MCP restrict），
+			// 否则会沿用 install 时按旧配置算出的结果。
+			if (consumePending && !subagent) {
+				this.applyPendingSelection(agent);
+				binding.refresh();
+			}
 			// 接管即建档：子 agent 只继承父会话快照，不单独建档（避免无人管理的僵尸层）。
 			if (!subagent) this.ensureSessionLayer(agent);
 			// 历史会话补判：`agent/pre-step` 只在产生新消息时触发，插件上线前就聊过很多轮的

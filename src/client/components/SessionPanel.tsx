@@ -16,7 +16,7 @@ import type { ReactNode } from "react";
 import { catalog, plans, prompts, sessions } from "../api.ts";
 import { modeLabelKey } from "../modes.ts";
 import type { McpServerInfo, Translate } from "../types.ts";
-import { draftOf, isDraftDirty, overridesOf, previewDraft, sessionLayerOf, type PanelData, type PanelDraft } from "../session-draft.ts";
+import { draftOf, inheritedPlanOf, isDraftDirty, overridesOf, previewDraft, sessionLayerOf, type PanelData, type PanelDraft } from "../session-draft.ts";
 import { groupSkills, type SkillGroup } from "../skill-groups.ts";
 import { useActivePanel, usePanelOpen } from "../panel-state.ts";
 import { Preview } from "./Preview.tsx";
@@ -142,16 +142,36 @@ function SessionPanelBody(props: { t: Translate; sessionId: string; onClose: () 
 	 */
 	const frozen = data?.state.frozen === true;
 	const sessionLayer = data === undefined ? null : sessionLayerOf(data.state);
+	/** 会话未显式绑定方案时实际继承的来源（工作区优先于全局），用于下拉标识与只读判定。 */
+	const inheritedPlan = data === undefined ? undefined : inheritedPlanOf(data);
+	const inheritedPlanName = inheritedPlan === undefined
+		? undefined
+		: data?.plans.find((plan) => plan.id === inheritedPlan.planId)?.name ?? inheritedPlan.planId;
+	const inheritedSourceName = inheritedPlan === undefined || inheritedPlanName === undefined
+		? undefined
+		: t("session.planInheritedName", {
+			scope: inheritedPlan.scope === "workspace" ? t("scope.workspace") : t("scope.global"),
+			plan: inheritedPlanName,
+		});
 	const profileName = data?.state.effective?.promptId === undefined || data.state.effective.promptId === null
 		? t("plan.promptNone")
 		: data.prompts.find((prompt) => prompt.id === data.state.effective?.promptId)?.name ?? data.state.effective.promptId;
-	const sourcePlanName = sessionLayer?.planId === null || sessionLayer?.planId === undefined
-		? t("session.planDefault")
-		: data?.plans.find((plan) => plan.id === sessionLayer.planId)?.name ?? sessionLayer.planId;
+	const sourcePlanName = sessionLayer !== null && sessionLayer.planId !== null
+		? data?.plans.find((plan) => plan.id === sessionLayer.planId)?.name ?? sessionLayer.planId
+		: inheritedSourceName ?? t("session.planDefault");
 	/** 已保存的能力方案：与草稿里的选择不同时说明当前是「切换预览」状态。 */
-	const savedPlanId = sessionLayer === null
-		? (data?.state.effective?.sources?.planId ?? "")
-		: (sessionLayer.planId ?? "");
+	const savedPlanId = sessionLayer?.planId ?? "";
+	/**
+	 * 继承自工作区/全局方案时，下方配置只读：要调整必须先选择会话域的能力方案。
+	 *
+	 * 只有「确实有方案可继承」才锁；工作区与全局都没配方案时，默认就是空配置，
+	 * 允许直接在本会话调整。
+	 */
+	const inheritedLocked = draft !== undefined && draft.planId === "" && inheritedPlan !== undefined;
+	const inheritedLockedHint = inheritedLocked
+		? t("session.inheritedLockedHint", { source: inheritedSourceName ?? "" })
+		: undefined;
+	const configLocked = frozen || inheritedLocked;
 	/** 预览目标方案绑定的提示词档案名（方案未绑定档案时为 undefined）。 */
 	const previewPlan = draft === undefined || draft.planId === ""
 		? undefined
@@ -303,9 +323,15 @@ function SessionPanelBody(props: { t: Translate; sessionId: string; onClose: () 
 									value={draft.planId}
 									disabled={frozen}
 									title={frozen ? t("session.frozenHint") : undefined}
-									onChange={(planId) => setDraft(previewDraft(data, draft, planId))}
+									onChange={(planId) => {
+										// 切回「继承」时下方配置只读：同时丢弃未保存改动，
+										// 直接展示继承到的配置，避免出现「已修改但无法保存」。
+										setDraft(planId === "" && inheritedPlan !== undefined
+											? draftOf(data, draft.prepareCwd)
+											: previewDraft(data, draft, planId));
+									}}
 								>
-									<option value="">{t("session.planDefault")}</option>
+									<option value="">{inheritedSourceName ?? t("session.planDefault")}</option>
 									{data.plans.map((plan) => (
 										<option key={plan.id} value={plan.id}>{plan.name}</option>
 									))}
@@ -319,13 +345,16 @@ function SessionPanelBody(props: { t: Translate; sessionId: string; onClose: () 
 									</div>
 								)}
 								{sessionLayer === null ? <div className="dps-hint">{t("session.noLayerHint")}</div> : null}
+								{inheritedLockedHint === undefined
+									? null
+									: <div className="dps-hint">{inheritedLockedHint}</div>}
 							</div>
 
 							<div className="dps-panelSection">
 								<h3 className="dps-panelSectionTitle">{t("session.promptAppend")}</h3>
 								<TextArea
 									value={draft.promptAppend}
-									disabled={frozen}
+									disabled={configLocked}
 									onChange={(promptAppend) => setDraft({
 										...draft,
 										promptAppend,
@@ -344,7 +373,7 @@ function SessionPanelBody(props: { t: Translate; sessionId: string; onClose: () 
 										{data.skillsError === undefined ? null : <ErrorNotice message={data.skillsError} />}
 										<SkillGroups
 											t={t}
-											disabled={frozen}
+											disabled={configLocked}
 											groups={skillGroups}
 											checkedOf={(name) => draft.skillEnabled[name] !== false}
 											onToggle={(name, checked) => setDraft({
@@ -370,7 +399,7 @@ function SessionPanelBody(props: { t: Translate; sessionId: string; onClose: () 
 													<Checkbox
 														key={file.displayPath}
 														checked={draft.instructionEnabled[file.displayPath] !== false}
-														disabled={frozen}
+														disabled={configLocked}
 														label={<span className="dps-mono">{file.displayPath}</span>}
 														onChange={(checked) => setDraft({
 															...draft,
@@ -396,7 +425,7 @@ function SessionPanelBody(props: { t: Translate; sessionId: string; onClose: () 
 															<div className="dps-cardBody dps-stack">
 																<Checkbox
 																	checked={serverChecked}
-																	disabled={frozen}
+																	disabled={configLocked}
 																	label={<span className="dps-label dps-mono">{server.name}</span>}
 																	onChange={(checked) => setDraft({
 																		...draft,
@@ -417,7 +446,7 @@ function SessionPanelBody(props: { t: Translate; sessionId: string; onClose: () 
 																			<Checkbox
 																				key={tool.name}
 																				checked={draft.toolEnabled[server.name]?.[tool.name] !== false}
-																				disabled={frozen || !serverChecked}
+																				disabled={configLocked || !serverChecked}
 																				label={<span className="dps-mono">{tool.name}</span>}
 																				onChange={(checked) => setDraft({
 																					...draft,
@@ -515,8 +544,8 @@ function SessionPanelBody(props: { t: Translate; sessionId: string; onClose: () 
 						</Button>
 						<Button
 							variant="primary"
-							disabled={saving || locked || frozen || draft === undefined}
-							title={frozen ? t("session.frozenHint") : undefined}
+							disabled={saving || locked || frozen || draft === undefined || inheritedLocked}
+							title={frozen ? t("session.frozenHint") : inheritedLockedHint}
 							onClick={() => void saveDraft()}
 						>
 							{saving ? t("saving") : t("session.apply")}
@@ -535,8 +564,10 @@ function SessionPanelBody(props: { t: Translate; sessionId: string; onClose: () 
 					open={previewOpen}
 					onClose={() => setPreviewOpen(false)}
 					sessionId={sessionId}
-					planId={draft?.planId}
-					overrides={data === undefined || draft === undefined ? undefined : overridesOf(data, draft) as Record<string, unknown>}
+					// 没有未保存改动时按真实装配预览（不传草稿）：冻结会话的配置只能读快照，
+					// 传空草稿会把「继承自工作区/全局层」的方案算成空配置。
+					planId={dirty ? draft?.planId : undefined}
+					overrides={dirty && data !== undefined && draft !== undefined ? overridesOf(data, draft) as Record<string, unknown> : undefined}
 				/>
 
 				<ConfirmDialog

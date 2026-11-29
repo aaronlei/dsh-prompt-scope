@@ -48,12 +48,15 @@ export function mergeEffective(input: MergeInput): EffectiveConfigRecord {
 		.map((scope) => input[scope])
 		.filter((layer): layer is LayerRecord => layer !== null && layer !== undefined);
 
-	// 从最细到最粗找到第一个显式设置了 planId 的层。
+	// 从最细到最粗找到第一个「显式绑定」了能力方案的层。
+	// `planId === null` 表示该层没有绑定方案、跟随上层，不能挡住更粗层的方案：
+	// 否则「会话层未绑定 → 继承工作区/全局方案」与「工作区层未绑定 → 继承全局方案」
+	// 都不成立（会话/工作区层一旦存在就会把上层方案吃掉）。
 	let planId: string | null = null;
 	let hasPlan = false;
 	for (let index = layers.length - 1; index >= 0; index -= 1) {
 		const layer = layers[index]!;
-		if (layer.planId !== undefined) {
+		if (layer.planId !== undefined && layer.planId !== null) {
 			planId = layer.planId;
 			hasPlan = true;
 			break;
@@ -124,7 +127,9 @@ function mergeMcp(base: McpSelection, override: Partial<McpSelection> | undefine
 	};
 }
 
-/** 技能是否启用。 */
+/**
+ * 技能是否启用。
+ */
 export function isSkillEnabled(skills: SkillSelection, name: string): boolean {
 	return isAllowed(name, skills);
 }

@@ -785,3 +785,27 @@ test("store: 同一 server 不能同时出现在 MCP 白名单与停用名单", 
 		"bad-request",
 	);
 });
+
+test("ops: 影响会话生效配置的写入会通知运行时刷新", (t) => {
+	const { dataDir, config, store } = setup(t);
+	const handlers = new Map();
+	let calls = 0;
+	registerStoreOps(
+		{ register: (op, handler) => handlers.set(op, handler) },
+		{ dataDir, config, store, onConfigChanged: () => { calls += 1; } },
+	);
+	const call = (op, args = {}) => {
+		const handler = handlers.get(op);
+		assert.ok(handler !== undefined, `op 未注册：${op}`);
+		return handler(args);
+	};
+
+	const prompt = call("prompt.create", { name: "草稿", body: "" }).item;
+	assert.equal(calls, 0, "新建提示词不影响运行中会话，不应触发刷新");
+	call("prompt.update", { id: prompt.id, patch: { body: "正文" } });
+	assert.equal(calls, 1, "提示词正文会进入系统提示词，必须刷新");
+	call("plan.save", { name: "新方案" });
+	assert.equal(calls, 2, "能力方案会被未冻结会话实时继承，必须刷新");
+	call("layer.set", { scope: "global", key: "global", planId: null, overrides: {} });
+	assert.equal(calls, 3, "作用域层变化会改变继承来的配置，必须刷新");
+});

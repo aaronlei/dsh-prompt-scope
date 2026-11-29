@@ -130,5 +130,27 @@ export function registerStoreOps(registry: OpRegistry, deps: StoreOpDeps): void 
 		},
 	};
 
-	for (const [op, handler] of Object.entries(handlers)) registry.register(op, handler);
+	// 这些写操作会改变运行中会话的生效配置（未冻结会话实时合并），完成后必须让运行时
+	// 重新计算派生注册；否则改完方案/层，会话的 MCP 工具限制与段注册仍是旧值。
+	const notifyAfterWrite: ReadonlySet<string> = new Set([
+		"prompt.update",
+		"prompt.delete",
+		"plan.save",
+		"plan.delete",
+		"layer.set",
+		"layer.clear",
+		"trash.restore",
+	]);
+	for (const [op, handler] of Object.entries(handlers)) {
+		const notify = deps.onConfigChanged;
+		if (notify === undefined || !notifyAfterWrite.has(op)) {
+			registry.register(op, handler);
+			continue;
+		}
+		registry.register(op, (args) => {
+			const result = handler(args);
+			notify();
+			return result;
+		});
+	}
 }

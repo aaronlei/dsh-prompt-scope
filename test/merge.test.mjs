@@ -89,10 +89,19 @@ test("merge: 缺 session 层时回退到 workspace 能力方案", () => {
 	assert.equal(result.sources.sessionLayer, false);
 });
 
-test("merge: 最具体层 planId=null 表示显式无能力方案", () => {
+test("merge: 最具体层 planId=null 表示未绑定方案，继续继承上层", () => {
 	const result = merge(
 		[layer("session", "s1", null), layer("workspace", "0123456789abcdef", "plan-workspace")],
 		{ plans: [plan("plan-workspace", { promptId: "prompt-w" })] },
+	);
+	assert.equal(result.sources.planId, "plan-workspace", "null 不阻断继承，来源指向实际方案");
+	assert.equal(result.promptId, "prompt-w");
+});
+
+test("merge: 各层都未绑定方案时结果为空配置", () => {
+	const result = merge(
+		[layer("session", "s1", null), layer("workspace", "0123456789abcdef", null), layer("global", "global", null)],
+		{ plans: [] },
 	);
 	assert.equal(result.sources.planId, null);
 	assert.equal(result.promptId, null);

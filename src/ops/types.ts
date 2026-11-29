@@ -28,6 +28,13 @@ export interface StoreOpDeps {
 	config: Config;
 	/** Host 入口创建的 store 实例（可选）：传入则与运行时共享，不传则由本层自建。 */
 	store?: PromptScopeStore;
+	/**
+	 * 配置写入后的刷新钩子。
+	 *
+	 * 能力方案、作用域层、提示词档案都会改变运行中会话的生效配置（未冻结会话实时合并），
+	 * 段文本、技能 mask 与 MCP restrict 必须跟着重算，否则「改完方案，工具限制还是旧的」。
+	 */
+	onConfigChanged?: () => void;
 }
 
 /** 便捷入口：实现位于 `./store-ops.ts`，此处转出以统一集成路径。 */

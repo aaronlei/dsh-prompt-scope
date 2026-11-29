@@ -57,7 +57,14 @@ export function apply(ctx: Context, config: PromptScopeConfig): void {
 	ctx.effect(() => () => runtime.dispose(), "prompt-scope: session runtime");
 
 	const ops = createOpRegistry();
-	registerStoreOps(ops, { dataDir, config, store });
+	registerStoreOps(ops, {
+		dataDir,
+		config,
+		store,
+		// 方案 / 作用域层 / 提示词档案改动后，让运行中的会话重算派生注册
+		// （未冻结的会话按实时合并，配置会立即变化）。
+		onConfigChanged: () => runtime.refreshAllSkillCatalogs(),
+	});
 	registerRuntimeOps(ops, { runtime, config, store, dataDir });
 
 	ctx.inject(["connection"], (sctx) => {

@@ -61,7 +61,9 @@ export function sessionLayerOf(state: SessionStateResult): ScopeLayer | null {
  */
 export function isDraftDirty(draft: PanelDraft | undefined, data: PanelData | undefined): boolean {
 	if (draft === undefined || data === undefined) return false;
-	const savedPlanId = sessionLayerOf(data.state)?.planId ?? data.state.effective?.sources?.planId ?? "";
+	// 只认会话层显式绑定的方案：没有会话层或未绑定时一律视为 ""（继承由界面标识），
+	// 否则草稿从 "" 起算会被误判成「切换了方案」。
+	const savedPlanId = sessionLayerOf(data.state)?.planId ?? "";
 	if (draft.planId !== savedPlanId) return true;
 	const saved = draftOf(data, draft.prepareCwd);
 	return draft.promptAppend !== saved.promptAppend
@@ -85,6 +87,32 @@ function sameNestedBoolMap(left: Record<string, Record<string, boolean>>, right:
 		if (!sameBoolMap(left[key] ?? {}, right[key] ?? {})) return false;
 	}
 	return true;
+}
+
+/** 会话未显式绑定方案时实际继承的来源。 */
+export interface InheritedPlan {
+	/** 提供方案的层：工作区优先于全局。 */
+	scope: "workspace" | "global";
+	planId: string;
+}
+
+/**
+ * 解析会话实际继承的能力方案来源。
+ *
+ * 只应在「会话没有显式绑定方案」时使用：优先级 workspace > global，与三层合并一致。
+ * 某层的 `planId` 为空视为该层没配置方案，继续向上一层找。
+ */
+export function inheritedPlanOf(data: PanelData): InheritedPlan | undefined {
+	const layers = data.state.layers;
+	const workspacePlanId = layers?.workspace?.planId;
+	if (workspacePlanId !== null && workspacePlanId !== undefined) {
+		return { scope: "workspace", planId: workspacePlanId };
+	}
+	const globalPlanId = layers?.global?.planId;
+	if (globalPlanId !== null && globalPlanId !== undefined) {
+		return { scope: "global", planId: globalPlanId };
+	}
+	return undefined;
 }
 
 /** 由生效配置与目录推导草稿。 */
@@ -118,8 +146,9 @@ export function draftOf(data: PanelData, previousCwd: string): PanelDraft {
 	for (const file of data.instructionFiles) instructionEnabled[file.displayPath] = file.enabled;
 	return {
 		instructionEnabled,
-		// 会话层未绑定时回填合并来源里的能力方案，保存时显式保留当前生效能力方案，避免误清空。
-		planId: sessionLayer === null ? (effective?.sources?.planId ?? "") : (sessionLayer.planId ?? ""),
+		// 只记录「本会话显式绑定」的方案：没有会话层或会话层未绑定时一律留空，
+		// 由界面按上层方案显示「继承」标识；保存时以生效配置为基线，不会清空继承内容。
+		planId: sessionLayer?.planId ?? "",
 		// 追加文本是三层合并后的结果（不只看会话层），否则工作区/全局层的追加文本
 		// 在面板里会显示为空，用户无法看到当前实际生效的文案。
 		promptAppend: effective?.promptAppend ?? "",

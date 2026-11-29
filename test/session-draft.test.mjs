@@ -7,7 +7,7 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { draftOf, isDraftDirty, overridesOf, previewDraft } from "../src/client/session-draft.ts";
+import { draftOf, inheritedPlanOf, isDraftDirty, overridesOf, previewDraft } from "../src/client/session-draft.ts";
 
 /** 构造生效配置。 */
 function effective(overrides = {}) {
@@ -142,15 +142,55 @@ test("overridesOf: 白名单模式下取消勾选生成 enabled 名单", () => {
 	assert.deepEqual(overridesOf(data, draft), { skills: { enabled: ["a"], disabled: [] } });
 });
 
-test("draftOf: 会话层未绑定时回填合并来源里的能力方案", () => {
+test("draftOf: 会话层不存在时草稿保持未绑定，继承来源交给界面标识", () => {
 	const state = {
 		active: true,
+		layers: { workspace: { ...layer({}, "plan-workspace"), scope: "workspace", key: "hash" } },
 		effective: effective({
 			sources: { planId: "plan-workspace", sessionLayer: false, workspaceLayer: true, globalLayer: false },
 		}),
 	};
 	const draft = draftOf(panelData({ state }), "");
-	assert.equal(draft.planId, "plan-workspace");
+	assert.equal(draft.planId, "", "未显式绑定会话方案时，草稿不能把继承方案当成已绑定");
+});
+
+test("inheritedPlanOf: 工作区方案优先于全局方案", () => {
+	const data = panelData({
+		state: {
+			active: true,
+			layers: {
+				workspace: { ...layer({}, "plan-workspace"), scope: "workspace", key: "hash" },
+				global: { ...layer({}, "plan-global"), scope: "global", key: "global" },
+			},
+		},
+	});
+	assert.deepEqual(inheritedPlanOf(data), { scope: "workspace", planId: "plan-workspace" });
+});
+
+test("inheritedPlanOf: 工作区未配方案时回退到全局方案", () => {
+	const data = panelData({
+		state: {
+			active: true,
+			layers: {
+				workspace: { ...layer({}, null), scope: "workspace", key: "hash" },
+				global: { ...layer({}, "plan-global"), scope: "global", key: "global" },
+			},
+		},
+	});
+	assert.deepEqual(inheritedPlanOf(data), { scope: "global", planId: "plan-global" });
+});
+
+test("inheritedPlanOf: 两层都没配方案时没有继承来源", () => {
+	const data = panelData({
+		state: {
+			active: true,
+			layers: {
+				workspace: { ...layer({}, null), scope: "workspace", key: "hash" },
+				global: { ...layer({}, null), scope: "global", key: "global" },
+			},
+		},
+	});
+	assert.equal(inheritedPlanOf(data), undefined);
 });
 
 test("draftOf: 会话层显式不绑定能力方案时不回填上层能力方案", () => {
@@ -335,6 +375,25 @@ test("previewDraft: 方案级停用名单让对应 server 取消勾选", () => {
 	const preview = previewDraft(data, draftOf(data, ""), "plan-off");
 	assert.equal(preview.serverEnabled.dw, false);
 	assert.equal(preview.serverEnabled.gh, true);
+});
+
+test("isDraftDirty: 继承来的方案不算未保存改动", () => {
+	const state = {
+		active: true,
+		layers: { workspace: { ...layer({}, "plan-workspace"), scope: "workspace", key: "hash" } },
+		effective: effective({
+			sources: { planId: "plan-workspace", sessionLayer: false, workspaceLayer: true, globalLayer: false },
+		}),
+	};
+	const data = panelData({
+		state,
+		plans: [plan("plan-workspace")],
+		skills: [{ name: "a" }],
+		servers: [{ name: "dw", tools: [] }],
+	});
+	const draft = draftOf(data, "");
+	assert.equal(draft.planId, "", "继承不写入草稿的 planId");
+	assert.equal(isDraftDirty(draft, data), false, "继承状态不应提示「已修改，尚未保存」");
 });
 
 test("isDraftDirty: 初始草稿不算改动，字段或方案变化才算", () => {

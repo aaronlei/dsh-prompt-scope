@@ -116,12 +116,14 @@ test("建档：未绑定任何方案也要建档，快照为空配置而非缺�
 	assert.equal(layer.snapshot.promptAppend, "");
 });
 
-test("快照不漂移：上层方案改动不影响已建档会话的生效配置", () => {
+test("快照不漂移：冻结后上层方案改动不影响会话生效配置", () => {
 	const store = fakeStore([
 		{ scope: "global", key: "global", planId: "plan-a", overrides: {}, updatedAt: "" },
 	]);
 	const runtime = fakeRuntime(store);
 	runtime.ensureSessionLayer(AGENT);
+	// 配置在发出第一条消息时定型：先冻结，再改上层。
+	assert.equal(runtime.freeze(AGENT), true);
 	const before = runtime.effectiveWith(AGENT).config;
 	assert.deepEqual(before.skills.enabled, ["skill-x"]);
 
@@ -131,9 +133,23 @@ test("快照不漂移：上层方案改动不影响已建档会话的生效配�
 	assert.deepEqual(
 		after.skills.enabled,
 		["skill-x"],
-		"会话已物化快照，全局层改动不得穿透——否则该会话的系统提示词会变、缓存全失效",
+		"会话已冻结并物化快照，全局层改动不得穿透——否则该会话的系统提示词会变、缓存全失效",
 	);
 	assert.equal(after.sources.workspaceLayer, false, "快照态不再合并上层，来源标记应为 false");
+});
+
+test("未冻结：上层方案改动穿透到会话生效配置", () => {
+	const store = fakeStore([
+		{ scope: "global", key: "global", planId: "plan-a", overrides: {}, updatedAt: "" },
+	]);
+	const runtime = fakeRuntime(store);
+	runtime.ensureSessionLayer(AGENT);
+	assert.deepEqual(runtime.effectiveWith(AGENT).config.skills.enabled, ["skill-x"]);
+
+	// 还没开始对话：配置未定型，跟随上层变化。
+	store.setLayer({ scope: "global", key: "global", planId: null, overrides: {} });
+	const after = runtime.effectiveWith(AGENT).config;
+	assert.deepEqual(after.skills.enabled, [], "未冻结的会话应按实时合并，而不是沿用建档快照");
 });
 
 test("冻结：首次见到用户消息后写入 frozenAt，此后不可撤销", () => {

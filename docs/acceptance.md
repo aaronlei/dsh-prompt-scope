@@ -248,8 +248,9 @@ node scripts/acceptance/run.mjs --serve
     最小 `fixtures/package.json`，否则会与 `dsh-prompt-scope` 的 client 行冲突（启动失败：resolves from
     multiple active Loader sources）。
 12. **探针直接写会话层文件**后，必须 `ctx.emit("tools/change")` 让 agent scope 的 restrict 重算，
-    否则工具视图仍是旧快照；`agent/created` 监听器绑定完成前需留出余量（探针为 300ms）。
-    探针写入的会话层必须带 `snapshot`：冻结机制下装配只读快照，缺快照的层会被当作待迁移数据处理。
+    否则工具视图仍是旧快照；`agent/created` 监听器绑定完成后需留出余量（探针为 300ms）。
+    探针写入的会话层应带 `snapshot`（占位）：未冻结时装配按三层实时合并，冻结时用它定型；
+    缺快照的层会被当作待迁移数据处理。
 13. **探针会创建真实 Agent**，会话日志默认写 `$DSH_HOME/sessions/<projectKey(cwd)>/`。验收必须同时用
     `--patch` 覆盖 `session-persistence-jsonl.root` 到临时目录（`writeStorageOverlay(..., { sessionsDir })`），
     否则会污染用户会话目录；`isolation` 检查按 `projectKey(probe.workDir)` 精确断言用户目录没有该目录、

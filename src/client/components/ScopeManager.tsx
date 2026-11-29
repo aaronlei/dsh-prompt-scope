@@ -342,6 +342,40 @@ export function ScopeManager(props: {
 			showToast(t("scope.openWorkspaceFailed", { error: message }));
 		});
 	};
+	// 会话层「能力方案」列为空不一定是「没配置」：建档时会把当时生效的合并结果
+	// 物化成快照，`planId` 只是溯源。下面两张表用来把「继承自哪一层」标出来。
+	const workspaceLayerByPath = useMemo(() => {
+		const rows = new Map<string, ScopeLayer>();
+		for (const layer of data?.layers ?? []) {
+			if (layer.scope !== "workspace") continue;
+			const path = normalizeDirectory(layer.cwd);
+			if (path !== undefined) rows.set(path, layer);
+		}
+		return rows;
+	}, [data?.layers]);
+	const globalLayer = useMemo(
+		() => (data?.layers ?? []).find((layer) => layer.scope === "global"),
+		[data?.layers],
+	);
+	/** 会话层已物化快照且未显式绑定方案时，说明它继承的是哪一层。 */
+	const inheritedPlanLabel = useCallback((session: ScopeLayer): string | undefined => {
+		if (session.planId !== null || session.snapshot === undefined) return undefined;
+		const path = normalizeDirectory(session.cwd);
+		const workspacePlanId = path === undefined ? null : workspaceLayerByPath.get(path)?.planId ?? null;
+		if (workspacePlanId !== null) {
+			return t("scope.planInherited", {
+				scope: t(SCOPE_LABEL_KEY.workspace),
+				plan: planNames.get(workspacePlanId) ?? workspacePlanId,
+			});
+		}
+		if (globalLayer?.planId !== null && globalLayer?.planId !== undefined) {
+			return t("scope.planInherited", {
+				scope: t(SCOPE_LABEL_KEY.global),
+				plan: planNames.get(globalLayer.planId) ?? globalLayer.planId,
+			});
+		}
+		return t("scope.planSnapshotNone");
+	}, [globalLayer, planNames, t, workspaceLayerByPath]);
 
 	/** 修改草稿字段。 */
 	const patchDraft = (patch: Partial<LayerDraft>): void => {
@@ -616,9 +650,10 @@ export function ScopeManager(props: {
 										: scope === "workspace"
 											? workspace?.title ?? layer?.cwd ?? key
 											: t("scope.globalDefault");
-									const planLabel = layer === undefined || layer.planId === null
+									const inheritedPlan = scope === "session" && layer !== undefined ? inheritedPlanLabel(layer) : undefined;
+									const planLabel = inheritedPlan ?? (layer === undefined || layer.planId === null
 										? t("scope.planNone")
-										: planNames.get(layer.planId) ?? layer.planId;
+										: planNames.get(layer.planId) ?? layer.planId);
 									const bound = scope === "session" && boundSessionIds.has(key);
 									// 只有持续未接管才告警：瞬时窗口是宿主串行派发的正常时序。
 									const liveOnly = scope === "session" && !bound && liveOnlySessionIds.has(key);
@@ -683,7 +718,7 @@ export function ScopeManager(props: {
 											<div className="dps-scopeRowMeta">
 												<span className="dps-mono">{key}</span>
 												{rowCwd === undefined || scope === "workspace" ? null : <span>{rowCwd}</span>}
-												<span className={layer === undefined || layer.planId === null ? "dps-scopePlan dps-scopePlanNone" : "dps-scopePlan"}>
+												<span className={layer === undefined || (layer.planId === null && inheritedPlan === undefined) ? "dps-scopePlan dps-scopePlanNone" : "dps-scopePlan"}>
 													{planLabel}
 												</span>
 												<span className="dps-scopeTime" title={scope === "session" ? t("scope.configUpdatedAtHint") : undefined}>
