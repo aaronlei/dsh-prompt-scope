@@ -123,7 +123,18 @@ async function main() {
 
 		// --- 夹具（真实装配）断言 ---------------------------------------------------
 		check("probe: 无致命错误", probe.fatal === undefined, probe.fatal);
-		check("probe: 宿主装配里出现 prompt-scope:profile 段", probe.baseHasProfileSection === true);
+		// 三段定制位按需注册：会话尚未配置提示词时不会有 profile 段，
+		// 写入提示词层并触发 tools/change 重新同步后才出现在宿主装配里。
+		check(
+			"probe: 配置提示词后宿主装配里出现 prompt-scope:profile 段",
+			(probe.patchedSections ?? []).some((section) => section.name === "prompt-scope:profile"),
+			JSON.stringify(probe.patchedSections),
+		);
+		check(
+			"probe: 未配置提示词时不注册 prompt-scope:profile 段",
+			probe.baseHasProfileSection === false,
+			JSON.stringify(probe.baseSections),
+		);
 		check(
 			"probe: 会话 A 的提示词段按会话注入（含变量渲染与追加文本）",
 			typeof probe.profileSectionText === "string"
@@ -132,7 +143,8 @@ async function main() {
 			&& probe.profileSectionText.includes("{{nope}}"),
 			JSON.stringify(probe.profileSectionText),
 		);
-		check("probe: 会话 B 无注入（多会话隔离）", probe.sessionBProfileText === "");
+		// 会话 B 没有配置提示词 → 宿主装配里不应注册该段；探针以 null 表示「段不存在」。
+		check("probe: 会话 B 无注入（多会话隔离）", probe.sessionBProfileText === null, JSON.stringify(probe.sessionBProfileText));
 		check(
 			"probe: 技能 mask 只作用于被禁会话",
 			probe.victimA?.modelInvocable === false

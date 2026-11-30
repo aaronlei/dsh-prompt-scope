@@ -93,7 +93,7 @@ export function failureText(failure: ApiFailure, t: Translate): string {
 		case "bad-response":
 			return t("error.badResponse");
 		case "internal":
-			return t("error.internal");
+			return failure.error === "" ? t("error.internal") : `${t("error.internal")} ${failure.error}`;
 		case "conflict":
 			return t("error.conflict");
 		case "not-active":

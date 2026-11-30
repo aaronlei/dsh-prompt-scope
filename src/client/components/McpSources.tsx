@@ -51,7 +51,7 @@ export function McpSources(props: { t: Translate }): ReactNode {
 											</div>
 											{server.tools.length === 0 ? null : (
 												<div className="dps-faint dps-mono">
-													{server.tools.map((tool) => tool.publicName).join(" · ")}
+													{server.tools.map((tool) => tool.publicName ?? tool.name).join(" · ")}
 												</div>
 											)}
 										</div>

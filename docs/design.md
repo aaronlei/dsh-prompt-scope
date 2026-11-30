@@ -344,7 +344,7 @@ persona 等），可以整体增减。本插件注册在 **agent scope**，只�
      （server 级关闭或工具级未勾选；server 新工具默认不勾选 → 隐藏）；
    persona/profile 段不由 waterfall 干预（文本由同名 section 直接提供，置空会误伤 custom 正文）。
    兜底：`scope.ctx.tools.guard()` 对禁用 MCP 工具的调用返回拒绝原因（防幻觉调用）。
-   deny 名单与目录都按 agent 的**父 scope**（global + 预设层）视图计算，不传 `tools.definitions(agent)`
+   deny 名单与目录都按 agent 的**父 scope**（global + 预设层）视图计算，不传 `tools.getAll(agent)`
    ——agent 对象正是本插件注册的 agent scope key，传它会把插件自己的 restrict 读回来，导致被禁工具
    从目录消失、恢复启用时算不出要撤销的限制。restrict 的注册/移除会同步触发 `tools/change`，
    `refresh()` 用重入防护避免嵌套刷新，并先更新签名再移除旧限制。

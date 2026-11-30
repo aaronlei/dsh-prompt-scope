@@ -1210,7 +1210,7 @@ export class SessionRuntime {
 	/**
 	 * agent 可见的工具名（global + Agent 预设层的父 scope 视图）。
 	 *
-	 * 不能用 `tools.definitions(agent)`：插件自己的 agent scope key 就是 `agent` 对象，
+	 * 不能用 `tools.getAll(agent)`：插件自己的 agent scope key 就是 `agent` 对象，
 	 * 传入它会读到本插件注册的工具 restrict——刷新 deny 名单时等于「用自己的上一版结果
 	 * 推断这一版」，被禁工具会从视图里消失，恢复启用后反而算不出需要撤销的限制。
 	 *
@@ -1220,8 +1220,8 @@ export class SessionRuntime {
 	mcpToolNames(agent: Agent): readonly string[] {
 		const scope = this.hostSkillScope(agent);
 		const definitions = scope === undefined
-			? this.deps.ctx.tools.definitions()
-			: this.deps.ctx.tools.definitions(scope);
+			? this.deps.ctx.tools.getAll()
+			: this.deps.ctx.tools.getAll(scope);
 		return definitions.map((definition) => definition.name);
 	}
 
@@ -1731,7 +1731,7 @@ export class SessionRuntime {
 	 * agent 自有 scope 里的注册（如 on-demand loader 加载的工具）交给 `tools.guard()` 兜底。
 	 */
 	private disabledMcpToolNames(agent: Agent, config: EffectiveConfigRecord): string[] {
-		const restritable = new Set(this.deps.ctx.tools.definitions().map((definition) => definition.name));
+		const restritable = new Set(this.deps.ctx.tools.getAll().map((definition) => definition.name));
 		const names: string[] = [];
 		// 用父 scope 视图：避免读到本插件自己的 restrict（那会漏掉上一次被禁、这次要重新启用的工具）。
 		for (const name of this.mcpToolNames(agent)) {

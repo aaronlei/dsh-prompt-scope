@@ -116,7 +116,7 @@ export async function mcpCatalog(runtime: SessionRuntime, agent: Agent | undefin
 	// （无 agent 时退化为全局）。不能直接用 agent 视图：插件自己的 restrict 也是
 	// 注册在该 scope 上，会把「已被本会话禁用」的工具从目录里抹掉，面板就无法再启用它。
 	const toolNames = agent === undefined
-		? ctx.tools.definitions().map((definition) => definition.name)
+		? ctx.tools.getAll().map((definition) => definition.name)
 		: runtime.mcpToolNames(agent);
 	for (const name of toolNames) {
 		const parsed = SessionRuntime.parseMcpToolName(name);

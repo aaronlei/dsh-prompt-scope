@@ -1259,7 +1259,17 @@ async function checkLayerScope(ctx) {
 	expectOk(await call("layer.set", { scope: "global", key: "global", planId: state.planA.id }), "layer.set(global)");
 	const workspace = expectOk(await call("layer.set", { scope: "workspace", cwd: PROJECT_ROOT, planId: state.planA.id }), "layer.set(workspace)");
 	assert(/^[0-9a-f]{16}$/u.test(workspace.item?.key ?? ""), `workspace key 应为 sha1(cwd) 前 16 位，实际 ${String(workspace.item?.key)}`);
-	expectOk(await call("layer.set", { scope: "session", key: SESSION_A, planId: state.planB.id, overrides: { skills: { disabled: ["qa-layer-skill"] } } }), "layer.set(session)");
+	// 会话层入口唯一化（需求书 §7）：作用域面板不得手工建/清会话层，
+	// 会话层只能由 session.set / session.reset 经运行时建档与清除。
+	expectBusinessError(
+		await call("layer.set", { scope: "session", key: SESSION_A, planId: state.planB.id, overrides: { skills: { disabled: ["qa-layer-skill"] } } }),
+		"layer.set(session) 应被拒绝",
+		"bad-request",
+	);
+	expectOk(
+		await call("session.set", { sessionId: SESSION_A, planId: state.planB.id, overrides: { skills: { disabled: ["qa-layer-skill"] } }, cwd: PROJECT_ROOT }),
+		"session.set(A)",
+	);
 
 	const layers = expectOk(await call("layer.list", {}), "layer.list");
 	const scopes = layers.items.map((item) => item.scope);
@@ -1279,9 +1289,10 @@ async function checkLayerScope(ctx) {
 	assert(resolvedB.session === undefined, "会话 B 不应看到会话 A 的 session 层");
 	assert(resolvedB.workspace?.planId === state.planA.id, "会话 B 应继承 workspace 层");
 
-	expectOk(await call("layer.clear", { scope: "session", key: SESSION_A }), "layer.clear(session)");
+	expectBusinessError(await call("layer.clear", { scope: "session", key: SESSION_A }), "layer.clear(session) 应被拒绝", "bad-request");
+	expectOk(await call("session.reset", { sessionId: SESSION_A }), "session.reset(A)");
 	const clearedA = expectOk(await call("session.state", { sessionId: SESSION_A, cwd: PROJECT_ROOT }), "session.state(A, cleared)");
-	assert(clearedA.layers?.session === undefined, "layer.clear 后 session 层应消失");
+	assert(clearedA.layers?.session === undefined, "session.reset 后 session 层应消失");
 }
 
 // ---------------------------------------------------------------------------

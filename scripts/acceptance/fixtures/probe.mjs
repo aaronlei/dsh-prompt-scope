@@ -203,10 +203,10 @@ export function apply(ctx) {
 			// 诊断：tools 目录的全局视图、以及传 Agent 对象当 scope 时的视图差异。
 			const toolNames = (definitions) => definitions.map((item) => item.name).filter((name) => name.startsWith("mcp__")).sort();
 			result.toolDefinitions = {
-				global: toolNames(ctx.tools.definitions()),
+				global: toolNames(ctx.tools.getAll()),
 				agentObject: (() => {
 					try {
-						return toolNames(ctx.tools.definitions(agentA));
+						return toolNames(ctx.tools.getAll(agentA));
 					}
 					catch (error) {
 						return String(error?.message ?? error);

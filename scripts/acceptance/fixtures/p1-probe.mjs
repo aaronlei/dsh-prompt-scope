@@ -109,7 +109,7 @@ export function apply(ctx) {
 
 			// D) tools / assemble 传 agent scope 是否递归
 			try {
-				const defs = ctx.tools.definitions(agent);
+				const defs = ctx.tools.getAll(agent);
 				result.toolsWithAgentScope = { count: defs.length, hasMcp: defs.some((d) => d.name.startsWith("mcp__")) };
 			}
 			catch (error) {

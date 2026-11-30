@@ -2,6 +2,22 @@
 
 ## 0.2.3 — 未发布
 
+### 修复：适配宿主 `dsh-tools` 0.2.3 的工具目录 API 改名（MCP 目录加载失败）
+
+- **问题**：宿主 DSH `0.2.3-alpha.3` 的 `dsh-tools` 在破坏性重构（scoped tool registries）中把
+  `ctx.tools.definitions()` 改名为 `ctx.tools.getAll()`。插件仍按旧名调用，运行期抛
+  `TypeError: ctx.tools.definitions is not a function`，`catalog.mcp` op 返回 500 `internal`，
+  表现为 MCP 页签「加载失败」、会话能力面板「Host 内部错误」；宿主依赖仍是 `0.2.2-rc.3`，
+  TypeScript 编译期查不出这个失配。
+- **规则**：三处工具目录读取（`mcpCatalog` 全局视图、`mcpToolNames`、`disabledMcpToolNames`）
+  改用 `ctx.tools.getAll(scope?)`；peerDependencies / devDependencies 的宿主包统一升到
+  `0.2.3-alpha.3`，`engines.dsh` 下界收紧到 `>=0.2.3-alpha.3`。
+- **可诊断性**：`loadFailed` 文案补上 `{error}` 占位符——原模板没有占位符，Host 的错误原文被
+  静默丢弃，界面只剩裸的「加载失败」；`internal` 类错误在本地文案后附带 Host 原始消息。
+- **验收**：验收脚本与探针的宿主 API 调用同步改名；两条过时断言按现行规则校正——会话层只能由
+  `session.set` / `session.reset` 维护（作用域面板手工建/清一律拒绝）、三段定制位按需注册
+  （未配置提示词时不注册 `prompt-scope:profile` 段）。
+
 ### 变更：回收站从「提示词库」页签提升为独立页签
 
 - **问题**：回收站已不只服务提示词库：能力方案与会话配置的软删除记录也会进来，
