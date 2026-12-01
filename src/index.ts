@@ -10,7 +10,6 @@
  * @module dsh-prompt-scope
  */
 import type { Context } from "@deepseek-ai/cordis";
-import Schema from "@deepseek-ai/schemastery";
 import { Config, assertConfig, type Config as PromptScopeConfig } from "./config.ts";
 import { createOpRegistry, registerRoute, type ConnectionLike } from "./http.ts";
 import { registerStoreOps } from "./ops/store-ops.ts";

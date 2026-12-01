@@ -6,7 +6,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { hostSkillRoots, skillSourceList, skillSourceLabels, skillSourceRoots } from "../src/runtime/host-roots.ts";
-import { mergeSkillSourceLabels } from "../src/runtime/settings.ts";
 
 /** 断言一行来源说明字段完整：要么有真实目录，要么说明为什么没有。 */
 function assertRootShape(root, label) {

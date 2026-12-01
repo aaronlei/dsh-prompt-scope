@@ -755,8 +755,6 @@ export function ScopeManager(props: {
 										const bound = scope === "session" && boundSessionIds.has(key);
 										// 只有持续未接管才告警：瞬时窗口是宿主串行派发的正常时序。
 										const liveOnly = scope === "session" && !bound && liveOnlySessionIds.has(key);
-										// 会话已开始对话后配置定型，行内不再提供编辑与清除。
-										const frozenRow = scope === "session" && layer?.frozenAt !== undefined;
 										return (
 											<article className={layer === undefined ? "dps-scopeRow dps-scopeRowLive" : "dps-scopeRow"} key={`${scope}-${key}`}>
 												<div className="dps-scopeRowLine">

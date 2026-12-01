@@ -1,5 +1,5 @@
 /**
- * 技能来源设置的合并与展示辅助。
+ * 技能来源设置的合并。
  *
  * 部署配置（`config.extraSkillRoots` / `config.disabledSkillSources`）提供默认值；
  * 用户在设置页保存的 `$DSH_HOME/prompt-scope/settings.json` 覆盖排除项并追加自定义根。
@@ -10,19 +10,6 @@
 import { resolve } from "node:path";
 import type { Config } from "../config.ts";
 import type { EffectiveSkillSources, SkillSettingsRecord } from "./types.ts";
-
-/** 常见技能来源标签（设置页排除来源的候选；实际来源可超出此列表）。 */
-export const KNOWN_SKILL_SOURCES = [
-	"openai-project",
-	"openai-custom",
-	"project-dsh",
-	"project-agents",
-	"user-dsh",
-	"user-agents",
-	"custom",
-	"bundled",
-	"runtime",
-] as const;
 
 /** 合并所需的部署配置子集。 */
 export type SkillSourceConfig = Pick<
@@ -68,14 +55,4 @@ function mergePaths(deployment: readonly string[], stored: readonly string[] | u
 		unique.push(resolved);
 	}
 	return unique;
-}
-
-/**
- * 来源标签的展示集合：固定常见标签 + 当前实际发现的标签，排序去重。
- *
- * @param discovered - 当前目录扫描到的来源标签。
- * @returns 排序后的标签列表。
- */
-export function mergeSkillSourceLabels(discovered: readonly string[]): string[] {
-	return [...new Set([...KNOWN_SKILL_SOURCES, ...discovered])].sort();
 }

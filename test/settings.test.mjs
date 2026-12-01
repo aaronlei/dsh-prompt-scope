@@ -10,7 +10,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PromptScopeStore } from "../src/store/store.ts";
 import { StoreError } from "../src/store/validate.ts";
-import { mergeSkillSources, mergeSkillSourceLabels } from "../src/runtime/settings.ts";
+import { mergeSkillSources } from "../src/runtime/settings.ts";
 
 /** 最小插件配置。 */
 const BASE_CONFIG = {
@@ -218,11 +218,3 @@ test("mergeSkillSources: 两组追加路径各自合并去重，互不干扰", (
 	assert.deepEqual(merged.extraAgentsRoots, ["/deploy/agents", "/user/agents"]);
 });
 
-test("mergeSkillSourceLabels: 固定标签与发现标签排序去重", () => {
-	const labels = mergeSkillSourceLabels(["custom-remote", "openai-user"]);
-	assert.deepEqual(labels, [...new Set(labels)].sort());
-	assert.ok(labels.includes("openai-user"));
-	assert.ok(labels.includes("openai-project"));
-	assert.ok(labels.includes("bundled"));
-	assert.ok(labels.includes("custom-remote"));
-});

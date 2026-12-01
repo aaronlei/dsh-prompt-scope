@@ -31,11 +31,6 @@ export function subscribePanelState(listener: () => void): () => void {
 	};
 }
 
-/** 当前打开面板的会话标识。 */
-export function activePanelSession(): string | undefined {
-	return activeSessionId;
-}
-
 /** 打开某会话的面板。 */
 export function openPanel(sessionId: string): void {
 	if (activeSessionId === sessionId) return;
@@ -48,12 +43,6 @@ export function closePanel(): void {
 	if (activeSessionId === undefined) return;
 	activeSessionId = undefined;
 	notify();
-}
-
-/** 切换某会话面板。 */
-export function togglePanel(sessionId: string): void {
-	if (activeSessionId === sessionId) closePanel();
-	else openPanel(sessionId);
 }
 
 /** 订阅当前打开面板的会话标识。 */
