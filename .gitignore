@@ -4,3 +4,4 @@ lib/*.map
 /.idea/
 pnpm-workspace.yaml
 .DS_Store
+/.playwright-cli/
