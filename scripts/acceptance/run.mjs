@@ -1195,6 +1195,25 @@ async function checkExtraRoots(ctx) {
 			`同内容副本应挂在同一合并组下，实际 leader=${String(duplicate.mergeLeader)}`);
 		assert(asStringArray(duplicate.mergedWith ?? [], "duplicate.mergedWith").includes(extra.displayPath),
 			"合并组里应能看到组内其它文件（供界面展开）");
+
+		// 指令预览按当前配置推算：会话还没发过请求也要能看见追加目录的内容。
+		const preview = expectOk(await call("preview.instructions", { sessionId }), "preview.instructions(extra)");
+		const pluginMessage = preview.messages.find((message) => message.label === "plugin");
+		assert(pluginMessage !== undefined,
+			`指令预览应给出本插件追加目录的消息（无需会话先发请求）；`
+			+ `labels=${JSON.stringify(preview.messages.map((message) => message.label))}`);
+		assert(String(pluginMessage.text).includes("EXTRA-INSTRUCTION-MARKER"), "预览内容应包含追加目录的正文");
+		const files = asStringArray(preview.files.map((file) => file.displayPath), "preview.instructions files");
+		assert(files.includes(join(agentsDir, "AGENTS.md")), "预览的文件清单应包含追加目录的文件");
+		assert(!files.includes(join(dupDir, "AGENTS.md")), "同内容副本不应重复出现在预览文件清单里");
+
+		// 草稿禁用（未保存）同样参与推算：两份同内容都禁用后，预览里不再出现该内容。
+		const offPreview = expectOk(await call("preview.instructions", {
+			sessionId,
+			disabled: [join(agentsDir, "AGENTS.md"), join(dupDir, "AGENTS.md")],
+		}), "preview.instructions(disabled)");
+		assert(!JSON.stringify(offPreview.messages).includes("EXTRA-INSTRUCTION-MARKER"),
+			"禁用后预览不应再包含该文件的内容");
 		state.extraAgentsRoots = agentsDir;
 	}
 	finally {

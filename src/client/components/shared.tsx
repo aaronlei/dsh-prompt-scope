@@ -242,6 +242,31 @@ export function Button(props: {
 	);
 }
 
+/**
+ * 区块的展开/收起按钮：`▸ 展开` / `▾ 收起`（`all` 时换成「全部」文案）。
+ *
+ * 两个预览弹窗里的几处折叠共用，箭头方向与文案只此一份，避免各处写法漂移。
+ */
+export function ExpandButton(props: {
+	t: Translate;
+	/** 当前是否已展开；决定箭头方向与文案。 */
+	open: boolean;
+	onToggle: () => void;
+	/** 一次控制整组时用「全部展开 / 全部收起」文案。 */
+	all?: boolean;
+	size?: "small" | "tiny";
+	title?: string;
+}): ReactNode {
+	const label = props.all
+		? (props.open ? props.t("preview.collapseAll") : props.t("preview.expandAll"))
+		: (props.open ? props.t("preview.collapse") : props.t("preview.expand"));
+	return (
+		<Button size={props.size ?? "small"} onClick={props.onToggle} title={props.title}>
+			{`${props.open ? "▾" : "▸"} ${label}`}
+		</Button>
+	);
+}
+
 /** 单行文本输入。 */
 export function TextInput(props: {
 	value: string;
@@ -380,6 +405,8 @@ export function Modal(props: {
 	onClose: () => void;
 	children: ReactNode;
 	footer?: ReactNode;
+	/** 附加到面板上的类名（如 `dps-modalPreview` 给长文本预览统一放宽面板）。 */
+	className?: string;
 }): ReactNode {
 	const { open, onClose } = props;
 	useEffect(() => {
@@ -391,6 +418,7 @@ export function Modal(props: {
 		return () => document.removeEventListener("keydown", onKeyDown);
 	}, [open, onClose]);
 	if (!open) return null;
+	const panelClass = props.className === undefined ? "dps-modal" : `dps-modal ${props.className}`;
 	return (
 		<div
 			className="dps-modalBackdrop"
@@ -399,7 +427,7 @@ export function Modal(props: {
 				if (event.target === event.currentTarget) onClose();
 			}}
 		>
-			<div className="dps-modal" role="dialog" aria-modal="true" aria-label={props.title}>
+			<div className={panelClass} role="dialog" aria-modal="true" aria-label={props.title}>
 				<div className="dps-modalHead">
 					<h3 className="dps-modalTitle">{props.title}</h3>
 					<button type="button" className="dps-closeIcon" aria-label={props.title} onClick={onClose}>

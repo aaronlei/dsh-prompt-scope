@@ -330,6 +330,8 @@ body[data-ds-dark-theme] .dps-root {
 	background: var(--dps-surface); color: var(--dps-text); border-radius: var(--dps-radius-lg);
 	box-shadow: var(--dps-shadow); border: 1px solid var(--dps-border);
 }
+/* 两个预览（提示词 / 指令）共用同一宽度：比默认弹窗宽一档，又不至于压到右侧抽屉。 */
+.dps-modalPreview { width: min(800px, 100%); }
 .dps-modalHead { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 14px 16px; border-bottom: 1px solid var(--dps-border); }
 .dps-modalTitle { margin: 0; font-size: 15px; font-weight: 600; }
 .dps-modalBody { padding: 16px; overflow: auto; min-height: 40px; }
@@ -388,14 +390,19 @@ body[data-ds-dark-theme] .dps-root {
 
 /* --- 预览 ----------------------------------------------------------------- */
 .dps-previewMeta { display: flex; flex-wrap: wrap; gap: 6px 18px; font-size: 12px; color: var(--dps-muted); margin-bottom: 10px; }
+/* 小标题右挂操作（如「全部展开」），标题与按钮同一行对齐。 */
+.dps-subTitleRow { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; }
+.dps-subTitleRow > .dps-subTitle { margin: 0; }
 .dps-sectionList { display: flex; flex-direction: column; gap: 8px; }
 .dps-sectionRow { border: 1px solid var(--dps-border); border-radius: var(--dps-radius); padding: 8px 10px; background: var(--dps-surface); }
 .dps-sectionRowOff { opacity: 0.6; }
 .dps-sectionHead { display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: baseline; font-size: 13px; }
+/* 行尾的展开/收起按钮：贴右，与左侧标签、统计同一行。 */
+.dps-sectionHead > .dps-btn { margin-left: auto; }
 .dps-sectionName { font-weight: 500; overflow-wrap: anywhere; }
 .dps-sectionMeta { font-size: 12px; color: var(--dps-faint); display: flex; flex-wrap: wrap; gap: 4px 12px; }
 .dps-sectionText {
-	margin: 6px 0 0; max-height: 200px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere;
+	margin: 6px 0 0; max-height: 400px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere;
 	font-family: var(--dsh-font-family-mono, ui-monospace, monospace); font-size: 12px; line-height: 1.5;
 	background: var(--dps-surface-2); border-radius: var(--dps-radius); padding: 8px;
 }

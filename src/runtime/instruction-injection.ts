@@ -152,8 +152,13 @@ export interface InstructionDedupeInput {
 
 /** 一个文件的去重关系：它属于哪个合并组、组内还有谁。 */
 export interface InstructionMergeMark {
-	/** 组内实际下发的那一份（首领）；不属于任何合并组时缺省。 */
-	leader?: string;
+	/**
+	 * 合并组键 = 组内实际下发那一份的 displayPath；不属于任何合并组时缺省。
+	 *
+	 * 首领自己的 `group` 就是它自己（组内互相可见）；判「重复、不单独下发」要用
+	 * `group !== undefined && group !== displayPath`，不能只看 `group` 是否存在。
+	 */
+	group?: string;
 	/** 组内除自己以外的其它路径；没有合并时为空数组。 */
 	mergedWith: string[];
 }
@@ -169,7 +174,7 @@ export interface InstructionMergeMark {
  * 也不会被并进任何组（用户禁用后，同内容的另一份应当能顶上）。空文件不参与内容比较。
  *
  * @param files - 按读取顺序排列的候选文件。
- * @returns 与 `files` 等长的合并关系；`leader` 缺省表示它自己独立下发。
+ * @returns 与 `files` 等长的合并关系；`group` 缺省表示它自己独立下发。
  */
 export function markInstructionDuplicates(files: readonly InstructionDedupeInput[]): InstructionMergeMark[] {
 	const winnersByRealPath = new Map<string, string>();
@@ -204,78 +209,98 @@ export function markInstructionDuplicates(files: readonly InstructionDedupeInput
 		if (group === undefined) return { mergedWith: [] };
 		// 组内成员（含首领）互相可见，界面据此展开「合并 N 份」。
 		const others = (members.get(group) ?? []).filter((path) => path !== file.displayPath);
-		return others.length === 0 ? { mergedWith: [] } : { leader: group, mergedWith: others };
+		return others.length === 0 ? { mergedWith: [] } : { group, mergedWith: others };
 	});
 }
 
-/** 指令预览里的一条消息（与 `runtime/types.ts` 的返回结构一致）。 */
-export interface InstructionMessageSummary {
-	sections: {
-		displayPath: string;
-		action: InstructionSectionAction;
-		chars: number;
-		tokens: number;
-	}[];
+/** 预览用的一份指令文件：已按「启用 + 去重」过滤，按读取顺序排列。 */
+export interface PreviewInstructionFile {
+	displayPath: string;
+	content: string;
+	/** 读取序号（1..5）；5 = 本插件追加目录，其余是宿主读取的位置。 */
+	step: number;
+}
+
+/** 一条预计下发的指令消息。 */
+export interface PreviewInstructionMessage {
+	/** 消息归属：宿主基线（用户级 + 项目链）或本插件追加目录。 */
+	label: "host" | "plugin";
+	sections: { displayPath: string; chars: number; tokens: number }[];
 	text: string;
 	chars: number;
 	tokens: number;
 }
 
-/** 指令预览结果：当前生效的文件 + 逐条消息。 */
-export interface InstructionPreviewSummary {
-	messages: InstructionMessageSummary[];
+/** 指令预览结果：按当前配置推算「会下发什么」，不依赖会话是否已经发过请求。 */
+export interface PreviewInstructionResult {
+	messages: PreviewInstructionMessage[];
+	/** 将下发的文件（已去重），按读取顺序。 */
 	files: { displayPath: string; chars: number; tokens: number }[];
 	chars: number;
 	tokens: number;
 }
 
+/** 本插件追加目录的读取序号；面板分组与「宿主/插件」消息拆分都用它。 */
+export const PLUGIN_STEP = 5;
+
 /**
- * 把会话历史里的指令消息原文汇总成预览数据。
+ * 按当前配置推算指令消息（**预览**，不等会话先发一次请求）。
  *
- * 提示词预览只含 system 段；指令是 durable user 消息，单独预览。这里按出现顺序保留每条
- * 消息原文（含 `<system-reminder>` 帧），同时折算「当前生效」的文件清单：
- * 后出现的分段覆盖先前的，`remove` 的分段把该文件从清单里去掉。
+ * 形态与真实下发一致：宿主读取的文件合成一条 `<system-reminder>`（带介绍句），
+ * 本插件追加目录再合成一条，段首都是 `Instructions from: <路径>`。
+ * 调用方负责先过滤「禁用」与「合并组里不下发的那几份」，这里的 `files` 就是要发的内容。
  *
- * @param texts - 指令消息原文，按会话顺序。
- * @returns 逐条消息 + 当前生效文件 + 合计字数/token。
+ * @param files - 将下发的文件（按读取顺序，已去重）。
+ * @returns 每条消息的原文与文件清单。
  */
-export function instructionPreviewFrom(texts: readonly string[]): InstructionPreviewSummary {
-	const messages: InstructionMessageSummary[] = [];
-	const active = new Map<string, string>();
-	const order: string[] = [];
-	for (const text of texts) {
-		const sections = instructionSectionsFromText(text);
-		if (sections.length === 0) continue;
-		for (const section of sections) {
-			if (section.action === "remove") {
-				active.delete(section.displayPath);
-				continue;
-			}
-			if (!active.has(section.displayPath)) order.push(section.displayPath);
-			active.set(section.displayPath, section.content);
-		}
+export function previewInstructionMessages(files: readonly PreviewInstructionFile[]): PreviewInstructionResult {
+	const hostFiles = files.filter((file) => file.step !== PLUGIN_STEP);
+	const pluginFiles = files.filter((file) => file.step === PLUGIN_STEP);
+	const messages: PreviewInstructionMessage[] = [];
+	for (const [label, group] of [["host", hostFiles], ["plugin", pluginFiles]] as const) {
+		if (group.length === 0) continue;
+		const sections = group.map((file) => ({
+			action: "set" as const,
+			displayPath: file.displayPath,
+			content: file.content,
+		}));
+		const text = renderInstructionText(sections);
+		if (text === undefined) continue;
 		messages.push({
-			sections: sections.map((section) => ({
-				displayPath: section.displayPath,
-				action: section.action,
-				chars: section.content.length,
-				tokens: estimateTokens(section.content),
+			label,
+			sections: group.map((file) => ({
+				displayPath: file.displayPath,
+				chars: file.content.length,
+				tokens: estimateTokens(file.content),
 			})),
 			text,
 			chars: text.length,
 			tokens: estimateTokens(text),
 		});
 	}
-	const files = order.flatMap((displayPath) => {
-		const text = active.get(displayPath);
-		return text === undefined || text === "" ? [] : [{ displayPath, chars: text.length, tokens: estimateTokens(text) }];
-	});
 	return {
 		messages,
-		files,
-		chars: files.reduce((sum, file) => sum + file.chars, 0),
-		tokens: files.reduce((sum, file) => sum + file.tokens, 0),
+		files: files.map((file) => ({
+			displayPath: file.displayPath,
+			chars: file.content.length,
+			tokens: estimateTokens(file.content),
+		})),
+		chars: files.reduce((sum, file) => sum + file.content.length, 0),
+		tokens: files.reduce((sum, file) => sum + estimateTokens(file.content), 0),
 	};
+}
+
+/**
+ * 这份文件是否需要单独下发（`false` = 它已被组内更靠前的一份代表）。
+ *
+ * 首领的 `group` 等于自己，所以不能只看 `group` 是否存在——这是「合并组互相可见」之后
+ * 最容易踩的坑：写错会把首领也当成重复，结果一条都不发。
+ *
+ * @param mark - 去重关系。
+ * @param displayPath - 这份文件自己的路径。
+ */
+export function isDuplicateInstruction(mark: InstructionMergeMark, displayPath: string): boolean {
+	return mark.group !== undefined && mark.group !== displayPath;
 }
 
 /** 单段文本。 */

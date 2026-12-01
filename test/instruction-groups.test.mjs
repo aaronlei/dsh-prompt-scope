@@ -13,6 +13,7 @@ import {
 	linkedInstructionPaths,
 	toggleInstructionGroup,
 	toggleLinkedInstruction,
+	visibleInstructionFiles,
 } from "../src/client/instruction-groups.ts";
 
 /** 造一条清单项。 */
@@ -83,4 +84,26 @@ test("linkedInstructionPaths: 同组合并文件的勾选联动", () => {
 	const off = toggleLinkedInstruction(on, files, "~/.dsh/AGENTS.md", false);
 	assert.equal(off["~/.dsh/AGENTS.md"], false);
 	assert.equal(off["~/.agents/AGENTS.md"], false, "取消任意一份=整组取消");
+});
+
+test("visibleInstructionFiles: 合并组只留实际下发的那一份（首领）", () => {
+	const files = [
+		file("~/.dsh/AGENTS.md", 1, "user-dsh", { mergeLeader: "~/.dsh/AGENTS.md", mergedWith: ["~/.agents/AGENTS.md"] }),
+		file("~/.agents/AGENTS.md", 2, "user-agents", { mergeLeader: "~/.dsh/AGENTS.md", mergedWith: ["~/.dsh/AGENTS.md"] }),
+		file("AGENTS.md", 3, "project"),
+	];
+	assert.deepEqual(
+		visibleInstructionFiles(files).map((item) => item.displayPath),
+		["~/.dsh/AGENTS.md", "AGENTS.md"],
+		"同组只显示一条，且是真正下发的那份，分组标题才对得上",
+	);
+});
+
+test("visibleInstructionFiles: 独立文件不受影响，同 step 时保留靠前那条", () => {
+	const files = [
+		file("/a/AGENTS.md", 5, "plugin-extra", { mergeLeader: "/a/AGENTS.md", mergedWith: ["/b/AGENTS.md"] }),
+		file("/b/AGENTS.md", 5, "plugin-extra", { mergeLeader: "/a/AGENTS.md", mergedWith: ["/a/AGENTS.md"] }),
+		file("/c/AGENTS.md", 5, "plugin-extra"),
+	];
+	assert.deepEqual(visibleInstructionFiles(files).map((item) => item.displayPath), ["/a/AGENTS.md", "/c/AGENTS.md"]);
 });

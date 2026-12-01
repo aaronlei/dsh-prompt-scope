@@ -8,7 +8,7 @@
  * @module dsh-prompt-scope/client/api
  */
 import { API_URL } from "./consts.ts";
-import type { AgentSession, AgentsFileInfo, EffectiveConfig, InstructionPreviewResult, LayerSetInput, McpCatalogInfo, McpServerInfo, OverviewInfo, PingInfo, Plan, PlanSaveInput, PreparedSelection, PreviewResult, PromptCreateInput, PromptPatch, PromptProfile, ScopeKind, ScopeLayer, SessionSetInput, SessionStateResult, SkillCatalogInfo, SkillSourcesInfo, SkillSourcesSaveInput, SkillSourcesSaveResult, TrashEntry } from "./types.ts";
+import type { AgentSession, AgentsFileInfo, EffectiveConfig, InstructionPreviewResult, LayerSetInput, McpCatalogInfo, OverviewInfo, PingInfo, Plan, PlanSaveInput, PreparedSelection, PreviewResult, PromptCreateInput, PromptPatch, PromptProfile, ScopeKind, ScopeLayer, SessionSetInput, SessionStateResult, SkillCatalogInfo, SkillSourcesInfo, SkillSourcesSaveInput, SkillSourcesSaveResult, TrashEntry } from "./types.ts";
 
 /** 统一失败结构。 */
 export interface ApiFailure {
@@ -175,9 +175,17 @@ export function previewPrompt(args: {
 	return postOp<PreviewResult>("preview.prompt", payload);
 }
 
-/** 指令预览：会话里实际下发的 `AGENTS.md` / `CLAUDE.md` 消息（与提示词预览分开）。 */
-export function previewInstructions(sessionId: string): Promise<ApiResult<InstructionPreviewResult>> {
-	return postOp("preview.instructions", { sessionId });
+/**
+ * 指令预览：按当前配置推算会下发的 `AGENTS.md` / `CLAUDE.md` 消息（与提示词预览分开）。
+ *
+ * @param sessionId - 目标会话。
+ * @param disabled - 草稿里的禁用名单（面板未保存的勾选）；缺省用会话生效配置。
+ */
+export function previewInstructions(sessionId: string, disabled?: readonly string[]): Promise<ApiResult<InstructionPreviewResult>> {
+	return postOp("preview.instructions", {
+		sessionId,
+		...(disabled === undefined ? {} : { disabled: [...disabled] }),
+	});
 }
 
 /** 能力方案。 */

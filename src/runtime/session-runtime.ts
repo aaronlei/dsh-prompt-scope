@@ -47,13 +47,18 @@ import {
 import {
 	INSTRUCTION_SECTION_PREFIX,
 	MAX_SOURCE_BYTES,
+	PLUGIN_STEP,
 	instructionSectionsFromText,
+	isDuplicateInstruction,
 	markInstructionDuplicates,
 	mergeInstructionSections,
 	messageText,
 	planInstructionSections,
+	previewInstructionMessages,
 	renderInstructionText,
 	type InstructionDedupeInput,
+	type InstructionMergeMark,
+	type PreviewInstructionFile,
 } from "./instruction-injection.ts";
 import { invalidateClientSkillCatalog } from "./notify.ts";
 import {
@@ -67,6 +72,7 @@ import { resolveSessionPresence, SESSION_PRESENCE_TTL_MS, type SessionPresence }
 import type {
 	AgentsFileItem,
 	EffectiveConfigRecord,
+	InstructionPreviewResult,
 	LayerRecord,
 	OverridesRecord,
 	PendingSelection,
@@ -183,6 +189,56 @@ function realpathOf(path: string): string {
 	catch {
 		return path;
 	}
+}
+
+/**
+ * 一个指令候选文件：面板清单、预览与注入都从同一份事实出发。
+ *
+ * 三处共用 `SessionRuntime.instructionEntries()` 的结果，避免「面板说一套、实际发另一套」。
+ */
+interface InstructionEntry {
+	displayPath: string;
+	absolutePath: string;
+	/** 解析软链后的真实路径；解析失败时退回绝对路径。 */
+	realPath: string;
+	/** 读取序号（1 `$DSH_HOME`、2 `$DSH_AGENTS_HOME`、3 项目链、5 本插件追加目录）。 */
+	step: number;
+	/** 来源标签：`user-dsh` / `user-agents` / `project` / `plugin-extra`。 */
+	source: string;
+	/** 用户是否启用（会话级禁用名单）；与「读不到正文」是两回事。 */
+	enabled: boolean;
+	/** 是否来自本插件追加目录（`extraAgentsRoots`）。 */
+	extra: boolean;
+	/** 正文；被禁用、读不到、超过单文件上限时缺省。 */
+	content?: string;
+}
+
+/** 去重判定输入：被禁用或读不到正文的文件不参与「谁赢」。 */
+function toDedupeInputs(entries: readonly InstructionEntry[]): InstructionDedupeInput[] {
+	return entries.map((entry) => ({
+		displayPath: entry.displayPath,
+		realPath: entry.realPath,
+		enabled: entry.enabled && entry.content !== undefined,
+		...(entry.content === undefined ? {} : { content: entry.content }),
+	}));
+}
+
+/**
+ * 真正要单独下发的候选：有正文，且不是合并组里被代表的那一份。
+ *
+ * 首领的 `group` 等于自己，判重要走 `isDuplicateInstruction`，不能只看 `group` 是否存在。
+ */
+function sendableEntries(
+	entries: readonly InstructionEntry[],
+	marks: readonly InstructionMergeMark[],
+): (InstructionEntry & { content: string })[] {
+	const sendable: (InstructionEntry & { content: string })[] = [];
+	entries.forEach((entry, index) => {
+		if (entry.content === undefined) return;
+		if (isDuplicateInstruction(marks[index], entry.displayPath)) return;
+		sendable.push({ ...entry, content: entry.content });
+	});
+	return sendable;
 }
 
 /** 运行时依赖。 */
@@ -1211,7 +1267,21 @@ export class SessionRuntime {
 	}
 
 	/**
-	 * 用户追加目录里的指令文件（不递归，只取目录顶层的候选文件名）。
+	 * 追加目录下的候选路径全集（不递归，只取目录顶层的候选文件名）。
+	 *
+	 * 既用于发现当前存在的文件，也作为「受管路径」给历史里已下发过的文件发撤回
+	 * ——后者要包含当前已不存在/被禁用的路径。
+	 */
+	private extraAgentsPaths(): string[] {
+		const paths: string[] = [];
+		for (const directory of this.skillSources().extraAgentsRoots) {
+			for (const name of INSTRUCTION_FILE_NAMES) paths.push(join(directory, name));
+		}
+		return paths;
+	}
+
+	/**
+	 * 用户追加目录里当前存在的指令文件。
 	 *
 	 * 宿主只认它自己的几个位置；这里的追加根是 DSH 读不到的部分，属于本插件的
 	 * 增量能力。已出现在宿主清单里的文件跳过，避免同一份文件出现两次。
@@ -1219,32 +1289,18 @@ export class SessionRuntime {
 	private extraAgentsFiles(hosted: readonly { absolutePath: string }[]): { displayPath: string; absolutePath: string }[] {
 		const seen = new Set(hosted.map((file) => file.absolutePath));
 		const found: { displayPath: string; absolutePath: string }[] = [];
-		for (const directory of this.skillSources().extraAgentsRoots) {
-			for (const name of INSTRUCTION_FILE_NAMES) {
-				const absolutePath = join(directory, name);
-				if (seen.has(absolutePath)) continue;
-				try {
-					if (!statSync(absolutePath).isFile()) continue;
-				}
-				catch {
-					continue;
-				}
-				seen.add(absolutePath);
-				found.push({ displayPath: absolutePath, absolutePath });
+		for (const absolutePath of this.extraAgentsPaths()) {
+			if (seen.has(absolutePath)) continue;
+			try {
+				if (!statSync(absolutePath).isFile()) continue;
 			}
+			catch {
+				continue;
+			}
+			seen.add(absolutePath);
+			found.push({ displayPath: absolutePath, absolutePath });
 		}
 		return found;
-	}
-
-	/**
-	 * 追加目录的候选路径全集（含当前不存在/被禁用的），用于给历史里已下发过的文件发撤回。
-	 */
-	private extraAgentsCandidates(): string[] {
-		const paths: string[] = [];
-		for (const directory of this.skillSources().extraAgentsRoots) {
-			for (const name of INSTRUCTION_FILE_NAMES) paths.push(join(directory, name));
-		}
-		return paths;
 	}
 
 	/**
@@ -1258,48 +1314,80 @@ export class SessionRuntime {
 	 * @returns 按读取顺序排列的指令文件。
 	 */
 	async agentsFileItems(agent: Agent): Promise<AgentsFileItem[]> {
-		const hosted = await this.hostedAgentsFiles(agent);
-		const disabled = new Set(this.effective(agent).config.agentsMd.disabled);
-		const dshGlobal = join(resolveDshHome(), "AGENTS.md");
-		const agentsGlobal = join(resolveAgentsHome(), "AGENTS.md");
-		const hostedPaths = new Set(hosted.map((file) => file.absolutePath));
-		const entries = [...hosted, ...this.extraAgentsFiles(hosted)].map((file) => {
-			// 序号与「指令来源」页同一套：1 用户级 $DSH_HOME、2 $DSH_AGENTS_HOME、
-			// 3 项目链（含 .local 覆盖层）、5 本插件追加目录。会话内动态补读（4）不在基线清单里。
-			const step = file.absolutePath === dshGlobal
-				? 1
-				: (file.absolutePath === agentsGlobal ? 2 : (hostedPaths.has(file.absolutePath) ? 3 : 5));
-			const source = step === 1
-				? "user-dsh"
-				: (step === 2 ? "user-agents" : (step === 3 ? "project" : "plugin-extra"));
-			const enabled = !disabled.has(file.displayPath);
-			return {
-				file,
-				step,
-				source,
-				enabled,
-				realPath: realpathOf(file.absolutePath),
-				content: enabled ? this.readInstructionSource(file.absolutePath) : undefined,
-			};
-		});
-		const marks = markInstructionDuplicates(entries.map((entry): InstructionDedupeInput => ({
-			displayPath: entry.file.displayPath,
-			realPath: entry.realPath,
-			enabled: entry.enabled && entry.content !== undefined,
-			...(entry.content === undefined ? {} : { content: entry.content }),
-		})));
+		const entries = await this.instructionEntries(agent, new Set(this.effective(agent).config.agentsMd.disabled));
+		const marks = markInstructionDuplicates(toDedupeInputs(entries));
 		return entries.map((entry, index) => {
 			const mark = marks[index];
 			return {
-				displayPath: entry.file.displayPath,
-				absolutePath: entry.file.absolutePath,
+				displayPath: entry.displayPath,
+				absolutePath: entry.absolutePath,
 				enabled: entry.enabled,
 				step: entry.step,
 				source: entry.source,
-				...(mark.leader === undefined ? {} : { mergeLeader: mark.leader }),
+				...(mark.group === undefined ? {} : { mergeLeader: mark.group }),
 				...(mark.mergedWith.length === 0 ? {} : { mergedWith: [...mark.mergedWith] }),
 			};
 		});
+	}
+
+	/**
+	 * 指令预览：按当前配置推算「会下发哪些指令消息」。
+	 *
+	 * 不等会话先发一次请求——与「预览提示词」同一口径：宿主发现哪些文件、我们补发哪些，
+	 * 都按当下的目录与勾选算出来（含面板里未保存的禁用改动）。
+	 *
+	 * @param agent - 目标会话。
+	 * @param disabledOverride - 草稿里的禁用名单；缺省用会话生效配置。
+	 * @returns 预计下发的消息与文件清单。
+	 */
+	async previewInstructions(agent: Agent, disabledOverride?: readonly string[]): Promise<InstructionPreviewResult> {
+		const disabled = new Set(disabledOverride ?? this.effective(agent).config.agentsMd.disabled);
+		const entries = await this.instructionEntries(agent, disabled);
+		const marks = markInstructionDuplicates(toDedupeInputs(entries));
+		// 禁用、读不到、以及合并组里不下发的那几份都不进预览。
+		const files = sendableEntries(entries, marks).map((entry): PreviewInstructionFile => ({
+			displayPath: entry.displayPath,
+			content: entry.content,
+			step: entry.step,
+		}));
+		return previewInstructionMessages(files);
+	}
+
+	/**
+	 * 指令文件的全部候选（宿主读取的位置 + 本插件追加目录）：面板清单、预览、注入共用。
+	 *
+	 * @param agent - 目标会话。
+	 * @param disabled - 本次判定下视为禁用的 displayPath 集合（可以是草稿）。
+	 */
+	private async instructionEntries(agent: Agent, disabled: ReadonlySet<string>): Promise<InstructionEntry[]> {
+		const hosted = await this.hostedAgentsFiles(agent);
+		const extra = this.extraAgentsFiles(hosted);
+		const dshGlobal = join(resolveDshHome(), "AGENTS.md");
+		const agentsGlobal = join(resolveAgentsHome(), "AGENTS.md");
+		const entryOf = (file: { displayPath: string; absolutePath: string }, isExtra: boolean): InstructionEntry => {
+			// 序号与「指令来源」页同一套：1 用户级 $DSH_HOME、2 $DSH_AGENTS_HOME、
+			// 3 项目链（含 .local 覆盖层）、5 本插件追加目录。会话内动态补读（4）不在基线清单里。
+			const step = isExtra
+				? PLUGIN_STEP
+				: (file.absolutePath === dshGlobal ? 1 : (file.absolutePath === agentsGlobal ? 2 : 3));
+			const enabled = !disabled.has(file.displayPath);
+			return {
+				displayPath: file.displayPath,
+				absolutePath: file.absolutePath,
+				realPath: realpathOf(file.absolutePath),
+				step,
+				source: step === 1
+					? "user-dsh"
+					: (step === 2 ? "user-agents" : (step === 3 ? "project" : "plugin-extra")),
+				enabled,
+				extra: isExtra,
+				content: enabled ? this.readInstructionSource(file.absolutePath) : undefined,
+			};
+		};
+		return [
+			...hosted.map((file) => entryOf(file, false)),
+			...extra.map((file) => entryOf(file, true)),
+		];
 	}
 
 	/**
@@ -1371,39 +1459,16 @@ export class SessionRuntime {
 	private async injectExtraInstructions(agent: Agent, decision: PreStepDecision): Promise<PreStepDecision> {
 		if (decision.kind !== "enter") return decision;
 		if (this.skillSources().extraAgentsRoots.length === 0) return decision;
-		const hosted = await this.hostedAgentsFiles(agent);
 		const disabled = new Set(this.effective(agent).config.agentsMd.disabled);
 		// 宿主那几份也参与去重：追加目录里的同一份内容（软链或相同副本）不再重复下发。
-		const hostedEntries = hosted.map((file) => {
-			const enabled = !disabled.has(file.displayPath);
-			const content = enabled ? this.readInstructionSource(file.absolutePath) : undefined;
-			return {
-				displayPath: file.displayPath,
-				realPath: realpathOf(file.absolutePath),
-				enabled: content !== undefined,
-				...(content === undefined ? {} : { content }),
-			};
-		});
-		const extraEntries = this.extraAgentsFiles(hosted).map((file) => {
-			const enabled = !disabled.has(file.displayPath);
-			const content = enabled ? this.readInstructionSource(file.absolutePath) : undefined;
-			return {
-				displayPath: file.displayPath,
-				realPath: realpathOf(file.absolutePath),
-				enabled: content !== undefined,
-				...(content === undefined ? {} : { content }),
-			};
-		});
-		const marks = markInstructionDuplicates([...hostedEntries, ...extraEntries]);
-		const desired: { path: string; content: string }[] = [];
-		extraEntries.forEach((entry, index) => {
-			// 被判进某个合并组的文件不单独下发（组内已有一份在发）。
-			if (entry.content === undefined || marks[hostedEntries.length + index].leader !== undefined) return;
-			desired.push({ path: entry.displayPath, content: entry.content });
-		});
+		const entries = await this.instructionEntries(agent, disabled);
+		const marks = markInstructionDuplicates(toDedupeInputs(entries));
+		const desired = sendableEntries(entries, marks)
+			.filter((entry) => entry.extra)
+			.map((entry) => ({ path: entry.displayPath, content: entry.content }));
 		const known = this.instructionHistory(agent);
 		if (known === undefined && this.injectedWithoutHistory.has(agent)) return decision;
-		const sections = planInstructionSections(desired, known ?? new Map(), this.extraAgentsCandidates());
+		const sections = planInstructionSections(desired, known ?? new Map(), this.extraAgentsPaths());
 		const text = renderInstructionText(sections);
 		if (text === undefined) return decision;
 		if (known === undefined) this.injectedWithoutHistory.add(agent);

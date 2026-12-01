@@ -8,18 +8,14 @@
  */
 import type { Agent } from "@deepseek-ai/dsh-agent";
 import { renderPrompt } from "@deepseek-ai/dsh-system-prompt";
-import { instructionPreviewFrom, messageText } from "./instruction-injection.ts";
 import { isSkillEnabled } from "./merge.ts";
 import {
 	PROFILE_SECTION,
 	SessionRuntime,
 	mcpSectionServer,
-	type EffectiveContext,
 } from "./session-runtime.ts";
 import type {
 	EffectiveConfigRecord,
-	InstructionPreviewMessage,
-	InstructionPreviewResult,
 	McpServerItem,
 	McpToolItem,
 	PreviewResult,
@@ -166,7 +162,7 @@ export interface PreviewOverride {
  * 系统提示词预览（**只含 system 段**）。
  *
  * 指令文件（`AGENTS.md` / `CLAUDE.md`）是 durable user 消息，与 system prompt 是两个
- * 独立对象，不混进这里——它们由 {@link instructionPreview} 单独预览。
+ * 独立对象，不混进这里——由 `preview.instructions`（`SessionRuntime.previewInstructions`）单独预览。
  *
  * @param runtime - 会话运行时。
  * @param agent - 目标会话的活跃 Agent。
@@ -179,7 +175,6 @@ export async function previewPrompt(
 	override?: PreviewOverride,
 ): Promise<PreviewResult> {
 	const ctx = runtime.context();
-	const effective: EffectiveContext = runtime.effective(agent);
 	const assembly = await ctx.systemPrompt.assemble({ scope: agent, agent });
 	const overriddenSections = override?.profileText === undefined
 		? assembly.sections
@@ -218,35 +213,3 @@ export async function previewPrompt(
 	};
 }
 
-/**
- * 指令预览：会话里实际下发的指令消息（宿主基线与增量 + 本插件追加目录）。
- *
- * 与提示词预览分开：DSH 的 system prompt 与 `agent-instructions` 的 user 消息是两个
- * 独立对象（会话 JSONL 里也是两条不同事件），混在一张表里看不出边界。
- *
- * @param agent - 目标会话的活跃 Agent。
- * @returns 消息原文与当前生效的文件清单。
- */
-export function instructionPreview(agent: Agent): InstructionPreviewResult {
-	return instructionPreviewFrom(instructionMessages(agent));
-}
-
-/** 会话历史里的指令消息原文（按出现顺序）。 */
-function instructionMessages(agent: Agent): string[] {
-	const session = agent.session as unknown as {
-		seq: number;
-		eventAt?: (seq: number) => { type?: string; data?: unknown } | undefined;
-	};
-	const eventAt = session.eventAt;
-	if (typeof eventAt !== "function") return [];
-	const texts: string[] = [];
-	for (let index = 0; index < session.seq; index += 1) {
-		const event = eventAt.call(session, index);
-		if (event?.type !== "user/message") continue;
-		const data = event.data as { source?: { kind?: string }; content?: unknown } | undefined;
-		if (data?.source?.kind !== "agent-instructions") continue;
-		const text = messageText(data.content);
-		if (text !== undefined && text.trim() !== "") texts.push(text);
-	}
-	return texts;
-}

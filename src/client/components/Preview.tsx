@@ -7,11 +7,11 @@
  *
  * @module dsh-prompt-scope/client/components/Preview
  */
-import { useCallback } from "react";
+import { useCallback, useState } from "react";
 import type { ReactNode } from "react";
 import { previewPrompt } from "../api.ts";
 import type { PreviewResult, Translate } from "../types.ts";
-import { Button, Loading, Modal, copyText, failureText, useAsync, useToast } from "./shared.tsx";
+import { Button, ExpandButton, Loading, Modal, copyText, failureText, useAsync, useToast } from "./shared.tsx";
 
 /** 预览弹窗 props。 */
 export interface PreviewProps {
@@ -118,6 +118,9 @@ export function Preview(props: PreviewProps): ReactNode {
 		return result;
 	}, [open, sessionId, promptId, append, planId, overrides, t]);
 	const state = useAsync(load, [load]);
+	// 段落清单动辄几十行，默认收起，让「渲染全文」直接露出来；逐段文本同理。
+	const [sectionsOpen, setSectionsOpen] = useState(false);
+	const [textsOpen, setTextsOpen] = useState(false);
 	const title = props.subject === undefined ? t("preview.title") : `${t("preview.title")} — ${props.subject}`;
 
 	const copyRendered = (): void => {
@@ -134,6 +137,7 @@ export function Preview(props: PreviewProps): ReactNode {
 			open={open}
 			title={title}
 			onClose={onClose}
+			className="dps-modalPreview"
 			footer={(
 				<>
 					<Button onClick={state.reload} disabled={state.loading}>{t("preview.refresh")}</Button>
@@ -154,17 +158,30 @@ export function Preview(props: PreviewProps): ReactNode {
 							<span>{t("preview.totalTokens", { tokens: state.data.tokens })}</span>
 							<span>{t("preview.totalChars", { chars: state.data.chars ?? state.data.totalChars ?? 0 })}</span>
 						</div>
-						<SectionTable t={t} sections={state.data.sections} />
+						<div>
+							<div className="dps-subTitleRow">
+								<h4 className="dps-subTitle">{t("preview.sectionList")}</h4>
+								{state.data.sections.length === 0 ? null : (
+									<ExpandButton t={t} open={sectionsOpen} onToggle={() => setSectionsOpen(!sectionsOpen)} />
+								)}
+							</div>
+							{state.data.sections.length === 0 || sectionsOpen
+								? <SectionTable t={t} sections={state.data.sections} />
+								: null}
+						</div>
 						<div>
 							<h4 className="dps-subTitle">{t("preview.rendered")}</h4>
 							<pre className="dps-code">{state.data.rendered === "" ? t("preview.noText") : state.data.rendered}</pre>
 						</div>
-						<details className="dps-details">
-							<summary className="dps-summary">{t("preview.section")}</summary>
-							<div className="dps-detailsBody">
-								<SectionTexts t={t} sections={state.data.sections} />
+						{state.data.sections.some((section) => section.text !== undefined) ? (
+							<div>
+								<div className="dps-subTitleRow">
+									<h4 className="dps-subTitle">{t("preview.section")}</h4>
+									<ExpandButton t={t} open={textsOpen} onToggle={() => setTextsOpen(!textsOpen)} />
+								</div>
+								{textsOpen ? <SectionTexts t={t} sections={state.data.sections} /> : null}
 							</div>
-						</details>
+						) : null}
 					</div>
 				)}
 				{toast === undefined ? null : <div className="dps-toast">{toast}</div>}

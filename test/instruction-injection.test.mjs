@@ -11,12 +11,13 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
 	MAX_INJECTED_BYTES,
-	instructionPreviewFrom,
 	instructionSectionsFromText,
+	isDuplicateInstruction,
 	markInstructionDuplicates,
 	mergeInstructionSections,
 	messageText,
 	planInstructionSections,
+	previewInstructionMessages,
 	renderInstructionText,
 } from "../src/runtime/instruction-injection.ts";
 
@@ -135,8 +136,8 @@ test("markInstructionDuplicates: 软链指向同一真实文件时只留一份",
 	]);
 	// 首领先行下发，后一份并进同一组；两边都知道组内还有谁（供界面「合并 N 份」展开）。
 	assert.deepEqual(marks, [
-		{ leader: "~/.dsh/AGENTS.md", mergedWith: ["~/.agents/AGENTS.md"] },
-		{ leader: "~/.dsh/AGENTS.md", mergedWith: ["~/.dsh/AGENTS.md"] },
+		{ group: "~/.dsh/AGENTS.md", mergedWith: ["~/.agents/AGENTS.md"] },
+		{ group: "~/.dsh/AGENTS.md", mergedWith: ["~/.dsh/AGENTS.md"] },
 	]);
 });
 
@@ -145,7 +146,7 @@ test("markInstructionDuplicates: 相同副本（内容 trim 后一致）也只�
 		{ displayPath: "/a/AGENTS.md", realPath: "/a/AGENTS.md", content: "# rule\n", enabled: true },
 		{ displayPath: "/b/AGENTS.md", realPath: "/b/AGENTS.md", content: "  # rule  \n\n", enabled: true },
 	]);
-	assert.deepEqual(marks.map((mark) => mark.leader), ["/a/AGENTS.md", "/a/AGENTS.md"]);
+	assert.deepEqual(marks.map((mark) => mark.group), ["/a/AGENTS.md", "/a/AGENTS.md"]);
 	assert.deepEqual(marks[1].mergedWith, ["/a/AGENTS.md"]);
 });
 
@@ -155,7 +156,7 @@ test("markInstructionDuplicates: 三份相同内容时组内互相都可见", ()
 		{ displayPath: "/b/AGENTS.md", realPath: "/b/AGENTS.md", content: "# same", enabled: true },
 		{ displayPath: "/c/AGENTS.md", realPath: "/c/AGENTS.md", content: "# same", enabled: true },
 	]);
-	assert.deepEqual(marks.map((mark) => mark.leader), ["/a/AGENTS.md", "/a/AGENTS.md", "/a/AGENTS.md"]);
+	assert.deepEqual(marks.map((mark) => mark.group), ["/a/AGENTS.md", "/a/AGENTS.md", "/a/AGENTS.md"]);
 	assert.deepEqual(marks[0].mergedWith, ["/b/AGENTS.md", "/c/AGENTS.md"]);
 	assert.deepEqual(marks[2].mergedWith, ["/a/AGENTS.md", "/b/AGENTS.md"]);
 });
@@ -176,7 +177,52 @@ test("markInstructionDuplicates: 内容不同、空文件不参与比较", () =>
 		{ displayPath: "/c/AGENTS.md", realPath: "/c/AGENTS.md", content: "", enabled: true },
 		{ displayPath: "/d/AGENTS.md", realPath: "/d/AGENTS.md", content: "   ", enabled: true },
 	]);
-	assert.deepEqual(marks.map((mark) => mark.leader), [undefined, undefined, undefined, undefined]);
+	assert.deepEqual(marks.map((mark) => mark.group), [undefined, undefined, undefined, undefined]);
+});
+
+test("previewInstructionMessages: 宿主与追加目录各成一条消息，宿主带介绍句", () => {
+	const preview = previewInstructionMessages([
+		{ displayPath: "~/.dsh/AGENTS.md", content: "# user", step: 1 },
+		{ displayPath: "AGENTS.md", content: "# project", step: 3 },
+		{ displayPath: "/home/u/ai/instructions/AGENTS.md", content: "# extra", step: 5 },
+	]);
+	assert.equal(preview.messages.length, 2, "宿主与插件各一条");
+	assert.equal(preview.messages[0].label, "host");
+	assert.equal(preview.messages[1].label, "plugin");
+	assert.equal(preview.messages[0].sections.length, 2, "宿主的用户级与项目链合成一条");
+	assert.match(preview.messages[0].text, /The following workspace instructions may be relevant/);
+	assert.ok(preview.messages[0].text.startsWith("<system-reminder>\n"), "必须是 <system-reminder> 帧");
+	assert.match(preview.messages[0].text, /Instructions from: AGENTS\.md/);
+	// 插件那条是独立一条消息（与真实注入一致：首次下发同样带介绍句与同一帧）。
+	assert.ok(preview.messages[1].text.startsWith("<system-reminder>\n"));
+	assert.match(preview.messages[1].text, /Instructions from: \/home\/u\/ai\/instructions\/AGENTS\.md/);
+	assert.doesNotMatch(preview.messages[1].text, /Instructions from: AGENTS\.md/);
+	assert.deepEqual(preview.files.map((file) => file.displayPath), [
+		"~/.dsh/AGENTS.md",
+		"AGENTS.md",
+		"/home/u/ai/instructions/AGENTS.md",
+	]);
+	assert.equal(preview.chars > 0 && preview.tokens > 0, true);
+});
+
+test("previewInstructionMessages: 只有一类文件时只出一条消息，空配置不出消息", () => {
+	const onlyProject = previewInstructionMessages([{ displayPath: "AGENTS.md", content: "# p", step: 3 }]);
+	assert.deepEqual(onlyProject.messages.map((message) => message.label), ["host"]);
+
+	const onlyExtra = previewInstructionMessages([{ displayPath: "/x/AGENTS.md", content: "# e", step: 5 }]);
+	assert.deepEqual(onlyExtra.messages.map((message) => message.label), ["plugin"]);
+
+	assert.deepEqual(previewInstructionMessages([]), { messages: [], files: [], chars: 0, tokens: 0 });
+});
+
+test("isDuplicateInstruction: 首领自己不算重复（回归：曾把首领也过滤掉）", () => {
+	const marks = markInstructionDuplicates([
+		{ displayPath: "/a/AGENTS.md", realPath: "/a/AGENTS.md", content: "# same", enabled: true },
+		{ displayPath: "/b/AGENTS.md", realPath: "/b/AGENTS.md", content: "# same", enabled: true },
+	]);
+	assert.equal(isDuplicateInstruction(marks[0], "/a/AGENTS.md"), false, "首领要自己下发");
+	assert.equal(isDuplicateInstruction(marks[1], "/b/AGENTS.md"), true, "跟随者不单独下发");
+	assert.equal(isDuplicateInstruction({ mergedWith: [] }, "/c/AGENTS.md"), false, "独立文件照常下发");
 });
 
 test("messageText: 只拼接 text 块", () => {

@@ -364,8 +364,9 @@ persona 等），可以整体增减。本插件注册在 **agent scope**，只�
    与段顺序值是两回事，混用会让同一段在档案预演（0/3050/10200）与真实装配预览里显示不同的数。
    该预览**只含 system 段**：指令文件是 `agent-instructions` 的 durable user 消息，在 DSH 里与
    系统提示词是两个独立对象（会话 JSONL 里是两条事件），因此由独立的
-   「预览指令」（`preview.instructions` → `instructionPreview()`）展示：逐条消息的
-   `<system-reminder>` 原文、每条下发/更新/撤回了哪些文件，以及当前生效的文件清单。
+   「预览指令」（`preview.instructions` → `SessionRuntime.previewInstructions()`）展示：
+   **按当前配置推算**将下发的消息（宿主一条、本插件追加目录一条）、各自的 `<system-reminder>`
+   原文与文件清单——与「预览提示词」同样是保存前预演，不等会话先发一轮请求。
 6. **生命周期**：scope 与 `agent/disposed` 绑定；插件卸载时全部 dispose（`ctx.effect` 兜底）。
    会话状态缓存上限 200（LRU），数据以文件为准。
 7. **接管判定**：`isBound(agent)` = 该 Agent 在 `bindings` 中且 `ready`。所有「本插件是否已生效」
@@ -414,7 +415,7 @@ HTTP 200 承载业务错误，400=非法请求，500=内部错误。所有 op �
 | | `prompt.duplicate` | `{ id }` | `{ item }` |
 | | `prompt.delete` | `{ id }` | `{ item }`（入回收站） |
 | 预览 | `preview.prompt` | `{ sessionId? }` / `{ promptId, cwd?, append? }` / `{ sessionId, planId?, draft?, promptId?, append? }` | `{ mode: 'session'\|'prompt-only', sections, rendered, chars, tokens, effective }`：会话模式为真实装配（要求该会话**已被接管**：真实装配必须包含本插件贡献，未接管时返回 `not-bound`，不用「未运行」混淆）；prompt-only 为档案预演；session+promptId/append 为编辑预演（替换本插件段文本）；**session+planId/draft 为保存前草稿预演**（`withDraftConfig()` 临时按草稿装配，不写会话层；`draft` 为保存后会提交的整份会话覆盖，空 `planId` 表示不绑定） |
-| 指令预览 | `preview.instructions` | `{ sessionId }` | `{ messages: [{ sections, text, chars, tokens }], files: [{ displayPath, chars, tokens }], chars, tokens }`：会话历史里 `agent-instructions` 的消息原文与当前生效文件；与 `preview.prompt` 分开，不混 system 段 |
+| 指令预览 | `preview.instructions` | `{ sessionId, disabled? }` | `{ messages: [{ label: 'host'\|'plugin', sections, text, chars, tokens }], files: [{ displayPath, chars, tokens }], chars, tokens }`：**按当前配置推算**将下发的指令消息（不用先发一轮请求）；`disabled` 传草稿勾选，缺省用会话生效配置。与 `preview.prompt` 分开，不混 system 段 |
 | 能力方案 | `plan.list` / `plan.get` | `{}` / `{id}` | `{ items }` / `{ item }` |
 | | `plan.save` | `{ id?, name, description?, tags?, promptId, skills, mcp }` | `{ item }`（无 id=新建） |
 | | `plan.delete` / `plan.duplicate` | `{ id }` | `{ item }` |
@@ -455,12 +456,14 @@ HTTP 200 承载业务错误，400=非法请求，500=内部错误。所有 op �
    宿主 `agent-instructions` 没有这两套编号，顺序只由发现遍历决定（见 `alignment-plan.md` §1.4）。
 
    会话面板的 `AGENTS.md` 分区按同一套读取序号分组（`client/instruction-groups.ts`，组头三态复选框
-   可整组启停），与技能按 rank 分组的版式一致。注入与面板共用
+   可整组启停），与技能按 rank 分组的版式一致；合并组只显示**实际下发的那一份**（首领，
+   `visibleInstructionFiles()`，勾选框与分组标题都落在真正下发的那一档上），否则同一份内容会在相邻
+   两档各占一行。注入与面板共用
    `runtime/instruction-injection.ts: markInstructionDuplicates()`：按「真实路径（解析软链）」与
    「trim 后的内容」判重、靠前者赢，因此 `~/.dsh/AGENTS.md` 软链/复制到 `~/.agents/AGENTS.md`、
    或追加目录里放一份与宿主相同的文件时，模型只收到一份。返回的 `leader` / `mergedWith` 也用于面板：
-   同组文件**勾选联动**（`toggleLinkedInstruction()`），行尾「合并 N 份」可展开组内全部路径与
-   实际下发的那一份——本插件不改变宿主「只发一份」的事实，只把它解释清楚。
+   同组文件**勾选联动**（`toggleLinkedInstruction()`），行尾「合并 N 份」可展开「实际下发」的那一份
+   与组内其它「不单独下发」的路径——本插件不改变宿主「只发一份」的事实，只把它解释清楚。
 3. `plugins.bundle.config`（key `dsh-prompt-scope`）：插件卡片列表摘要；卡片页仅提示从左侧栏进入，
    不再承载页签（来源管理、提示词库等都在 `main` 面板里）。
 

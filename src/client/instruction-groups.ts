@@ -108,3 +108,31 @@ export function toggleLinkedInstruction(
 	for (const path of linkedInstructionPaths(files, displayPath)) next[path] = checked;
 	return next;
 }
+
+/**
+ * 只保留合并组的代表行：同组只显示**实际下发**的那一份（首领）。
+ *
+ * 同一份内容可能在多个读取位置出现（`~/.dsh/AGENTS.md` 与 `~/.agents/AGENTS.md`
+ * 互为软链/副本）。若两行都留在面板里，用户会看到「读取顺序 1」「读取顺序 2」各一条，
+ * 误以为是两份不同的指令。这里按组折叠成一条，代表行取首领：勾选框落在真正下发的那份上，
+ * 分组标题也对应它的读取序号；组内其它路径收在「合并 N 份」里并标明「不单独下发」。
+ * 勾选仍是联动的，禁用会同时写进组内全部路径。
+ *
+ * @param files - 完整清单。
+ * @returns 折叠后的清单，顺序保持输入顺序。
+ */
+export function visibleInstructionFiles(files: readonly AgentsFileInfo[]): AgentsFileInfo[] {
+	const representative = new Map<string, AgentsFileInfo>();
+	for (const file of files) {
+		const leader = file.mergeLeader;
+		if (leader === undefined) continue;
+		// 首领行优先；首领不在清单里时退回组内第一条（`files` 已按读取顺序排列，靠前者赢）。
+		const current = representative.get(leader);
+		if (current === undefined || file.displayPath === leader) representative.set(leader, file);
+	}
+	return files.filter((file) => {
+		const leader = file.mergeLeader;
+		if (leader === undefined) return true;
+		return representative.get(leader)?.displayPath === file.displayPath;
+	});
+}

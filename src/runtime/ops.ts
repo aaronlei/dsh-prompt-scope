@@ -12,10 +12,9 @@ import { placementPreviewSections } from "../placement.ts";
 import { OpError, type OpRegistry } from "../http.ts";
 import { hostSkillRoots, skillSourceLabels, skillSourceList, skillSourceRoots } from "./host-roots.ts";
 import { instructionSourceList } from "./instruction-roots.ts";
-import { instructionPreview, mcpCatalog, previewPrompt, skillsCatalog } from "./inspect.ts";
+import { mcpCatalog, previewPrompt, skillsCatalog } from "./inspect.ts";
 import { SessionRuntime } from "./session-runtime.ts";
 import { markOrphanSessionLayers } from "./session-presence.ts";
-import { mergeSkillSourceLabels } from "./settings.ts";
 import type { EffectiveConfigRecord, LayerRecord, OverridesRecord, PreviewResult, StoreLike } from "./types.ts";
 import { isPlainObject, workspaceKey } from "../shared.ts";
 import { estimateTokens, renderTemplate } from "./util.ts";
@@ -477,11 +476,15 @@ export function registerRuntimeOps(registry: OpRegistry, deps: RuntimeOpDeps): v
 	});
 
 	// 指令预览：与提示词预览分开——指令是 durable user 消息，不是 system prompt 段。
-	registry.register("preview.instructions", (args) => {
+	// 按当前配置推算（含草稿里的禁用改动），不等会话先发一次请求。
+	registry.register("preview.instructions", async (args) => {
 		const sessionId = readSessionId(args);
 		const agent = runtime.liveAgentOf(sessionId);
 		if (agent === undefined) throw new OpError("not-active", `会话不在运行中：${sessionId}`);
-		return instructionPreview(agent);
+		const disabled = args.disabled === undefined
+			? undefined
+			: readStringArray(args.disabled, "disabled", 500, 4096);
+		return runtime.previewInstructions(agent, disabled);
 	});
 
 	registry.register("data.purge", (args) => {

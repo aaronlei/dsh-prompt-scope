@@ -18,22 +18,32 @@
 - **会话面板分组**：`AGENTS.md` 分区改为按读取序号分组（1 `$DSH_HOME`、2 `$DSH_AGENTS_HOME`、
   3 项目链、5 本插件追加），组头三态复选框可整组启停，与技能按 `rank` 分组同一套版式。
 - **合并组联动**：同真实路径/同内容的文件在面板里勾选联动（勾任意一份=整组启用），
-  每行带「合并 N 份」小按钮，点开列出组内全部路径与「实际下发」的那一份——不改变 DSH 的去重
-  事实（一份软链、一份副本都只发一次），只让用户看得懂为什么只有一份。切换能力方案重建草稿时
-  按首领状态归一化，避免旧的「只禁用了组内某一份」留下不一致的勾选。`AgentsFileItem` 的
-  `duplicateOf` 换成 `mergeLeader` + `mergedWith`（组内互相可见）。
-- 源码位置（预览）：`runtime/inspect.ts`（`instructionPreview`）、`runtime/instruction-injection.ts`
-  （`instructionPreviewFrom`）、`runtime/ops.ts`（`preview.instructions`）、
-  `client/components/InstructionPreview.tsx`、`client/components/SessionPanel.tsx`。
+  且只在**实际下发的那一档**显示一条（首领所在的分组；否则同一内容会在「读取顺序 1」「读取顺序 2」
+  各占一行）。原先取「读取序号最大」的那一档，面板里留下的反而是**不下发**的那份，分组标题
+  （`user-agents`）与「实际下发」（`user-dsh`）对不上；现在勾选框与分组标题都落在真正下发的那份上。
+  每行带「合并 N 份」小按钮，点开列出「实际下发」的那一份与组内其它路径，并逐条标明「不单独下发」
+  ——不改变 DSH 的去重事实（一份软链、一份副本都只发一次），只让用户看得懂为什么只有一份。切换
+  能力方案重建草稿时按首领状态归一化，避免旧的「只禁用了组内某一份」留下不一致的勾选。
+  `AgentsFileItem` 的 `duplicateOf` 换成 `mergeLeader` + `mergedWith`（组内互相可见）。
+- 源码位置（预览）：`runtime/session-runtime.ts`（`previewInstructions`）、
+  `runtime/instruction-injection.ts`（`previewInstructionMessages`）、`runtime/ops.ts`
+  （`preview.instructions`）、`client/components/InstructionPreview.tsx`、
+  `client/components/SessionPanel.tsx`。
 - **独立的「预览指令」**：会话面板底栏新增「预览指令」按钮（`预览提示词` 右侧）+ 新 op
-  `preview.instructions`，列出会话真正收到的指令消息：每条的 `<system-reminder>` 原文、以及
-  「下发 / 更新 / 撤回」了哪些文件（含字数、token）；`files` 给出当前真正生效的文件清单。
+  `preview.instructions`。与「预览提示词」同一口径——**按当前配置推算**，不用先发一轮请求：
+  宿主读取的文件（用户级 + 项目链）一条消息、本插件追加目录一条消息，各给出
+  `<system-reminder>` 原文、文件清单与字数/token；面板里未保存的勾选（`disabled` 入参）也参与。
+  每条指令消息行尾有「展开/收起」按钮（默认展开第一条），标题右侧可一键「全部展开/全部收起」——
+  原文默认收起，不再一屏铺满；展开后的原文可视高度从 200px 提到 400px，长行不必频繁滚动。
+  「预览提示词」与「预览指令」共用 `dps-modalPreview` 宽度（`min(800px, 100%)`），两个弹窗
+  尺寸一致，也不至于在笔记本上压住右侧抽屉。另外「预览提示词」的段落清单（几十行）与底部逐段
+  文本也统一成「h4 标题 + 右侧展开/收起」，默认收起，渲染全文直接露出。
   提示词预览回归**只含 system 段**——DSH 里 system prompt 与 `agent-instructions` 的 user 消息
   是两个独立对象（会话 JSONL 里也是两条事件），混在一张表里看不出边界；`ignoreAgentsMd`
   保留为兼容字段、不再生效。
 - **验证**：真机探针（`scripts/acceptance/verify-agents-md.mjs`）实测 `extraInjected=true`、
   禁用后摘除、同内容副本只出现 1 次；单测新增注入/去重/分组用例；`tsc --noEmit`、`tsdown`、
-  `node --test test/**/*.test.mjs`（265 项）、`scripts/verify-client.mjs` 全绿。
+  `node --test test/**/*.test.mjs`（272 项）、`scripts/verify-client.mjs` 全绿。
 - 源码位置：`runtime/instruction-injection.ts`、`runtime/session-runtime.ts`（`agentsFileItems` /
   `injectExtraInstructions`）、`runtime/inspect.ts`、`runtime/ops.ts`、`client/instruction-groups.ts`、
   `client/components/SessionPanel.tsx`、`client/types.ts`、`src/config.ts`。

@@ -265,26 +265,21 @@ export interface PreviewResult {
 	tokens: number;
 }
 
-/** 指令预览里的一条指令消息。 */
+/** 一条预计下发的指令消息（与系统提示词预览分开）。 */
 export interface InstructionPreviewMessage {
-	/** 这条消息里的分段（按出现顺序）。 */
-	sections: {
-		displayPath: string;
-		action: InstructionSectionAction;
-		chars: number;
-		tokens: number;
-	}[];
+	/** 消息归属：宿主基线（用户级 + 项目链）或本插件追加目录。 */
+	label: "host" | "plugin";
+	sections: { displayPath: string; chars: number; tokens: number }[];
 	/** 消息原文（含 `<system-reminder>` 帧）。 */
 	text: string;
 	chars: number;
 	tokens: number;
 }
 
-/** 指令预览结果：与系统提示词预览并列，不混在一起。 */
+/** 指令预览结果：按当前配置推算「会下发什么」，不等会话先发一次请求。 */
 export interface InstructionPreviewResult {
-	/** 会话里实际下发的指令消息，按出现顺序。 */
 	messages: InstructionPreviewMessage[];
-	/** 当前生效的指令文件（后出现的覆盖先前，撤回后不再列出）。 */
+	/** 将下发的文件（已去重），按读取顺序。 */
 	files: { displayPath: string; chars: number; tokens: number }[];
 	chars: number;
 	tokens: number;

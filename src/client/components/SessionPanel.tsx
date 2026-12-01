@@ -15,12 +15,13 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import type { ReactNode } from "react";
 import { catalog, plans, prompts, sessions } from "../api.ts";
 import { modeLabelKey } from "../modes.ts";
-import type { McpServerInfo, Translate } from "../types.ts";
+import type { Translate } from "../types.ts";
 import { draftOf, inheritedPlanOf, isDraftDirty, overridesOf, previewDraft, sessionLayerOf, type PanelData, type PanelDraft } from "../session-draft.ts";
 import {
 	groupInstructionFiles,
 	toggleInstructionGroup,
 	toggleLinkedInstruction,
+	visibleInstructionFiles,
 	type InstructionGroup,
 } from "../instruction-groups.ts";
 import { groupSkills, type SkillGroup } from "../skill-groups.ts";
@@ -127,9 +128,11 @@ function InstructionFileGroup(props: {
 			</div>
 			<div className="dps-skillGroupBody">
 				{group.files.map((file) => {
+					// 组内路径 = 自己 + 首领 + 其它成员（去重）；只取 leader/mergedWith 会漏掉自己。
 					const mergedPaths = file.mergeLeader === undefined
 						? []
-						: [file.mergeLeader, ...(file.mergedWith ?? [])].filter((path, index, all) => all.indexOf(path) === index);
+						: [file.displayPath, file.mergeLeader, ...(file.mergedWith ?? [])]
+							.filter((path, index, all) => all.indexOf(path) === index);
 					return (
 						<div key={file.displayPath} className="dps-rowWrap">
 							<Checkbox
@@ -151,7 +154,9 @@ function InstructionFileGroup(props: {
 										{mergedPaths
 											.filter((path) => path !== file.mergeLeader)
 											.map((path) => (
-												<div key={path} className="dps-mono dps-faint">{path}</div>
+												<div key={path} className="dps-faint">
+													{t("session.agentsMdMergedSkipped", { path })}
+												</div>
 											))}
 									</div>
 								</details>
@@ -268,9 +273,18 @@ function SessionPanelBody(props: { t: Translate; sessionId: string; onClose: () 
 	const skillGroups = groupSkills(data?.skills ?? [], data?.sources ?? []);
 	// 指令文件按读取序号分组（1 用户级 $DSH_HOME、2 $DSH_AGENTS_HOME、3 项目链、5 本插件追加），
 	// 与「指令来源」页同一套序号；不是技能 rank，也不是系统提示词的顺序值。
+	// 合并组只显示实际下发的那一份（首领；组内其它路径收在「合并 N 份」里并标明不单独下发），
+	// 否则同一份内容会在「读取顺序 1」「读取顺序 2」各出现一行，反让人以为是两份指令。
 	const instructionGroups = useMemo(
-		() => groupInstructionFiles(data?.instructionFiles ?? []),
+		() => groupInstructionFiles(visibleInstructionFiles(data?.instructionFiles ?? [])),
 		[data?.instructionFiles],
+	);
+	// 指令预览要按草稿推算：未保存的勾选改动也要体现。
+	const instructionDisabled = useMemo(
+		() => (data?.instructionFiles ?? [])
+			.filter((file) => draft?.instructionEnabled[file.displayPath] === false)
+			.map((file) => file.displayPath),
+		[data?.instructionFiles, draft?.instructionEnabled],
 	);
 
 	/** 保存会话覆盖项。 */
@@ -679,6 +693,7 @@ function SessionPanelBody(props: { t: Translate; sessionId: string; onClose: () 
 					open={instructionPreviewOpen}
 					onClose={() => setInstructionPreviewOpen(false)}
 					sessionId={sessionId}
+					disabled={instructionDisabled}
 				/>
 
 				<ConfirmDialog
