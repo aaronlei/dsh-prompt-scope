@@ -51,6 +51,9 @@ MCP 例外：无 rank，同一 scope 内重名直接报错。
 它只是 **rank 打平时的次级 tiebreak**（"provider registration order"），同样属于 skill 系统，
 与 system prompt 的 `SECTION_ORDERS` 无关。三者的裁决优先级是：跨层远近 > 同层 rank > provider order > 本地发现序。
 
+补充：指令文件的读取顺序是**第三类编号**（1、2、3…，纯序号），既不属于 skill 的 rank，
+也不属于 system prompt 的 order，见 §2.2。
+
 相关权威文档：DSH 官方 `docs/subsystems/skills.zh.md` §"本地发现优先级"（表头就是 Rank）；
 本仓库 `docs/system-prompt-customization.md` §2（编号总表）。
 
@@ -68,6 +71,9 @@ MCP 例外：无 rank，同一 scope 内重名直接报错。
 - 注入形态是 **durable user 消息**（`agent/pre-step`），不是 system-prompt 段；多文件拼进单个 text block，
   段间以 `Instructions from: <displayPath>` 分隔。
 - `dshHome` / `agentsHome` 行字段被忽略，根由环境变量决定。
+- 表中的 1/2/3 是**读取序号**（由宽到窄），不是技能 rank、也不是 system prompt 的「顺序值」——
+  `agent-instructions` 没有这两套编号，顺序只由 `discoverInstructionFiles` 的遍历决定。管理界面
+  「指令来源」页按同一序号展示，数据字段名用 `step`，不要写成 `rank` / `order`。
 
 ### 2.3 Skills
 

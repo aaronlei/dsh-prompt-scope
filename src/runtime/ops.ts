@@ -11,7 +11,8 @@ import type { Config } from "../config.ts";
 import { placementPreviewSections } from "../placement.ts";
 import { OpError, type OpRegistry } from "../http.ts";
 import { hostSkillRoots, skillSourceLabels, skillSourceList, skillSourceRoots } from "./host-roots.ts";
-import { mcpCatalog, previewPrompt, skillsCatalog } from "./inspect.ts";
+import { instructionSourceList } from "./instruction-roots.ts";
+import { instructionPreview, mcpCatalog, previewPrompt, skillsCatalog } from "./inspect.ts";
 import { SessionRuntime } from "./session-runtime.ts";
 import { markOrphanSessionLayers } from "./session-presence.ts";
 import { mergeSkillSourceLabels } from "./settings.ts";
@@ -328,6 +329,8 @@ export function registerRuntimeOps(registry: OpRegistry, deps: RuntimeOpDeps): v
 			knownSources: skillSourceLabels(),
 			// 每个来源标签的目录说明：面板按 rank 顺序展示，行内直接带排除勾选。
 			sourceRoots: skillSourceRoots(),
+			// 指令来源：DSH 默认读哪些 AGENTS.md/CLAUDE.md，加上本插件补充的目录。
+			instructionSources: instructionSourceList(),
 		};
 	});
 
@@ -374,14 +377,8 @@ export function registerRuntimeOps(registry: OpRegistry, deps: RuntimeOpDeps): v
 		}
 		// 指令清单依赖具体会话的 cwd；没有活跃 Agent 时无从解析。
 		if (agent === undefined) return { items: [] };
-		const files = await runtime.agentsFiles(agent);
-		const disabled = new Set(runtime.effective(agent).config.agentsMd.disabled);
-		const items = files.map((file) => ({
-			displayPath: file.displayPath,
-			absolutePath: file.absolutePath,
-			enabled: !disabled.has(file.displayPath),
-		}));
-		return { items };
+		// 带读取序号、来源标签与重复标记：面板据此分组，并把「同一份内容只发一次」写明。
+		return { items: await runtime.agentsFileItems(agent) };
 	});
 
 	registry.register("preview.prompt", async (args) => {
@@ -470,7 +467,6 @@ export function registerRuntimeOps(registry: OpRegistry, deps: RuntimeOpDeps): v
 		const runPreview = (): Promise<PreviewResult> => previewPrompt(
 			runtime,
 			agent,
-			config.ignoreAgentsMd,
 			overrideText === undefined ? {} : { profileText: overrideText },
 		);
 		const result = isDraftPreview
@@ -478,6 +474,14 @@ export function registerRuntimeOps(registry: OpRegistry, deps: RuntimeOpDeps): v
 			: await runPreview();
 		const effectiveConfig: EffectiveConfigRecord = effective.config;
 		return { ...result, mode: "session", effective: effectiveConfig };
+	});
+
+	// 指令预览：与提示词预览分开——指令是 durable user 消息，不是 system prompt 段。
+	registry.register("preview.instructions", (args) => {
+		const sessionId = readSessionId(args);
+		const agent = runtime.liveAgentOf(sessionId);
+		if (agent === undefined) throw new OpError("not-active", `会话不在运行中：${sessionId}`);
+		return instructionPreview(agent);
 	});
 
 	registry.register("data.purge", (args) => {

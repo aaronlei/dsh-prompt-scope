@@ -24,7 +24,6 @@ import type {
 	ScopeLayer,
 	ScopeLayerInput,
 	SkillSettings,
-	SkillSettingsInput,
 	TrashEntry,
 	TrashKind,
 	TrashRestoreResult,
@@ -727,7 +726,7 @@ export class PromptScopeStore {
 	}
 
 	/**
-	 * 保存技能来源设置（整份替换）。
+	 * 保存技能来源设置（按字段部分更新）。
 	 *
 	 * @param input - op 原始入参；由 `validateSkillSettingsInput` 做类型、路径与来源标签校验。
 	 */
@@ -739,7 +738,7 @@ export class PromptScopeStore {
 		const item: SkillSettings = {
 			skillRoots: clean.skillRoots ?? previous?.skillRoots ?? [],
 			agentsRoots: clean.agentsRoots ?? previous?.agentsRoots ?? [],
-			disabledSkillSources: clean.disabledSkillSources,
+			disabledSkillSources: clean.disabledSkillSources ?? previous?.disabledSkillSources ?? [],
 			updatedAt: nowIso(),
 		};
 		this.writeJson(this.settingsFile(), item);

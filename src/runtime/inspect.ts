@@ -8,6 +8,7 @@
  */
 import type { Agent } from "@deepseek-ai/dsh-agent";
 import { renderPrompt } from "@deepseek-ai/dsh-system-prompt";
+import { instructionPreviewFrom, messageText } from "./instruction-injection.ts";
 import { isSkillEnabled } from "./merge.ts";
 import {
 	PROFILE_SECTION,
@@ -17,6 +18,8 @@ import {
 } from "./session-runtime.ts";
 import type {
 	EffectiveConfigRecord,
+	InstructionPreviewMessage,
+	InstructionPreviewResult,
 	McpServerItem,
 	McpToolItem,
 	PreviewResult,
@@ -160,18 +163,19 @@ export interface PreviewOverride {
 }
 
 /**
- * 最终提示词预览。
+ * 系统提示词预览（**只含 system 段**）。
+ *
+ * 指令文件（`AGENTS.md` / `CLAUDE.md`）是 durable user 消息，与 system prompt 是两个
+ * 独立对象，不混进这里——它们由 {@link instructionPreview} 单独预览。
  *
  * @param runtime - 会话运行时。
  * @param agent - 目标会话的活跃 Agent。
- * @param ignoreAgentsMd - 是否排除宿主读取的 AGENTS.md 段。
  * @param override - 可选的段落文本覆盖（编辑时预演）。
  * @returns 段落元数据与渲染全文。
  */
 export async function previewPrompt(
 	runtime: SessionRuntime,
 	agent: Agent,
-	ignoreAgentsMd: boolean,
 	override?: PreviewOverride,
 ): Promise<PreviewResult> {
 	const ctx = runtime.context();
@@ -199,28 +203,12 @@ export async function previewPrompt(
 			readonly: sectionReadonly(section.name),
 		};
 	});
-	if (!ignoreAgentsMd) {
-		const instructionText = latestInstructionsText(agent);
-		if (instructionText !== undefined) {
-			sections.push({
-				name: "agent-instructions:AGENTS.md",
-				// 指令文件走 user-role 快照，不属于 system 段序列，没有段顺序值；
-				// 缺省而不是编一个数，界面据此显示「—」。
-				source: "agent-instructions",
-				text: instructionText,
-				chars: instructionText.length,
-				tokens: estimateTokens(instructionText),
-				enabled: true,
-				readonly: true,
-			});
-		}
-	}
 	let rendered: string;
 	try {
 		rendered = renderPrompt(overriddenSections === assembly.sections ? assembly : { ...assembly, sections: overriddenSections });
 	}
 	catch {
-		rendered = sections.map((section) => section.text).join("\n\n");
+		rendered = overriddenSections.map((section) => section.text).join("\n\n");
 	}
 	return {
 		sections,
@@ -230,32 +218,35 @@ export async function previewPrompt(
 	};
 }
 
-/** 从会话历史里取最近一次 AGENTS.md 指令文本。 */
-function latestInstructionsText(agent: Agent): string | undefined {
+/**
+ * 指令预览：会话里实际下发的指令消息（宿主基线与增量 + 本插件追加目录）。
+ *
+ * 与提示词预览分开：DSH 的 system prompt 与 `agent-instructions` 的 user 消息是两个
+ * 独立对象（会话 JSONL 里也是两条不同事件），混在一张表里看不出边界。
+ *
+ * @param agent - 目标会话的活跃 Agent。
+ * @returns 消息原文与当前生效的文件清单。
+ */
+export function instructionPreview(agent: Agent): InstructionPreviewResult {
+	return instructionPreviewFrom(instructionMessages(agent));
+}
+
+/** 会话历史里的指令消息原文（按出现顺序）。 */
+function instructionMessages(agent: Agent): string[] {
 	const session = agent.session as unknown as {
 		seq: number;
 		eventAt?: (seq: number) => { type?: string; data?: unknown } | undefined;
 	};
 	const eventAt = session.eventAt;
-	if (typeof eventAt !== "function") return undefined;
-	for (let index = session.seq - 1; index >= 0; index -= 1) {
+	if (typeof eventAt !== "function") return [];
+	const texts: string[] = [];
+	for (let index = 0; index < session.seq; index += 1) {
 		const event = eventAt.call(session, index);
 		if (event?.type !== "user/message") continue;
 		const data = event.data as { source?: { kind?: string }; content?: unknown } | undefined;
 		if (data?.source?.kind !== "agent-instructions") continue;
-		const text = textOfContent(data.content);
-		if (text !== undefined && text.trim() !== "") return text;
+		const text = messageText(data.content);
+		if (text !== undefined && text.trim() !== "") texts.push(text);
 	}
-	return undefined;
-}
-
-/** 从消息 content 里拼出文本。 */
-function textOfContent(content: unknown): string | undefined {
-	if (!Array.isArray(content)) return undefined;
-	const parts: string[] = [];
-	for (const block of content) {
-		const record = block as { type?: string; text?: unknown };
-		if (record?.type === "text" && typeof record.text === "string") parts.push(record.text);
-	}
-	return parts.length === 0 ? undefined : parts.join("\n");
+	return texts;
 }

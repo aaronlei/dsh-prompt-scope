@@ -21,6 +21,10 @@ const name = packageJson.name;
 const clientSource = readFileSync(join(root, "src", "client", "index.tsx"), "utf8");
 const sharedSource = readFileSync(join(root, "src", "client", "components", "shared.tsx"), "utf8");
 const scopeSource = readFileSync(join(root, "src", "client", "components", "ScopeManager.tsx"), "utf8");
+const agentsSource = readFileSync(join(root, "src", "client", "components", "AgentsSources.tsx"), "utf8");
+const panelSource = readFileSync(join(root, "src", "client", "components", "SessionPanel.tsx"), "utf8");
+const instructionPreviewSource = readFileSync(join(root, "src", "client", "components", "InstructionPreview.tsx"), "utf8");
+const apiSource = readFileSync(join(root, "src", "client", "api.ts"), "utf8");
 const localeSource = readFileSync(join(root, "src", "client", "locale.ts"), "utf8");
 const stylesSource = readFileSync(join(root, "src", "client", "styles.ts"), "utf8");
 const bundlePath = join(root, "lib", "client.js");
@@ -78,13 +82,23 @@ test("client 注册: 五处槽位与注册键声明齐全", () => {
 	assert.match(clientSource, /locale:\s*NS/, "槽位未绑定 locale 命名空间");
 });
 
-test("管理页签: 统一容器与六页签介绍", () => {
+test("管理页签: 统一容器与七页签介绍", () => {
 	assert.match(sharedSource, /export function TabPage\(/, "缺少页签共用的容器组件");
 	assert.match(clientSource, /dps-tabIntro/, "页签下方未统一渲染介绍文案");
-	assert.equal((clientSource.match(/introKey:\s*"/g) ?? []).length, 6, "并非六个页签都配置了介绍文案");
-	for (const key of ["tab.intro.prompts", "tab.intro.plans", "tab.intro.scopes", "sources.hint", "mcp.hint", "tab.intro.trash"]) {
+	assert.equal((clientSource.match(/introKey:\s*"/g) ?? []).length, 7, "并非七个页签都配置了介绍文案");
+	for (const key of ["tab.intro.prompts", "tab.intro.plans", "tab.intro.scopes", "agents.hint", "sources.hint", "mcp.hint", "tab.intro.trash"]) {
 		assert.ok(localeSource.includes(`"${key}"`), `缺少介绍文案：${key}`);
 	}
+	// 「指令来源」独立成页：注入的指令文件与技能发现是两件事，页签排在「技能来源」左侧。
+	assert.match(clientSource, /id: "agents"[\s\S]{0,200}?id: "sources"/, "指令来源页签未排在技能来源左侧");
+});
+
+test("指令来源: 列出宿主默认读取位置，且不提供来源级排除", () => {
+	// 与「技能来源」同一套卡片版式，但宿主照读，所以不能有排除勾选。
+	assert.match(agentsSource, /instructionSources/, "指令来源页未渲染宿主来源表");
+	assert.match(agentsSource, /agents\.sourcesTitle/, "缺少来源表标题");
+	assert.match(agentsSource, /dps-sourceCardActive/, "来源卡片未沿用技能来源的高亮样式");
+	assert.doesNotMatch(agentsSource, /sources\.exclude/, "指令来源页不应提供来源级排除（宿主照读这些位置）");
 });
 
 test("作用域文案: 优先级不重复，分组头与其它页签同版式", () => {
@@ -163,13 +177,21 @@ test("作用域列表: 标签切换、会话标题、紧凑行与分页", () => 
 	assert.match(scopeSource, /\.filter\([\s\S]{0,80}?\)\s*\n?\s*\.sort\(updatedDesc\)/, "sort 未跟在 filter 之后，可能原地修改原始层列表");
 });
 
+test("指令预览: 独立按钮与独立 op，不与提示词预览混用", () => {
+	assert.match(panelSource, /session\.instructionPreview/, "会话面板缺少「预览指令」按钮");
+	assert.match(panelSource, /<InstructionPreview/, "会话面板未挂载指令预览弹窗");
+	assert.match(instructionPreviewSource, /previewInstructions/, "指令预览组件未调用 preview.instructions");
+	assert.match(apiSource, /postOp\("preview\.instructions"/, "缺少 preview.instructions op 声明");
+	// 提示词预览只做 system 段，不再塞 agent-instructions 段。
+	assert.doesNotMatch(instructionPreviewSource, /agent-instructions:/, "指令预览不应复用提示词段名");
+});
+
 test("client 注册: 数据访问只走 postOp(/api/prompt-scope)", () => {
-	const apiSource = readFileSync(join(root, "src", "client", "api.ts"), "utf8");
 	assert.ok(apiSource.includes("API_URL"), "api.ts 未集中定义端点");
 	assert.match(apiSource, /postOp\("prompt\.list"/);
 	assert.match(apiSource, /postOp\("session\.state"/);
 	assert.match(apiSource, /postOp(?:<[^>]*>)?\("preview\.prompt"/);
-	for (const op of ["overview", "session.prepare", "session.pending", "catalog.skills", "catalog.mcp"]) {
+	for (const op of ["overview", "session.prepare", "session.pending", "catalog.skills", "catalog.mcp", "preview.instructions"]) {
 		assert.ok(apiSource.includes(`"${op}"`), `缺少 op 声明：${op}`);
 	}
 });

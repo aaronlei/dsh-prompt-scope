@@ -12,10 +12,11 @@
  *
  * @module dsh-prompt-scope/runtime/session-runtime
  */
-import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
-import { join } from "node:path";
+import { randomUUID } from "node:crypto";
+import { existsSync, readFileSync, readdirSync, realpathSync, statSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { zstdDecompressSync } from "node:zlib";
-import { resolveDshHome } from "@deepseek-ai/dsh-home-paths";
+import { resolveAgentsHome, resolveDshHome } from "@deepseek-ai/dsh-home-paths";
 import type { Context } from "@deepseek-ai/cordis";
 import type { Agent, PreStepDecision } from "@deepseek-ai/dsh-agent";
 
@@ -43,6 +44,17 @@ import {
 	MCP_RESOURCE_TOOLS,
 	resourceToolServer,
 } from "./mcp-resource-scope.ts";
+import {
+	INSTRUCTION_SECTION_PREFIX,
+	MAX_SOURCE_BYTES,
+	instructionSectionsFromText,
+	markInstructionDuplicates,
+	mergeInstructionSections,
+	messageText,
+	planInstructionSections,
+	renderInstructionText,
+	type InstructionDedupeInput,
+} from "./instruction-injection.ts";
 import { invalidateClientSkillCatalog } from "./notify.ts";
 import {
 	discoverOpenAiSkills,
@@ -53,6 +65,7 @@ import {
 import { mergeSkillSources } from "./settings.ts";
 import { resolveSessionPresence, SESSION_PRESENCE_TTL_MS, type SessionPresence } from "./session-presence.ts";
 import type {
+	AgentsFileItem,
 	EffectiveConfigRecord,
 	LayerRecord,
 	OverridesRecord,
@@ -117,9 +130,6 @@ export function mcpSectionServer(sectionName: string): string | undefined {
 /** 等待中的会话前选择文件后缀。 */
 const PENDING_SUFFIX = ".json";
 
-/** 指令文件段在模型侧的前缀；与宿主 `render.ts` 的 `sectionText` 保持一致。 */
-const INSTRUCTION_SECTION_PREFIX = "Instructions from: ";
-
 /**
  * 从一个指令文本块里移除指定文件的段落。
  *
@@ -158,6 +168,21 @@ export function stripInstructionSections(text: string, disabled: ReadonlySet<str
 interface SkillMaskLocator {
 	masked: true;
 	reason: string;
+}
+
+/**
+ * 解析真实路径（跟随符号链接）；解析失败时退回原路径。
+ *
+ * 指令文件去重要用它：`~/.dsh/AGENTS.md` 可能是指向 `~/.agents/AGENTS.md` 的软链，
+ * 两者路径不同但其实是同一份文件。
+ */
+function realpathOf(path: string): string {
+	try {
+		return realpathSync(path);
+	}
+	catch {
+		return path;
+	}
 }
 
 /** 运行时依赖。 */
@@ -324,6 +349,11 @@ export class SessionRuntime {
 	private started = false;
 	/** 会话清单对账缓存；`overview` 与清理共用，避免每次刷新都扫盘。 */
 	private presenceCache: { at: number; presence: SessionPresence } | undefined;
+	/**
+	 * 读不到会话历史时的兜底标记：这种宿主上只能保证「每个会话注入一次」，
+	 * 否则每个 pre-step 都会重复下发同一条指令消息。
+	 */
+	private readonly injectedWithoutHistory = new WeakSet<Agent>();
 
 	constructor(deps: SessionRuntimeDeps) {
 		this.deps = deps;
@@ -1151,6 +1181,18 @@ export class SessionRuntime {
 	 * @returns 指令文件清单；宿主包不可用时返回空数组。
 	 */
 	async agentsFiles(agent: Agent, signal?: AbortSignal): Promise<{ displayPath: string; absolutePath: string }[]> {
+		const hosted = await this.hostedAgentsFiles(agent, signal);
+		return [...hosted, ...this.extraAgentsFiles(hosted)];
+	}
+
+	/**
+	 * 宿主自己发现的指令文件（user-global 两条根 + 仓库根到 cwd 逐层）。
+	 *
+	 * @param agent - 目标会话。
+	 * @param signal - 取消信号。
+	 * @returns 宿主清单；宿主包不可用时返回空数组。
+	 */
+	private async hostedAgentsFiles(agent: Agent, signal?: AbortSignal): Promise<{ displayPath: string; absolutePath: string }[]> {
 		const files: { displayPath: string; absolutePath: string }[] = [];
 		try {
 			const mod = await import("@deepseek-ai/dsh-agent-instructions");
@@ -1165,7 +1207,7 @@ export class SessionRuntime {
 		catch (error) {
 			this.deps.logger.warn(`[prompt-scope] 读取 AGENTS.md 清单失败：${errorMessage(error)}`);
 		}
-		return [...files, ...this.extraAgentsFiles(files)];
+		return files;
 	}
 
 	/**
@@ -1192,6 +1234,201 @@ export class SessionRuntime {
 			}
 		}
 		return found;
+	}
+
+	/**
+	 * 追加目录的候选路径全集（含当前不存在/被禁用的），用于给历史里已下发过的文件发撤回。
+	 */
+	private extraAgentsCandidates(): string[] {
+		const paths: string[] = [];
+		for (const directory of this.skillSources().extraAgentsRoots) {
+			for (const name of INSTRUCTION_FILE_NAMES) paths.push(join(directory, name));
+		}
+		return paths;
+	}
+
+	/**
+	 * 指令文件在面板里的清单：带读取序号、来源标签与重复标记。
+	 *
+	 * 逐行给出它属于哪个读取序号（1 用户级 `$DSH_HOME`、2 `$DSH_AGENTS_HOME`、3 项目链、
+	 * 5 本插件追加目录），并标出「与前面某一份内容/真实路径相同」的文件——它们不会单独下发。
+	 * 判定与注入共用 `markInstructionDuplicates`，避免面板说一套、实际发另一套。
+	 *
+	 * @param agent - 目标会话。
+	 * @returns 按读取顺序排列的指令文件。
+	 */
+	async agentsFileItems(agent: Agent): Promise<AgentsFileItem[]> {
+		const hosted = await this.hostedAgentsFiles(agent);
+		const disabled = new Set(this.effective(agent).config.agentsMd.disabled);
+		const dshGlobal = join(resolveDshHome(), "AGENTS.md");
+		const agentsGlobal = join(resolveAgentsHome(), "AGENTS.md");
+		const hostedPaths = new Set(hosted.map((file) => file.absolutePath));
+		const entries = [...hosted, ...this.extraAgentsFiles(hosted)].map((file) => {
+			// 序号与「指令来源」页同一套：1 用户级 $DSH_HOME、2 $DSH_AGENTS_HOME、
+			// 3 项目链（含 .local 覆盖层）、5 本插件追加目录。会话内动态补读（4）不在基线清单里。
+			const step = file.absolutePath === dshGlobal
+				? 1
+				: (file.absolutePath === agentsGlobal ? 2 : (hostedPaths.has(file.absolutePath) ? 3 : 5));
+			const source = step === 1
+				? "user-dsh"
+				: (step === 2 ? "user-agents" : (step === 3 ? "project" : "plugin-extra"));
+			const enabled = !disabled.has(file.displayPath);
+			return {
+				file,
+				step,
+				source,
+				enabled,
+				realPath: realpathOf(file.absolutePath),
+				content: enabled ? this.readInstructionSource(file.absolutePath) : undefined,
+			};
+		});
+		const marks = markInstructionDuplicates(entries.map((entry): InstructionDedupeInput => ({
+			displayPath: entry.file.displayPath,
+			realPath: entry.realPath,
+			enabled: entry.enabled && entry.content !== undefined,
+			...(entry.content === undefined ? {} : { content: entry.content }),
+		})));
+		return entries.map((entry, index) => {
+			const mark = marks[index];
+			return {
+				displayPath: entry.file.displayPath,
+				absolutePath: entry.file.absolutePath,
+				enabled: entry.enabled,
+				step: entry.step,
+				source: entry.source,
+				...(mark.leader === undefined ? {} : { mergeLeader: mark.leader }),
+				...(mark.mergedWith.length === 0 ? {} : { mergedWith: [...mark.mergedWith] }),
+			};
+		});
+	}
+
+	/**
+	 * 读一份指令文件的正文；超过单文件上限或读不到时返回 undefined。
+	 *
+	 * @param absolutePath - 绝对路径。
+	 */
+	private readInstructionSource(absolutePath: string): string | undefined {
+		let size: number;
+		try {
+			size = statSync(absolutePath).size;
+		}
+		catch {
+			return undefined;
+		}
+		// 超长文件整体跳过（与宿主的单文件上限同量级），不截断半截指令。
+		if (size > MAX_SOURCE_BYTES) {
+			this.deps.logger.warn(`[prompt-scope] 指令文件超过 ${String(MAX_SOURCE_BYTES)} 字节，已跳过：${absolutePath}`);
+			return undefined;
+		}
+		try {
+			const content = readFileSync(absolutePath, "utf8");
+			return content.trim() === "" ? undefined : content;
+		}
+		catch {
+			return undefined;
+		}
+	}
+
+	/**
+	 * 会话历史里已下发的指令分段（宿主与本插件的都算），按路径折叠成当前生效内容。
+	 *
+	 * 注入去重靠它：同一份内容不会重复发送，内容变了发 `Updated instructions from:`，
+	 * 文件被删/被禁用发 `Instructions removed:`。
+	 *
+	 * @param agent - 目标会话。
+	 * @returns 路径 → 已下发内容（已 trim）；宿主不提供历史读取时 `undefined`。
+	 */
+	private instructionHistory(agent: Agent): Map<string, string> | undefined {
+		const known = new Map<string, string>();
+		const session = agent.session as unknown as {
+			seq: number;
+			eventAt?: (seq: number) => { type?: string; data?: unknown } | undefined;
+		};
+		const eventAt = session.eventAt;
+		if (typeof eventAt !== "function") return undefined;
+		for (let index = 0; index < session.seq; index += 1) {
+			const event = eventAt.call(session, index);
+			if (event?.type !== "user/message") continue;
+			const data = event.data as { source?: { kind?: string }; content?: unknown } | undefined;
+			if (data?.source?.kind !== "agent-instructions") continue;
+			const text = messageText(data.content);
+			if (text === undefined) continue;
+			mergeInstructionSections(known, instructionSectionsFromText(text));
+		}
+		return known;
+	}
+
+	/**
+	 * 把追加目录的指令文件下发成一条 `<system-reminder>` user 消息（与宿主同形态）。
+	 *
+	 * 宿主只读它自己的几条根，追加目录的内容必须由本插件补发；只在内容/文件集合
+	 * 发生变化时发送，避免每步重复刷提示词。
+	 *
+	 * @param agent - 目标会话。
+	 * @param decision - 宿主 `agent/pre-step` 的决策。
+	 * @returns 追加了指令消息的决策；无需发送时原样返回。
+	 */
+	private async injectExtraInstructions(agent: Agent, decision: PreStepDecision): Promise<PreStepDecision> {
+		if (decision.kind !== "enter") return decision;
+		if (this.skillSources().extraAgentsRoots.length === 0) return decision;
+		const hosted = await this.hostedAgentsFiles(agent);
+		const disabled = new Set(this.effective(agent).config.agentsMd.disabled);
+		// 宿主那几份也参与去重：追加目录里的同一份内容（软链或相同副本）不再重复下发。
+		const hostedEntries = hosted.map((file) => {
+			const enabled = !disabled.has(file.displayPath);
+			const content = enabled ? this.readInstructionSource(file.absolutePath) : undefined;
+			return {
+				displayPath: file.displayPath,
+				realPath: realpathOf(file.absolutePath),
+				enabled: content !== undefined,
+				...(content === undefined ? {} : { content }),
+			};
+		});
+		const extraEntries = this.extraAgentsFiles(hosted).map((file) => {
+			const enabled = !disabled.has(file.displayPath);
+			const content = enabled ? this.readInstructionSource(file.absolutePath) : undefined;
+			return {
+				displayPath: file.displayPath,
+				realPath: realpathOf(file.absolutePath),
+				enabled: content !== undefined,
+				...(content === undefined ? {} : { content }),
+			};
+		});
+		const marks = markInstructionDuplicates([...hostedEntries, ...extraEntries]);
+		const desired: { path: string; content: string }[] = [];
+		extraEntries.forEach((entry, index) => {
+			// 被判进某个合并组的文件不单独下发（组内已有一份在发）。
+			if (entry.content === undefined || marks[hostedEntries.length + index].leader !== undefined) return;
+			desired.push({ path: entry.displayPath, content: entry.content });
+		});
+		const known = this.instructionHistory(agent);
+		if (known === undefined && this.injectedWithoutHistory.has(agent)) return decision;
+		const sections = planInstructionSections(desired, known ?? new Map(), this.extraAgentsCandidates());
+		const text = renderInstructionText(sections);
+		if (text === undefined) return decision;
+		if (known === undefined) this.injectedWithoutHistory.add(agent);
+		const message = {
+			id: randomUUID(),
+			role: "user" as const,
+			content: [{ type: "text" as const, text }],
+			source: {
+				kind: "agent-instructions" as const,
+				form: "instructions" as const,
+				changes: sections.map((section) => ({
+					action: section.action,
+					scope: dirname(section.displayPath),
+					path: section.displayPath,
+				})),
+			},
+		} as unknown as StepMessage;
+		// 紧跟在宿主那条指令消息之后；没有则追加到本步消息末尾。
+		const messages = [...decision.messages];
+		let lastInstruction = -1;
+		messages.forEach((item, index) => {
+			if ((item as unknown as { source?: { kind?: string } }).source?.kind === "agent-instructions") lastInstruction = index;
+		});
+		messages.splice(lastInstruction < 0 ? messages.length : lastInstruction + 1, 0, message);
+		return { ...decision, messages };
 	}
 
 	/**
@@ -1644,10 +1881,10 @@ export class SessionRuntime {
 			if (payload.messages.length > 0) this.freeze(agent);
 			const decision = await next();
 			try {
-				return this.filterInstructionMessages(agent, decision);
+				return await this.injectExtraInstructions(agent, this.filterInstructionMessages(agent, decision));
 			}
 			catch (error) {
-				this.deps.logger.warn(`[prompt-scope] 过滤 AGENTS.md 失败：${errorMessage(error)}`);
+				this.deps.logger.warn(`[prompt-scope] 过滤/注入 AGENTS.md 失败：${errorMessage(error)}`);
 				return decision;
 			}
 		});

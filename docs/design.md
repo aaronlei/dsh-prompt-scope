@@ -193,8 +193,8 @@ $DSH_HOME/prompt-scope/          # config.storageDir 可覆盖，必须绝对路
 写入：`tmp + rename` 原子替换；写前备份；`readJson` 损坏时回退并记录警告。
 路径安全：所有 id 先校验 slug，`..`/`/`/`\\`/NUL 一律拒绝；读文件前 `resolve` 后必须仍在数据目录内。
 
-`settings.json` 的两个路径列表都是「提供才更新」：技能来源页提交 `skillRoots` / `agentsRoots`，
-未提交的字段沿用已有值，避免整份替换清空另一项。
+`settings.json` 的三个字段都是「提供才更新」：技能来源页提交 `skillRoots` / `disabledSkillSources`，
+指令来源页提交 `agentsRoots`；未提交的字段沿用已有值，避免整份替换清空另一项。
 
 本插件不接入 MCP：server 定义、连接与 OAuth 归宿主与 `dsh-mcp-connector`；插件只对宿主已注册的
 MCP 做会话级过滤（见 §4 的 MCP 过滤项）。
@@ -362,6 +362,10 @@ persona 等），可以整体增减。本插件注册在 **agent scope**，只�
    `order` 取装配结果的真实段顺序值；宿主未回传该字段（DSH ≤ 0.2.2 的 `AssembledSection`
    没有 `order`）时省略、界面显示「—」，**不得退回数组下标**——下标是「第几段」，
    与段顺序值是两回事，混用会让同一段在档案预演（0/3050/10200）与真实装配预览里显示不同的数。
+   该预览**只含 system 段**：指令文件是 `agent-instructions` 的 durable user 消息，在 DSH 里与
+   系统提示词是两个独立对象（会话 JSONL 里是两条事件），因此由独立的
+   「预览指令」（`preview.instructions` → `instructionPreview()`）展示：逐条消息的
+   `<system-reminder>` 原文、每条下发/更新/撤回了哪些文件，以及当前生效的文件清单。
 6. **生命周期**：scope 与 `agent/disposed` 绑定；插件卸载时全部 dispose（`ctx.effect` 兜底）。
    会话状态缓存上限 200（LRU），数据以文件为准。
 7. **接管判定**：`isBound(agent)` = 该 Agent 在 `bindings` 中且 `ready`。所有「本插件是否已生效」
@@ -410,6 +414,7 @@ HTTP 200 承载业务错误，400=非法请求，500=内部错误。所有 op �
 | | `prompt.duplicate` | `{ id }` | `{ item }` |
 | | `prompt.delete` | `{ id }` | `{ item }`（入回收站） |
 | 预览 | `preview.prompt` | `{ sessionId? }` / `{ promptId, cwd?, append? }` / `{ sessionId, planId?, draft?, promptId?, append? }` | `{ mode: 'session'\|'prompt-only', sections, rendered, chars, tokens, effective }`：会话模式为真实装配（要求该会话**已被接管**：真实装配必须包含本插件贡献，未接管时返回 `not-bound`，不用「未运行」混淆）；prompt-only 为档案预演；session+promptId/append 为编辑预演（替换本插件段文本）；**session+planId/draft 为保存前草稿预演**（`withDraftConfig()` 临时按草稿装配，不写会话层；`draft` 为保存后会提交的整份会话覆盖，空 `planId` 表示不绑定） |
+| 指令预览 | `preview.instructions` | `{ sessionId }` | `{ messages: [{ sections, text, chars, tokens }], files: [{ displayPath, chars, tokens }], chars, tokens }`：会话历史里 `agent-instructions` 的消息原文与当前生效文件；与 `preview.prompt` 分开，不混 system 段 |
 | 能力方案 | `plan.list` / `plan.get` | `{}` / `{id}` | `{ items }` / `{ item }` |
 | | `plan.save` | `{ id?, name, description?, tags?, promptId, skills, mcp }` | `{ item }`（无 id=新建） |
 | | `plan.delete` / `plan.duplicate` | `{ id }` | `{ item }` |
@@ -439,9 +444,25 @@ HTTP 200 承载业务错误，400=非法请求，500=内部错误。所有 op �
 1. `sidebar.panellist`（id `dsh-prompt-scope`）：主界面左侧栏入口，注册图标组件；`label` 走 locale 动态求值，
    `order: 50` 排在插件(0)、自动化任务(10)、上下文洞察(20)、MCP连接器(40) 之后，「更多」之前。
 2. `main`（key `dsh-prompt-scope`）：与左侧栏 id 对应的主内容面板，展示**完整管理界面**——概览条 +
-   **提示词库 / 能力方案 / 作用域 / 技能来源 / MCP / 回收站** 六页签。
-3. `plugins.bundle.config`（key `dsh-prompt-scope`）：插件卡片列表摘要；卡片页仅提示从左侧栏进入。
-   「技能来源」管理补充发现的根与来源可见性。
+   **提示词库 / 能力方案 / 作用域 / 指令来源 / 技能来源 / MCP / 回收站** 七页签。
+   指令来源（`agentsRoots`）与技能来源（补充发现的根、来源可见性）分开成页：前者决定往提示词里补
+   哪些指令文件，后者决定模型能看到哪些技能；两者共用同一套「追加路径列表」区块（`PathList`）。
+   指令来源页上半部分是一张按宿主读取顺序排列的来源表（`instructionSourceList()`：两条用户级根、
+   项目链与 `.local` 覆盖层、会话内动态补读、本插件补充目录），字段与技能来源同构——符号写法、
+   真实路径或解析原因、存量探测、读取的文件名——但**不提供排除勾选**：宿主照样按自己的规则读，
+   本插件只能按文件做会话级减法（会话面板的 `AGENTS.md` 分区）。该表的编号是 1 起的**读取序号**，
+   既不是技能来源的 `rank`（100 起），也不是 system prompt 的「顺序值」（0 / 3050 / 10200）：
+   宿主 `agent-instructions` 没有这两套编号，顺序只由发现遍历决定（见 `alignment-plan.md` §1.4）。
+
+   会话面板的 `AGENTS.md` 分区按同一套读取序号分组（`client/instruction-groups.ts`，组头三态复选框
+   可整组启停），与技能按 rank 分组的版式一致。注入与面板共用
+   `runtime/instruction-injection.ts: markInstructionDuplicates()`：按「真实路径（解析软链）」与
+   「trim 后的内容」判重、靠前者赢，因此 `~/.dsh/AGENTS.md` 软链/复制到 `~/.agents/AGENTS.md`、
+   或追加目录里放一份与宿主相同的文件时，模型只收到一份。返回的 `leader` / `mergedWith` 也用于面板：
+   同组文件**勾选联动**（`toggleLinkedInstruction()`），行尾「合并 N 份」可展开组内全部路径与
+   实际下发的那一份——本插件不改变宿主「只发一份」的事实，只把它解释清楚。
+3. `plugins.bundle.config`（key `dsh-prompt-scope`）：插件卡片列表摘要；卡片页仅提示从左侧栏进入，
+   不再承载页签（来源管理、提示词库等都在 `main` 面板里）。
 
    来源视图是一张表（`skillSourceRoots()`），按 rank 升序：每行给出 rank、标签、符号位置、
    真实目录或解析原因、归属（DSH 扫描 / 本插件补充）、当前发现的技能数；当前有技能来自某个来源时
@@ -542,7 +563,7 @@ UI 只用 baseline 模块：`react`、`@deepseek-ai/dsh-client-ui-primitives`（
 | 目录 / 文件 | 职责 |
 |---|---|
 | `src/index.ts`、`src/config.ts`、`src/http.ts`、`src/storage.ts` | 插件装配、配置校验、管理路由分发与数据目录 |
-| `src/runtime/**` | SessionRuntime（Agent 接管：agent scope 注册、提示词/技能/MCP 过滤；活性取自宿主注册表）、op 注册、技能来源表与补充发现、装配预览 |
+| `src/runtime/**` | SessionRuntime（Agent 接管：agent scope 注册、提示词/技能/MCP 过滤；活性取自宿主注册表）、op 注册、技能来源表（`host-roots.ts`）与指令来源表（`instruction-roots.ts`）、补充发现、装配预览 |
 | `src/store/**`、`src/ops/**` | 数据模型与校验、文件存储、CRUD op |
 | `src/client/**` | Web Client 槽位与组件、locale、样式、会话草稿推导、技能分组 |
 | `scripts/verify-client.mjs`、`scripts/acceptance/**` | Client 产物契约校验与真机验收 |

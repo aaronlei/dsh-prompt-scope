@@ -144,6 +144,7 @@ export function draftOf(data: PanelData, previousCwd: string): PanelDraft {
 	}
 	const instructionEnabled: Record<string, boolean> = {};
 	for (const file of data.instructionFiles) instructionEnabled[file.displayPath] = file.enabled;
+	normalizeInstructionGroups(data, instructionEnabled);
 	return {
 		instructionEnabled,
 		// 只记录「本会话显式绑定」的方案：没有会话层或会话层未绑定时一律留空，
@@ -286,6 +287,7 @@ export function previewDraft(data: PanelData, draft: PanelDraft, planId: string)
 	for (const file of data.instructionFiles) {
 		instructionEnabled[file.displayPath] = !disabledInstructions.has(file.displayPath);
 	}
+	normalizeInstructionGroups(data, instructionEnabled);
 
 	return {
 		...draft,
@@ -298,4 +300,23 @@ export function previewDraft(data: PanelData, draft: PanelDraft, planId: string)
 		// 切换方案即丢弃未保存的字段改动：下面显示的值就是保存后会落地的值。
 		dirty: { promptAppend: false, skills: false, mcp: false, agentsMd: false },
 	};
+}
+
+/**
+ * 合并组（同内容/同真实路径只下发一份）的勾选状态必须一致。
+ *
+ * 以组内首领（实际下发的那份）为准，把同组其它路径拉齐：否则会出现
+ * 「一份勾着、一份不勾」的假象——用户以为关掉了某份，其实 DSH 只认其中一份，
+ * 保存后还会把不一致的禁用名单写进会话层。
+ *
+ * @param data - 面板数据（含指令清单与合并关系）。
+ * @param map - 待归一化的「displayPath → 是否启用」表（原地修改）。
+ */
+function normalizeInstructionGroups(data: PanelData, map: Record<string, boolean>): void {
+	for (const file of data.instructionFiles) {
+		const leader = file.mergeLeader;
+		if (leader === undefined) continue;
+		const state = map[leader] ?? true;
+		for (const path of [leader, ...(file.mergedWith ?? [])]) map[path] = state;
+	}
 }

@@ -548,10 +548,10 @@ function validatePathList(value: unknown, rule: PathListRule): string[] {
 /**
  * 校验技能来源设置（`settings.save` 入参）。
  *
- * `skillRoots` 必须是绝对路径且指向已存在的目录；保存前校验而不是扫描时才发现，
+ * `skillRoots` / `agentsRoots` 必须是绝对路径且指向已存在的目录；保存前校验而不是扫描时才发现，
  * 避免用户保存一个永远不生效的根。重复路径按解析后的值去重。
  */
-export function validateSkillSettingsInput(value: unknown): Partial<SkillSettingsInput> & Pick<SkillSettingsInput, "disabledSkillSources"> {
+export function validateSkillSettingsInput(value: unknown): Partial<SkillSettingsInput> {
 	const record = assertRecord(value, "技能来源设置");
 	// `openaiSkills` 是已废弃字段：旧客户端仍可能传，接受但忽略，不参与生效计算。
 	assertKnownKeys(record, ["openaiSkills", "skillRoots", "agentsRoots", "disabledSkillSources"], "技能来源设置");
@@ -559,10 +559,9 @@ export function validateSkillSettingsInput(value: unknown): Partial<SkillSetting
 		throw badRequest("openaiSkills 必须是布尔值");
 	}
 
-	// 两个路径列表都按「提供才更新」处理，避免整份替换清空另一个字段。
-	const result: Partial<SkillSettingsInput> & Pick<SkillSettingsInput, "disabledSkillSources"> = {
-		disabledSkillSources: [],
-	};
+	// 三个字段都按「提供才更新」处理：技能来源与指令来源是两个页签，
+	// 任一页签保存都不应清空另一页签的配置。
+	const result: Partial<SkillSettingsInput> = {};
 	if (record.skillRoots !== undefined) {
 		result.skillRoots = validatePathList(record.skillRoots, { label: "skillRoots", kind: "directory" });
 	}
@@ -570,20 +569,23 @@ export function validateSkillSettingsInput(value: unknown): Partial<SkillSetting
 		result.agentsRoots = validatePathList(record.agentsRoots, { label: "agentsRoots", kind: "directory" });
 	}
 
-	const rawSources = record.disabledSkillSources === undefined ? [] : record.disabledSkillSources;
-	if (!Array.isArray(rawSources)) throw badRequest("disabledSkillSources 必须是字符串数组");
-	if (rawSources.length > SKILL_SETTINGS_LIMITS.sources) throw badRequest(`disabledSkillSources 最多 ${String(SKILL_SETTINGS_LIMITS.sources)} 项`);
-	const sources: string[] = [];
-	const seenSources = new Set<string>();
-	for (const item of rawSources) {
-		if (typeof item !== "string" || !SKILL_SOURCE_LABEL.test(item)) {
-			throw badRequest(`disabledSkillSources 含非法来源标签：${String(item)}`);
+	if (record.disabledSkillSources !== undefined) {
+		const rawSources = record.disabledSkillSources;
+		if (!Array.isArray(rawSources)) throw badRequest("disabledSkillSources 必须是字符串数组");
+		if (rawSources.length > SKILL_SETTINGS_LIMITS.sources) throw badRequest(`disabledSkillSources 最多 ${String(SKILL_SETTINGS_LIMITS.sources)} 项`);
+		const sources: string[] = [];
+		const seenSources = new Set<string>();
+		for (const item of rawSources) {
+			if (typeof item !== "string" || !SKILL_SOURCE_LABEL.test(item)) {
+				throw badRequest(`disabledSkillSources 含非法来源标签：${String(item)}`);
+			}
+			if (seenSources.has(item)) continue;
+			seenSources.add(item);
+			sources.push(item);
 		}
-		if (seenSources.has(item)) continue;
-		seenSources.add(item);
-		sources.push(item);
+		result.disabledSkillSources = sources;
 	}
-	return { ...result, disabledSkillSources: sources };
+	return result;
 }
 
 /** 校验能力方案保存入参。 */

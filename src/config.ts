@@ -31,7 +31,12 @@ export interface Config {
 	maxBackups: number;
 	/** 只读模式：面板可查看，所有写操作被拒绝。 */
 	locked: boolean;
-	/** 预览时是否忽略宿主读取的 `AGENTS.md` 段落。 */
+	/**
+	 * 已废弃：指令文件改用独立的「预览指令」（`preview.instructions`），
+	 * 系统提示词预览只含 system 段，不再混入 `AGENTS.md`。
+	 *
+	 * 字段保留是为了兼容已有 profile 配置；当前实现不读取它。
+	 */
 	ignoreAgentsMd: boolean;
 	/** 会话状态缓存条数上限（LRU）。 */
 	sessionCacheMax: number;

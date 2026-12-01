@@ -4,7 +4,7 @@
  * 注册五处 UI：
  *   1. `sidebar.panellist`（id `dsh-prompt-scope`）：主界面左侧栏入口，order 50 排在 MCP连接器之后；
  *   2. `main`（key `dsh-prompt-scope`）：点击左侧栏入口后在主内容区展示完整管理界面
- *      （概览 + 提示词库 / 能力方案 / 作用域 / 技能来源 / MCP / 回收站 页签）；
+ *      （概览 + 提示词库 / 能力方案 / 作用域 / 指令来源 / 技能来源 / MCP / 回收站 页签）；
  *   3. `plugins.bundle.config`（key `dsh-prompt-scope`）：插件卡片列表摘要；卡片页只提示从左侧栏进入；
  *   4. `conversation.input.left`（id `dsh-prompt-scope`）：输入框工具条按钮，打开会话抽屉；
  *   5. `shell.overlay`（id `dsh-prompt-scope`）：会话抽屉本体（挂在 frame-wide floating layer，
@@ -27,6 +27,7 @@ import type { OverviewInfo, PluginContext, SessionsService, SlotProps, Workspace
 import { PlanEditor } from "./components/PlanEditor.tsx";
 import { PromptLibrary } from "./components/PromptLibrary.tsx";
 import { ScopeManager } from "./components/ScopeManager.tsx";
+import { AgentsSources } from "./components/AgentsSources.tsx";
 import { McpSources } from "./components/McpSources.tsx";
 import { SkillSources } from "./components/SkillSources.tsx";
 import { TrashView } from "./components/TrashView.tsx";
@@ -37,13 +38,14 @@ import { Button, ErrorNotice, failureText, useAsync } from "./components/shared.
 const inject = ["slots", "locale", "sessions", "workspaces", "uiWorkspace"];
 
 /** 管理界面页签。 */
-type ManagementTab = "prompts" | "plans" | "scopes" | "sources" | "mcp" | "trash";
+type ManagementTab = "prompts" | "plans" | "scopes" | "agents" | "sources" | "mcp" | "trash";
 
-/** 页签清单（顺序即展示顺序）。 */
+/** 页签清单（顺序即展示顺序）；「指令来源」是往提示词里注入的指令文件，排在「技能来源」之前。 */
 const TABS: readonly { id: ManagementTab; labelKey: string; introKey: string }[] = [
 	{ id: "prompts", labelKey: "tab.prompts", introKey: "tab.intro.prompts" },
 	{ id: "plans", labelKey: "tab.plans", introKey: "tab.intro.plans" },
 	{ id: "scopes", labelKey: "tab.scopes", introKey: "tab.intro.scopes" },
+	{ id: "agents", labelKey: "tab.agents", introKey: "agents.hint" },
 	{ id: "sources", labelKey: "tab.sources", introKey: "sources.hint" },
 	{ id: "mcp", labelKey: "tab.mcp", introKey: "mcp.hint" },
 	{ id: "trash", labelKey: "tab.trash", introKey: "tab.intro.trash" },
@@ -128,7 +130,7 @@ function OverviewBar(props: {
 	);
 }
 
-/** 完整管理界面：概览 + 六页签（主侧栏入口对应的 main 面板）。 */
+/** 完整管理界面：概览 + 七页签（主侧栏入口对应的 main 面板）。 */
 function ManagementView(props: {
 	t: SlotProps["t"];
 	sessions?: SessionsService;
@@ -190,6 +192,7 @@ function ManagementView(props: {
 					openWorkspace={openWorkspace}
 				/>
 			) : null}
+			{tab === "agents" ? <AgentsSources t={t} /> : null}
 			{tab === "sources" ? <SkillSources t={t} /> : null}
 			{tab === "mcp" ? <McpSources t={t} /> : null}
 			{tab === "trash" ? <TrashView t={t} /> : null}

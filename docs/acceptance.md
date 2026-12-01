@@ -153,7 +153,7 @@ node scripts/acceptance/assembly-check.mjs   # 单独跑装配专项（17 项断
 
 | # | 验收条目 | 自动化 | 手动 | 当前状态（2026-11-25） |
 |---|---|---|---|---|
-| 1 | `dsh plugin --profile web add <包名>` 安装、重启，插件卡片管理界面与输入框按钮出现 | `plugin-add`、`boot`、`ping`、`client-bundle`（模块图含本插件并注入 locale） | 浏览器打开 `--serve` 打印的 URL：主界面左侧栏「提示词与能力作用域」（MCP连接器下方）打开完整管理界面（六个页签），插件卡片页只显示简介，输入框工具栏按钮可打开右侧会话抽屉 | 自动化 PASS（安装/装载/模块图）；UI 视觉手动待做 |
+| 1 | `dsh plugin --profile web add <包名>` 安装、重启，插件卡片管理界面与输入框按钮出现 | `plugin-add`、`boot`、`ping`、`client-bundle`（模块图含本插件并注入 locale） | 浏览器打开 `--serve` 打印的 URL：主界面左侧栏「提示词与能力作用域」（MCP连接器下方）打开完整管理界面（七个页签），插件卡片页只显示简介，输入框工具栏按钮可打开右侧会话抽屉 | 自动化 PASS（安装/装载/模块图）；UI 视觉手动待做 |
 | 2 | `--dump-config` 只多出本插件一行，无覆盖、无警告 | `dump-baseline` + `dump-delta` | — | PASS |
 | 3 | 新会话选能力方案 → 系统提示词含能力方案提示词，另一会话不含 | `real-assembly` + `assembly-check`（真实 `assemble` 两会话对比）、`real-session-api`、`layer-scope`、`preview-modes`、`pending-selection` | 真实模型请求下再核对 `system/message` 日志（见 §6.2） | PASS（装配级自动化）；含模型请求的端到端手动 |
 | 4 | 会话 A 禁用技能 → `skill` 目录无 X、调用被拒；B 不受影响 | `real-assembly` + `assembly-check`（A/B `modelInvocable/userInvocable`、`catalog.skills.enabled`）、`catalog` | UI 面板勾选后跑一次真实 `skill` 调用（见 §6.3） | PASS（装配级自动化）；UI 手动待做 |

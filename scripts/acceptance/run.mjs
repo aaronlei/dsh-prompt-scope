@@ -782,7 +782,12 @@ async function checkRealSessionApi(ctx) {
 	assert(sectionA.text === result.profileSectionText, "预览段落文本与真实装配不一致");
 	assert(String(previewA.rendered).includes("你是探针会话"), "预览 rendered 缺少注入的提示词");
 	// 段落基准必须取「配置后」的装配：新语义下配置会新增 3050 段，配置前的 baseSections 不含它。
-	assert(JSON.stringify(previewA.sections.map((section) => section.name)) === JSON.stringify(result.patchedSections.map((section) => section.name)), "预览段落集合/顺序与真实装配不一致");
+	// 提示词预览只含 system 段；指令文件由「预览指令」（preview.instructions）单独提供。
+	assert(JSON.stringify(previewA.sections.map((section) => section.name)) === JSON.stringify(result.patchedSections.map((section) => section.name)), "预览段集合/顺序与真实装配不一致");
+	assert(
+		!previewA.sections.some((section) => String(section?.name ?? "").startsWith("agent-instructions:")),
+		"提示词预览不应混入指令文件段（应走 preview.instructions）",
+	);
 	// order 必须是段顺序值而非数组下标：真实装配里的独立段同样是 3050。
 	const previewProfile = previewA.sections.find((section) => section.name === "prompt-scope:profile");
 	const previewProfileOrder = asRecord(previewProfile, "preview.prompt(会话 A) profile 段").order;
@@ -793,6 +798,16 @@ async function checkRealSessionApi(ctx) {
 	const previewB = expectOk(await call("preview.prompt", { sessionId: result.sessionB }), "preview.prompt(会话 B)");
 	assert(String(findSection(previewB.sections, "prompt-scope:profile")?.text ?? "") === "", "会话 B 的提示词段必须为空");
 	assert(!String(previewB.rendered).includes("你是探针会话"), "会话 B 的预览泄漏了会话 A 的提示词");
+
+	// 3.5) 指令预览是独立 op：与系统提示词分开，未跑过 step 的会话返回空消息列表。
+	const instructionsPreview = expectOk(
+		await call("preview.instructions", { sessionId: result.sessionA }),
+		"preview.instructions",
+	);
+	assert(Array.isArray(instructionsPreview.messages), "preview.instructions.messages 必须是数组");
+	assert(Array.isArray(instructionsPreview.files), "preview.instructions.files 必须是数组");
+	assert(typeof instructionsPreview.chars === "number" && typeof instructionsPreview.tokens === "number",
+		"preview.instructions 必须给出 chars/tokens");
 
 	// 4) 编辑预演模式 {sessionId, promptId, append}：替换本插件段文本。
 	const created = expectOk(await call("prompt.create", { name: "编辑预演模板", body: "# 编辑预演 {{cwd}}" }), "prompt.create(编辑预演模板)");
@@ -993,6 +1008,42 @@ async function checkSettingsSources(ctx) {
 		"$DSH_HOME/skills 应解析出真实目录",
 	);
 
+	// 指令来源：宿主的读取位置（含两条用户级根）+ 本插件补充目录。
+	// `step` 是 1 起的读取序号，不是技能 rank，也不是 system prompt 的顺序值。
+	const instructionSources = before.instructionSources;
+	assert(
+		Array.isArray(instructionSources) && instructionSources.length > 0,
+		"settings.get instructionSources 必须是数组（指令来源表）",
+	);
+	for (const entry of instructionSources) {
+		const source = asRecord(entry, "instructionSources 条目");
+		assert(typeof source.source === "string" && source.source !== "", "instructionSources 条目的 source 必须是非空字符串");
+		assert(
+			Number.isInteger(source.step) && source.step >= 1 && source.step <= 10,
+			`instructionSources 条目 ${String(source.source)} 的 step 必须是 1 起的读取序号`,
+		);
+		assert(
+			Array.isArray(source.files) && source.files.length > 0,
+			`instructionSources 条目 ${String(source.source)} 应说明读取哪些文件名`,
+		);
+		assert(typeof source.note === "string" && source.note !== "", `instructionSources 条目 ${String(source.source)} 缺少说明文案`);
+		const hasReal = typeof source.resolvedPath === "string" && source.resolvedPath.startsWith("/");
+		const hasReason = typeof source.unresolved === "string" && source.unresolved !== "";
+		assert(hasReal || hasReason, `instructionSources 条目 ${String(source.source)} 既没有真实路径也没有说明原因`);
+		if (hasReal) {
+			assert(typeof source.exists === "boolean", `instructionSources 条目 ${String(source.source)} 的真实路径要标注是否存在`);
+		}
+	}
+	const instructionSteps = instructionSources.map((entry) => asRecord(entry, "entry").step);
+	assert(
+		JSON.stringify(instructionSteps) === JSON.stringify([...instructionSteps].sort((left, right) => left - right)),
+		"instructionSources 必须按读取序号升序",
+	);
+	assert(
+		instructionSources.some((entry) => asRecord(entry, "entry").source === "user-dsh"),
+		"instructionSources 应包含 user-dsh（$DSH_HOME/AGENTS.md）",
+	);
+
 	const root = mkdtempSync(join(tmpdir(), "pscope-skills-"));
 	try {
 		const skillDir = join(root, "settings-probe-skill");
@@ -1120,11 +1171,14 @@ async function checkExtraRoots(ctx) {
 	const call = (op, args) => postOp(state.origin, state.cookie, op, args);
 
 	const agentsDir = mkdtempSync(join(tmpdir(), "pscope-xagents-"));
+	// 第二份是内容完全相同的副本：清单要标成同一合并组（勾选联动），而不是两条独立行。
+	const dupDir = mkdtempSync(join(tmpdir(), "pscope-xagents-dup-"));
 	try {
 		writeFileSync(join(agentsDir, "AGENTS.md"), "# EXTRA-INSTRUCTION-MARKER\n", "utf8");
+		writeFileSync(join(dupDir, "AGENTS.md"), "# EXTRA-INSTRUCTION-MARKER\n", "utf8");
 		const saved = expectOk(await call("settings.save", {
 			skillRoots: [],
-			agentsRoots: [agentsDir],
+			agentsRoots: [agentsDir, dupDir],
 			disabledSkillSources: [],
 		}), "settings.save(extraRoots)");
 		const savedSettings = asRecord(saved.settings, "settings.save settings");
@@ -1134,6 +1188,13 @@ async function checkExtraRoots(ctx) {
 		const agentsBody = expectOk(await call("catalog.agents", { sessionId }), "catalog.agents(extra)");
 		const extra = agentsBody.items.find((item) => item.absolutePath === join(agentsDir, "AGENTS.md"));
 		assert(extra !== undefined, `追加目录里的 AGENTS.md 未出现在清单：${JSON.stringify(agentsBody.items.map((i) => i.absolutePath))}`);
+
+		const duplicate = agentsBody.items.find((item) => item.absolutePath === join(dupDir, "AGENTS.md"));
+		assert(duplicate !== undefined, "同内容副本也应出现在清单里");
+		assert(duplicate.mergeLeader === extra.displayPath,
+			`同内容副本应挂在同一合并组下，实际 leader=${String(duplicate.mergeLeader)}`);
+		assert(asStringArray(duplicate.mergedWith ?? [], "duplicate.mergedWith").includes(extra.displayPath),
+			"合并组里应能看到组内其它文件（供界面展开）");
 		state.extraAgentsRoots = agentsDir;
 	}
 	finally {
@@ -1141,6 +1202,7 @@ async function checkExtraRoots(ctx) {
 		await call("settings.save", { skillRoots: [], agentsRoots: [], disabledSkillSources: [] });
 		await call("session.set", { sessionId, planId: null, overrides: {} });
 		rmSync(agentsDir, { recursive: true, force: true });
+		rmSync(dupDir, { recursive: true, force: true });
 	}
 }
 

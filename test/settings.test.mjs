@@ -120,6 +120,22 @@ test("settings: 重复路径去重，非法来源标签被拒绝", () => {
 	});
 });
 
+test("settings: 按字段部分更新，任一页签保存不清空另一页签的配置", () => {
+	withStore((store, root) => {
+		const skillRoot = makeRoot(root, "skills-a");
+		const agentsRoot = makeRoot(root, "agents-a");
+		store.saveSkillSettings({ skillRoots: [skillRoot], disabledSkillSources: ["bundled"] });
+		// 「指令来源」页签只提交指令文件目录。
+		const saved = store.saveSkillSettings({ agentsRoots: [agentsRoot] });
+		assert.deepEqual(saved.skillRoots, [skillRoot], "保存指令目录不应清空技能根");
+		assert.deepEqual(saved.agentsRoots, [agentsRoot]);
+		assert.deepEqual(saved.disabledSkillSources, ["bundled"], "保存指令目录不应清空排除来源");
+		// 「技能来源」页签只提交技能根与排除来源。
+		const back = store.saveSkillSettings({ skillRoots: [], disabledSkillSources: [] });
+		assert.deepEqual(back.agentsRoots, [agentsRoot], "保存技能来源不应清空指令目录");
+	});
+});
+
 test("settings: locked 时拒绝写入，读取仍可用", () => {
 	withStore((store) => {
 		assert.equal(store.getSkillSettings(), null);

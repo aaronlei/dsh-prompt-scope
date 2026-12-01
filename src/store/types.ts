@@ -219,8 +219,7 @@ export interface SkillSettings {
 	updatedAt: string;
 }
 
-/** 保存技能来源设置的入参（完整替换，`updatedAt` 由存储层生成）。 */
-/** 技能来源保存入参。 */
+/** 技能来源保存入参（按字段部分更新，`updatedAt` 由存储层生成）。 */
 export interface SkillSettingsInput {
 	skillRoots: string[];
 	agentsRoots: string[];

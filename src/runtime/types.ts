@@ -200,6 +200,18 @@ export interface AgentsFileItem {
 	absolutePath: string;
 	/** 本会话是否启用。 */
 	enabled: boolean;
+	/** 读取序号（1..5，与「指令来源」页的序号一致；不是 rank，也不是系统提示词的顺序值）。 */
+	step: number;
+	/** 来源标签：`user-dsh` / `user-agents` / `project` / `plugin-extra`。 */
+	source: string;
+	/**
+	 * 合并组：内容相同（软链或完全一样的副本）的文件共用一份下发，勾选联动。
+	 *
+	 * 值是该组里**实际下发**的那一份的 `displayPath`（首领）；独立文件没有该字段。
+	 */
+	mergeLeader?: string;
+	/** 同组内除自己以外的其它路径（点开「合并 N 份」时列出）。 */
+	mergedWith?: string[];
 }
 
 /** MCP 工具目录项。 */
@@ -220,6 +232,18 @@ export interface McpServerItem {
 	tools: McpToolItem[];
 }
 
+/** 指令分段动作：首次下发 / 内容变化 / 撤回（与宿主的 changes 同义）。 */
+export type InstructionSectionAction = "set" | "replace" | "remove";
+
+/** 一条指令分段：某份指令文件在本条消息里的动作与内容。 */
+export interface InstructionSection {
+	action: InstructionSectionAction;
+	/** 模型可见路径（追加目录即绝对路径）。 */
+	displayPath: string;
+	/** 文件正文；`remove` 时为空串。 */
+	content: string;
+}
+
 /** 预览段落。 */
 export interface PreviewSection {
 	name: string;
@@ -237,6 +261,31 @@ export interface PreviewSection {
 export interface PreviewResult {
 	sections: PreviewSection[];
 	rendered: string;
+	chars: number;
+	tokens: number;
+}
+
+/** 指令预览里的一条指令消息。 */
+export interface InstructionPreviewMessage {
+	/** 这条消息里的分段（按出现顺序）。 */
+	sections: {
+		displayPath: string;
+		action: InstructionSectionAction;
+		chars: number;
+		tokens: number;
+	}[];
+	/** 消息原文（含 `<system-reminder>` 帧）。 */
+	text: string;
+	chars: number;
+	tokens: number;
+}
+
+/** 指令预览结果：与系统提示词预览并列，不混在一起。 */
+export interface InstructionPreviewResult {
+	/** 会话里实际下发的指令消息，按出现顺序。 */
+	messages: InstructionPreviewMessage[];
+	/** 当前生效的指令文件（后出现的覆盖先前，撤回后不再列出）。 */
+	files: { displayPath: string; chars: number; tokens: number }[];
 	chars: number;
 	tokens: number;
 }

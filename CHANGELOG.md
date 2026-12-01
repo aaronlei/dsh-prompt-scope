@@ -2,6 +2,80 @@
 
 ## 0.2.3 — 未发布
 
+### 补齐：追加指令目录真正注入提示词，指令文件按序号分组并去重
+
+- **问题**：「追加指令目录」（`extraAgentsRoots`）此前只把文件列进会话抽屉的 `AGENTS.md` 分区，
+  插件从未读取内容、宿主也不读这些位置——保存了目录，模型侧什么都不会多；对它们的「取消勾选」也
+  命中不了任何消息段。另外 `~/.dsh/AGENTS.md` 常见是指向 `~/.agents/AGENTS.md` 的软链或内容相同的
+  副本，面板会重复列出、注入也会重复下发。
+- **注入**：`agent/pre-step` 里把追加目录的 `AGENTS.md` / `CLAUDE.md` 拼成一条
+  `<system-reminder>` 包裹的 durable user 消息，形态与宿主注入 `~/.dsh/AGENTS.md` 完全一致
+  （段首 `Instructions from: <绝对路径>`），紧跟在宿主那条指令消息之后。只在首次或内容/文件集合
+  变化时发送：变更 `Updated instructions from:`、删除或会话级禁用 `Instructions removed:`；
+  单文件上限 1 MiB、整帧 65536 字节。会话历史读不到时退化为「每个会话注入一次」。
+- **去重**：按真实路径（`realpathSync`，跟随软链）+ trim 后的内容判重，靠前者赢、同一份只发一次；
+  宿主只在自己组内去重，这里按整条链（宿主文件 + 追加目录）去重。禁用的文件不参与「谁赢」判定。
+- **会话面板分组**：`AGENTS.md` 分区改为按读取序号分组（1 `$DSH_HOME`、2 `$DSH_AGENTS_HOME`、
+  3 项目链、5 本插件追加），组头三态复选框可整组启停，与技能按 `rank` 分组同一套版式。
+- **合并组联动**：同真实路径/同内容的文件在面板里勾选联动（勾任意一份=整组启用），
+  每行带「合并 N 份」小按钮，点开列出组内全部路径与「实际下发」的那一份——不改变 DSH 的去重
+  事实（一份软链、一份副本都只发一次），只让用户看得懂为什么只有一份。切换能力方案重建草稿时
+  按首领状态归一化，避免旧的「只禁用了组内某一份」留下不一致的勾选。`AgentsFileItem` 的
+  `duplicateOf` 换成 `mergeLeader` + `mergedWith`（组内互相可见）。
+- 源码位置（预览）：`runtime/inspect.ts`（`instructionPreview`）、`runtime/instruction-injection.ts`
+  （`instructionPreviewFrom`）、`runtime/ops.ts`（`preview.instructions`）、
+  `client/components/InstructionPreview.tsx`、`client/components/SessionPanel.tsx`。
+- **独立的「预览指令」**：会话面板底栏新增「预览指令」按钮（`预览提示词` 右侧）+ 新 op
+  `preview.instructions`，列出会话真正收到的指令消息：每条的 `<system-reminder>` 原文、以及
+  「下发 / 更新 / 撤回」了哪些文件（含字数、token）；`files` 给出当前真正生效的文件清单。
+  提示词预览回归**只含 system 段**——DSH 里 system prompt 与 `agent-instructions` 的 user 消息
+  是两个独立对象（会话 JSONL 里也是两条事件），混在一张表里看不出边界；`ignoreAgentsMd`
+  保留为兼容字段、不再生效。
+- **验证**：真机探针（`scripts/acceptance/verify-agents-md.mjs`）实测 `extraInjected=true`、
+  禁用后摘除、同内容副本只出现 1 次；单测新增注入/去重/分组用例；`tsc --noEmit`、`tsdown`、
+  `node --test test/**/*.test.mjs`（265 项）、`scripts/verify-client.mjs` 全绿。
+- 源码位置：`runtime/instruction-injection.ts`、`runtime/session-runtime.ts`（`agentsFileItems` /
+  `injectExtraInstructions`）、`runtime/inspect.ts`、`runtime/ops.ts`、`client/instruction-groups.ts`、
+  `client/components/SessionPanel.tsx`、`client/types.ts`、`src/config.ts`。
+
+### 变更：指令文件目录独立成「指令来源」页签
+
+- **问题**：「技能来源」页塞了两件事——技能发现范围与指令文件目录（`agentsRoots`）。两者除了都写
+  `settings.json` 外没有关系：一个决定模型能看到哪些技能，一个决定往提示词里补哪些 `AGENTS.md`。
+  混在一页时，找指令目录要滚过整张来源表，页签名字也解释不了这块内容。
+- **规则**：指令文件目录独立成页，排在「技能来源」左侧（页签顺序：提示词库 / 能力方案 / 作用域 /
+  指令来源 / 技能来源 / MCP / 回收站）。追加目录要求绝对路径、目录必须存在、读顶层
+  `AGENTS.md` / `CLAUDE.md` 不递归；部署配置 `extraAgentsRoots` 提供的项标为只读、不可删除。
+- **新增指令来源表**：上半页按宿主的读取顺序列出 DSH 到底从哪儿读指令文件，字段与技能来源同构
+  （符号写法、当前环境真实路径、是否存在、说明），但**没有排除勾选**——宿主照读，本插件只能按
+  文件做会话级减法。顺序与候选名取自 `@deepseek-ai/dsh-agent-instructions`：`user-dsh`
+  (`$DSH_HOME/AGENTS.md`) → `user-agents` (`~/.agents/AGENTS.md`) → `project`
+  (仓库根到 cwd 每层的 `AGENTS.md` / `CLAUDE.md`，随后 `.local` 覆盖层) →
+  `session-nested` (会话内 fs 工具触达的子目录动态补读) → `plugin-extra` (本插件补充目录)。
+- **编号用词**：这里是**读取序号** 1、2、3…，与另外两套编号无关——技能来源用 skill 注册表的
+  `rank`（100 起、数值小者胜出），system prompt 段用 `order`（「顺序值」0 / 3050 / 10200）。
+  宿主 `agent-instructions` 两者都没有。初版曾写 100/110/200/…，与技能 rank 撞值、又与「顺序」
+  一词重合，容易读成 rank 或顺序值；现改为纯序号，字段名也从 `rank` 改为 `step`（不是 `order`），
+  页面标签用「读取顺序 N」。回归约束写在 `test/instruction-roots.test.mjs`（序号必须是 1..10 的小整数）
+  与 `docs/alignment-plan.md` §2.2。
+- **一致性**：两页共用同一个「追加路径列表」区块（从 `SkillSources` 抽到 `components/PathList.tsx`），
+  共用组件的文案从 `sources.*` 迁到通用键 `path.*`（`add` / `remove` / `invalid` / `duplicate` /
+  `deploymentReadonly`），不再让组件借用某一页的命名空间；指令相关文案归到 `agents.*`（`tab.agents` /
+  `hint` / `sourcesTitle` / `sourcesHint` / `step` / `fromDsh` / `fromPlugin` / `realPath` / `exists` /
+  `missing` / `unresolved` / `files` / `sessionHint` / `title` / `titleHint` / `placeholder` / `empty` /
+  `saved`），删除原 `sources.agents*`。两页的加载/错误/只读提示/保存按钮/`toast` 与来源卡片
+  （`dps-card` + `dps-rowWrap` + `dps-sourceCardActive` 高亮）、分区头（`dps-panelSection` + `dps-hint`）
+  版式一致。
+- **保存语义**：`settings.save` 三个字段都改为「提供才更新」——`disabledSkillSources` 原先缺省即清空，
+  拆页后会导致「指令来源」保存时清掉技能来源页的排除项。两个页签现在各提交自己那部分，互不清空。
+- **验证**：`tsc --noEmit`、`tsdown`、`node --test test/**/*.test.mjs`（数字见上方注入条目）、
+  `scripts/verify-client.mjs`（locale 键一致、五处槽位）全绿。新增单测覆盖「只提交指令目录不清空
+  技能根与排除来源」与指令来源表（读取序号、候选名、两条用户级根的路径解析、无固定路径的来源给原因）；
+  契约测试改为七页签，并断言「指令来源」排在「技能来源」左侧。
+- 源码位置：`runtime/instruction-roots.ts`、`runtime/ops.ts`（`settings.get` 增加
+  `instructionSources`）、`client/components/AgentsSources.tsx`、`client/components/PathList.tsx`、
+  `client/index.tsx`、`client/locale.ts`、`client/types.ts`、`store/validate.ts`、`store/store.ts`。
+
 ### 重构：收敛本轮功能的重复实现（无行为变化）
 
 - **搜索**：提示词库与能力方案各写了一段「关键字 → 摘要」的过滤逻辑，口径靠手抄保持一致。

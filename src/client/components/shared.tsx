@@ -343,7 +343,7 @@ export function Checkbox(props: {
 	);
 }
 
-/** 五个管理页签共用的内容容器，统一主题变量与纵向间距。 */
+/** 各管理页签共用的内容容器，统一主题变量与纵向间距。 */
 export function TabPage(props: { children: ReactNode }): ReactNode {
 	return <div className="dps-root dps-stack dps-tabPage">{props.children}</div>;
 }

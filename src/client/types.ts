@@ -266,6 +266,18 @@ export interface AgentsFileInfo {
 	absolutePath: string;
 	/** 本会话是否启用。 */
 	enabled: boolean;
+	/** 读取序号（1..5，与「指令来源」页一致）；旧版 Host 缺省。 */
+	step?: number;
+	/** 来源标签：`user-dsh` / `user-agents` / `project` / `plugin-extra`。 */
+	source?: string;
+	/**
+	 * 合并组：内容相同（软链或完全一样的副本）的文件共用一份下发，勾选联动。
+	 *
+	 * 值是该组里实际下发的那一份的 `displayPath`；独立文件没有该字段。
+	 */
+	mergeLeader?: string;
+	/** 同组内除自己以外的其它路径。 */
+	mergedWith?: string[];
 }
 
 /** MCP 工具条目。 */
@@ -311,6 +323,31 @@ export interface PreviewResult {
 	totalChars?: number;
 }
 
+/** 指令预览里的一条指令消息（与系统提示词预览分开）。 */
+export interface InstructionPreviewMessage {
+	/** 这条消息里的分段（按出现顺序）。 */
+	sections: {
+		displayPath: string;
+		action: "set" | "replace" | "remove";
+		chars: number;
+		tokens: number;
+	}[];
+	/** 消息原文（含 `<system-reminder>` 帧）。 */
+	text: string;
+	chars: number;
+	tokens: number;
+}
+
+/** `preview.instructions` 返回。 */
+export interface InstructionPreviewResult {
+	/** 会话里实际下发的指令消息，按出现顺序。 */
+	messages: InstructionPreviewMessage[];
+	/** 当前生效的指令文件（后出现的覆盖先前，撤回后不再列出）。 */
+	files: { displayPath: string; chars: number; tokens: number }[];
+	chars: number;
+	tokens: number;
+}
+
 /** 设置页概览（`overview` op）。 */
 export interface OverviewInfo {
 	dataDir?: string;
@@ -351,6 +388,38 @@ export interface SkillRootInfo {
 	unresolved?: string;
 }
 
+/**
+ * 一个指令文件来源：DSH 默认读取的位置，或本插件补充的目录。
+ *
+ * 与 {@link SkillRootInfo} 同构：`path` 是符号写法，`resolvedPath` 是当前环境下
+ * 真实的文件路径；解析不出来时由 `unresolved` 说明原因。
+ */
+export interface InstructionSourceInfo {
+	/** 来源标签，如 `user-dsh` / `project` / `plugin-extra`。 */
+	source: string;
+	/**
+	 * 读取序号（1、2、3…）：由宽到窄，越靠后越具体、冲突时后者优先。
+	 *
+	 * 既不是技能的 `rank`（100 起），也不是 system prompt 的「顺序值」（0/3050/10200）：
+	 * 宿主 `agent-instructions` 没有这两套编号，顺序只由发现遍历决定。
+	 */
+	step: number;
+	/** 符号写法，如 `$DSH_HOME/AGENTS.md`。 */
+	path: string;
+	/** 该来源读取的候选文件名。 */
+	files: string[];
+	/** 由谁读取：DSH 自己扫描 / 本插件补充。 */
+	owner: "host" | "plugin";
+	/** 这一行的定义与生效方式，面向用户的说明。 */
+	note: string;
+	/** 解析出的真实文件路径；无法解析时缺省。 */
+	resolvedPath?: string;
+	/** 真实路径当前是否存在。 */
+	exists?: boolean;
+	/** 无法解析真实路径时的原因。 */
+	unresolved?: string;
+}
+
 /** 用户级技能来源设置值。 */
 export interface SkillSettingsValues {
 	/** 用户追加的技能根。 */
@@ -383,6 +452,8 @@ export interface SkillSourcesInfo {
 	knownSources: string[];
 	/** 来源标签 → 目录说明；与「DSH 提供的来源」用同一套字段。 */
 	sourceRoots: Record<string, SkillRootInfo>;
+	/** 指令来源：DSH 默认读取的指令位置 + 本插件补充的目录，按读取顺序升序。 */
+	instructionSources: InstructionSourceInfo[];
 }
 
 /** `catalog.mcp` 返回。 */
@@ -393,9 +464,10 @@ export interface McpCatalogInfo {
 /**
  * `settings.save` 入参。
  *
- * 路径列表都是「提供才更新」，未提交的字段沿用已有值。
+ * 三个字段都是「提供才更新」，未提交的字段沿用已有值：技能根与排除来源由「技能来源」页签提交，
+ * 指令文件目录由「指令来源」页签提交。
  */
-export type SkillSourcesSaveInput = Partial<SkillSettingsValues> & Pick<SkillSettingsValues, "disabledSkillSources">;
+export type SkillSourcesSaveInput = Partial<SkillSettingsValues>;
 
 /** `settings.save` 返回。 */
 export interface SkillSourcesSaveResult {

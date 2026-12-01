@@ -137,6 +137,15 @@ async function main() {
 		console.log("禁用后含 ROOT      :", after.includes("ROOT-MARKER"));
 		console.log("禁用后含 SUBDIR    :", after.includes("SUBDIR-MARKER"));
 		console.log("禁用后 source 未改 :", JSON.stringify(result.afterDisable?.messages?.[0]?.source?.changes));
+		console.log("追加目录已注入     :", result.extraInjected);
+		console.log("追加目录禁用后摘除 :", result.extraAfterDisable === false);
+		console.log("同内容副本出现次数 :", result.dupMarkerCount, "（应为 1）");
+		// 追加目录的内容必须由本插件补发成 `<system-reminder>` user 消息，
+		// 且会话级禁用要能像宿主文件一样把它摘掉。
+		if (result.extraInjected !== true) throw new Error("追加指令目录的内容没有注入到 pre-step 决策里");
+		if (result.extraAfterDisable !== false) throw new Error("追加指令目录的内容在会话级禁用后仍被注入");
+		// 与宿主文件内容相同的副本要合并成一份，不能重复下发。
+		if (result.dupMarkerCount !== 1) throw new Error(`同内容副本被下发了 ${String(result.dupMarkerCount)} 次，应为 1 次`);
 		return 0;
 	}
 	finally {

@@ -11,14 +11,21 @@
  *
  * @module dsh-prompt-scope/client/components/SessionPanel
  */
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import type { ReactNode } from "react";
 import { catalog, plans, prompts, sessions } from "../api.ts";
 import { modeLabelKey } from "../modes.ts";
 import type { McpServerInfo, Translate } from "../types.ts";
 import { draftOf, inheritedPlanOf, isDraftDirty, overridesOf, previewDraft, sessionLayerOf, type PanelData, type PanelDraft } from "../session-draft.ts";
+import {
+	groupInstructionFiles,
+	toggleInstructionGroup,
+	toggleLinkedInstruction,
+	type InstructionGroup,
+} from "../instruction-groups.ts";
 import { groupSkills, type SkillGroup } from "../skill-groups.ts";
 import { useActivePanel, usePanelOpen } from "../panel-state.ts";
+import { InstructionPreview } from "./InstructionPreview.tsx";
 import { Preview } from "./Preview.tsx";
 import { SkillGroups } from "./SkillGroups.tsx";
 import {
@@ -80,6 +87,83 @@ function toggleSkillGroup(current: Record<string, boolean>, group: SkillGroup, c
 	return next;
 }
 
+/**
+ * 一组指令文件：与技能分组同一套版式——组头是「读取序号 + 来源 + 数量」的三态复选框。
+ *
+ * 内容重复的文件（软链到同一份，或相同副本）标出「与哪份相同、只下发一次」并禁用勾选：
+ * 勾它不会改变下发内容，留着可点反而误导。
+ */
+function InstructionFileGroup(props: {
+	t: Translate;
+	group: InstructionGroup;
+	locked: boolean;
+	checkedOf: (displayPath: string) => boolean;
+	onToggle: (displayPath: string, checked: boolean) => void;
+	onToggleGroup: (group: InstructionGroup, checked: boolean) => void;
+}): ReactNode {
+	const { t, group, locked } = props;
+	const total = group.files.length;
+	const checked = group.files.filter((file) => props.checkedOf(file.displayPath)).length;
+	const label = group.source ?? t("agents.groupUnknown");
+	return (
+		<div className="dps-skillGroup">
+			<div className="dps-skillGroupHead">
+				<Checkbox
+					checked={checked === total}
+					indeterminate={checked > 0 && checked < total}
+					disabled={locked}
+					title={t("session.agentsMdGroupToggle", { label })}
+					label={(
+						<span className="dps-skillGroupTitle">
+							{group.step === undefined
+								? null
+								: <span className="dps-faint">{t("agents.step", { step: group.step })}</span>}
+							<span className="dps-mono">{label}</span>
+							<span className="dps-faint">{t("skills.groupCount", { count: total })}</span>
+						</span>
+					)}
+					onChange={(next) => props.onToggleGroup(group, next)}
+				/>
+			</div>
+			<div className="dps-skillGroupBody">
+				{group.files.map((file) => {
+					const mergedPaths = file.mergeLeader === undefined
+						? []
+						: [file.mergeLeader, ...(file.mergedWith ?? [])].filter((path, index, all) => all.indexOf(path) === index);
+					return (
+						<div key={file.displayPath} className="dps-rowWrap">
+							<Checkbox
+								checked={props.checkedOf(file.displayPath)}
+								disabled={locked}
+								label={<span className="dps-mono">{file.displayPath}</span>}
+								onChange={(next) => props.onToggle(file.displayPath, next)}
+							/>
+							{mergedPaths.length === 0 ? null : (
+								<details className="dps-details">
+									<summary className="dps-summary">
+										{t("session.agentsMdMerged", { count: mergedPaths.length })}
+									</summary>
+									<div className="dps-detailsBody dps-stack">
+										<div className="dps-faint">{t("session.agentsMdMergedHint")}</div>
+										<div className="dps-faint">
+											{t("session.agentsMdMergedLeader", { path: file.mergeLeader ?? "" })}
+										</div>
+										{mergedPaths
+											.filter((path) => path !== file.mergeLeader)
+											.map((path) => (
+												<div key={path} className="dps-mono dps-faint">{path}</div>
+											))}
+									</div>
+								</details>
+							)}
+						</div>
+					);
+				})}
+			</div>
+		</div>
+	);
+}
+
 /** 浮层内容（打开时挂载，关闭即卸载以刷新数据）。 */
 function SessionPanelBody(props: { t: Translate; sessionId: string; onClose: () => void }): ReactNode {
 	const { t, sessionId, onClose } = props;
@@ -91,6 +175,7 @@ function SessionPanelBody(props: { t: Translate; sessionId: string; onClose: () 
 	const [confirmReset, setConfirmReset] = useState(false);
 	const [resetBusy, setResetBusy] = useState(false);
 	const [previewOpen, setPreviewOpen] = useState(false);
+	const [instructionPreviewOpen, setInstructionPreviewOpen] = useState(false);
 	const [confirmClose, setConfirmClose] = useState(false);
 	const [toast, showToast] = useToast();
 
@@ -181,6 +266,12 @@ function SessionPanelBody(props: { t: Translate; sessionId: string; onClose: () 
 		: data?.prompts.find((prompt) => prompt.id === previewPlan.promptId)?.name ?? previewPlan.promptId;
 	// 技能按来源分组：组头可一键全选/取消，会话面板不展示组说明。
 	const skillGroups = groupSkills(data?.skills ?? [], data?.sources ?? []);
+	// 指令文件按读取序号分组（1 用户级 $DSH_HOME、2 $DSH_AGENTS_HOME、3 项目链、5 本插件追加），
+	// 与「指令来源」页同一套序号；不是技能 rank，也不是系统提示词的顺序值。
+	const instructionGroups = useMemo(
+		() => groupInstructionFiles(data?.instructionFiles ?? []),
+		[data?.instructionFiles],
+	);
 
 	/** 保存会话覆盖项。 */
 	const saveDraft = async (): Promise<void> => {
@@ -394,16 +485,28 @@ function SessionPanelBody(props: { t: Translate; sessionId: string; onClose: () 
 										<h3 className="dps-panelSectionTitle">{t("session.agentsMd")}</h3>
 										<div className="dps-hint">{t("session.agentsMdHint")}</div>
 										{data.instructionFiles.length === 0 ? <EmptyState title={t("empty")} /> : (
-											<div className="dps-checkGrid">
-												{data.instructionFiles.map((file) => (
-													<Checkbox
-														key={file.displayPath}
-														checked={draft.instructionEnabled[file.displayPath] !== false}
-														disabled={configLocked}
-														label={<span className="dps-mono">{file.displayPath}</span>}
-														onChange={(checked) => setDraft({
+											<div className="dps-skillGroups">
+												{instructionGroups.map((group) => (
+													<InstructionFileGroup
+														key={group.key}
+														t={t}
+														group={group}
+														locked={configLocked}
+														checkedOf={(displayPath) => draft.instructionEnabled[displayPath] !== false}
+														onToggle={(displayPath, checked) => setDraft({
 															...draft,
-															instructionEnabled: { ...draft.instructionEnabled, [file.displayPath]: checked },
+															// 同一份内容（软链/完全一样的副本）只下发一份，勾选联动。
+															instructionEnabled: toggleLinkedInstruction(
+																draft.instructionEnabled,
+																data.instructionFiles,
+																displayPath,
+																checked,
+															),
+															dirty: { ...draft.dirty, agentsMd: true },
+														})}
+														onToggleGroup={(target, checked) => setDraft({
+															...draft,
+															instructionEnabled: toggleInstructionGroup(draft.instructionEnabled, target, checked),
 															dirty: { ...draft.dirty, agentsMd: true },
 														})}
 													/>
@@ -534,6 +637,7 @@ function SessionPanelBody(props: { t: Translate; sessionId: string; onClose: () 
 				<div className="dps-drawerFooter">
 					<div className="dps-saveBar">
 						<Button onClick={() => setPreviewOpen(true)} disabled={!bound}>{t("session.preview")}</Button>
+						<Button onClick={() => setInstructionPreviewOpen(true)} disabled={!active}>{t("session.instructionPreview")}</Button>
 						<Button
 							variant="danger"
 							disabled={locked || frozen || resetBusy || (sessionLayer === null && !dirty)}
@@ -568,6 +672,13 @@ function SessionPanelBody(props: { t: Translate; sessionId: string; onClose: () 
 					// 传空草稿会把「继承自工作区/全局层」的方案算成空配置。
 					planId={dirty ? draft?.planId : undefined}
 					overrides={dirty && data !== undefined && draft !== undefined ? overridesOf(data, draft) as Record<string, unknown> : undefined}
+				/>
+
+				<InstructionPreview
+					t={t}
+					open={instructionPreviewOpen}
+					onClose={() => setInstructionPreviewOpen(false)}
+					sessionId={sessionId}
 				/>
 
 				<ConfirmDialog
