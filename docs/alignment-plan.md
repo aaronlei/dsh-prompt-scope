@@ -77,18 +77,25 @@ MCP 例外：无 rank，同一 scope 内重名直接报错。
 
 ### 2.3 Skills
 
-| rank | source | 路径 |
-|---:|---|---|
-| 100 | `project-dsh` | `<项目根>/.dsh/skills` |
-| 200 | `project-agents` | `<项目根>/.agents/skills` |
-| 300 | `custom` | 预设行 `customSkillDirs`（含 `dsh-doc`） |
-| 400 | `user-dsh` | `$DSH_HOME/skills` |
-| 500 | `user-agents` | `$DSH_AGENTS_HOME/skills`（默认 `~/.agents/skills`） |
-| 600 | `bundled` | 插件包内置 assets（如 `@deepseek-ai/dsh-skill-office`）+ 可选的 `$DSH_BUNDLED_SKILL_DIR` |
+下表按 rank 升序列出当前来源全景；`归属` 列区分 DSH 基线与本插件补充。rank 相同只表示同档，
+不是来源冲突。
+
+| rank | source | 路径 | 归属 |
+|---:|---|---|---|
+| 100 | `project-dsh` | `<项目根>/.dsh/skills` | DSH |
+| 150 | `openai-project` | `<cwd 各层>/.agents/skills`（逐层到仓库根） | 本插件补充 |
+| 200 | `project-agents` | `<项目根>/.agents/skills` | DSH |
+| 250 | `runtime` | 无磁盘目录（其他插件通过 `ctx.skills.registerProvider()` 进程内注册） | DSH |
+| 300 | `custom` | 预设行 `customSkillDirs`（含 `dsh-doc`） | DSH |
+| 400 | `user-dsh` | `$DSH_HOME/skills` | DSH |
+| 400 | `openai-custom` | `<本插件配置>/extraSkillRoots` + 设置页「自定义根」 | 本插件补充 |
+| 500 | `user-agents` | `$DSH_AGENTS_HOME/skills`（默认 `~/.agents/skills`） | DSH |
+| 600 | `bundled` | 插件包内置 assets（如 `@deepseek-ai/dsh-skill-office`）+ 可选的 `$DSH_BUNDLED_SKILL_DIR` | DSH |
 
 `bundled` 来源没有单一目录：各插件包通过 `ctx.skills.registerProvider` 注册自己的内置技能
-（`office` / `official-plugins` / `personalized-pages` 等），资源在该包内；runtime 注册的技能 rank 250。
-DSH **不读** `${CODEX_HOME}/skills` 与 `/etc/codex/skills`，插件同样不读。
+（`office` / `official-plugins` / `personalized-pages` 等），资源在该包内。`user-dsh` 与
+`openai-custom` 同为 400，但来源标签不同、正常路径下共存；同名技能由宿主已发现者先占位，
+本插件跳过同名 custom 候选。DSH **不读** `${CODEX_HOME}/skills` 与 `/etc/codex/skills`，插件同样不读。
 
 ### 2.4 MCP
 
