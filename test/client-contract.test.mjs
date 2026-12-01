@@ -160,6 +160,11 @@ test("styles: CSS 注入函数存在且模块体无副作用", () => {
 	assert.ok(stylesSource.includes("data-plugin-css"), "缺少样式标签幂等标识");
 	assert.ok(stylesSource.includes("var(--dsh-color-text, #"), "颜色未提供主题变量回退");
 	assert.match(stylesSource, /\.dps-settings\s*\{[^}]*overflow-y:\s*auto/, "管理面板缺少纵向滚动容器");
+	assert.match(
+		stylesSource,
+		/\.dps-scopeTabActive \.dps-scopeTabCountOrphan/,
+		"选中页签的主色覆盖了孤儿计数的告警色",
+	);
 	assert.match(clientSource, /ctx\.effect\(\(\)\s*=>\s*injectStyles\(\)/, "样式注入未放在 apply() 的 effect 内");
 });
 

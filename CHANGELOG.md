@@ -14,6 +14,12 @@
   无意义的分页控件。
 - 源码位置：`ScopeManager` 的 `GlobalCreateCard` / `createGlobal`；样式 `.dps-globalCreate*`。
 
+### 修复：会话页签的「+N」孤儿计数在选中态被主色覆盖
+
+- **问题**：`.dps-scopeTabActive .dps-scopeTabCount`（两条类）比 `.dps-scopeTabCountOrphan`
+  （一条类）特异性高，切到会话页签时告警色被主色替换，看起来像普通计数。
+- **修复**：补一条 `.dps-scopeTabActive .dps-scopeTabCountOrphan`，选中态保持告警色。
+
 ### 修复：适配宿主 `dsh-tools` 0.2.3 的工具目录 API 改名（MCP 目录加载失败）
 
 - **问题**：宿主 DSH `0.2.3-alpha.3` 的 `dsh-tools` 在破坏性重构（scoped tool registries）中把
