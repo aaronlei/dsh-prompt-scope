@@ -24,7 +24,10 @@ import {
 	downloadJson,
 	failureText,
 	formatTime,
+	matchesKeyword,
+	parseTags,
 	readJsonFile,
+	tagsToText,
 	useAsync,
 	useLocked,
 	useToast,
@@ -39,21 +42,6 @@ interface PromptDraft {
 	description: string;
 	placement: PromptPlacement;
 	tagsText: string;
-}
-
-/** 提交前从草稿提取标签：逗号/空白分隔，去重去空。 */
-function parseTags(text: string): string[] {
-	const seen = new Set<string>();
-	for (const piece of text.split(/[,，\s]+/)) {
-		const tag = piece.trim();
-		if (tag !== "") seen.add(tag);
-	}
-	return [...seen];
-}
-
-/** 把标签数组还原成输入框文本。 */
-function tagsToText(tags: string[]): string {
-	return tags.join(", ");
 }
 
 /** 导出用的可移植提示词结构：去掉 id/时间戳/软删除标记。 */
@@ -119,13 +107,10 @@ export function PromptLibrary(props: { t: Translate }): ReactNode {
 
 	const items = state.data?.prompts ?? [];
 	const active = useMemo(() => items.filter((prompt) => prompt.deletedAt === undefined), [items]);
-	const filtered = useMemo(() => {
-		const keyword = search.trim().toLowerCase();
-		if (keyword === "") return active;
-		return active.filter((prompt) =>
-			`${prompt.name}\n${prompt.description}\n${prompt.tags.join("\n")}`.toLowerCase().includes(keyword),
-		);
-	}, [active, search]);
+	const filtered = useMemo(
+		() => active.filter((prompt) => matchesKeyword(search, prompt.name, prompt.description, ...prompt.tags)),
+		[active, search],
+	);
 
 	/** 保存草稿：新建走 `prompt.create`，编辑只提交改动字段。 */
 	const saveDraft = async (): Promise<void> => {
@@ -224,7 +209,7 @@ export function PromptLibrary(props: { t: Translate }): ReactNode {
 				<TextInput
 					value={search}
 					onChange={setSearch}
-					placeholder={t("prompt.searchPlaceholder")}
+					placeholder={t("search.placeholder")}
 					className="dps-search"
 				/>
 				<span className="dps-muted dps-grow">{t("prompt.count", { count: active.length })}</span>

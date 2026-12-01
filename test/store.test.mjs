@@ -272,6 +272,27 @@ test("store: trashClear 清空回收站", (t) => {
 	assert.equal(jsonFiles(join(dataDir, "trash")).length, 0);
 });
 
+test("store: trashDelete 只删除指定条目，其余保留", (t) => {
+	const { dataDir, store } = setup(t);
+	store.createPrompt({ name: "A", body: "" });
+	store.createPrompt({ name: "B", body: "" });
+	store.deletePrompt("a");
+	store.deletePrompt("b");
+	const entries = store.trashList();
+	assert.equal(entries.length, 2);
+	const target = entries.find((entry) => entry.id === "a");
+	assert.deepEqual(store.trashDelete(target.ref), { ref: target.ref });
+	assert.equal(store.trashList().length, 1);
+	assert.equal(store.trashList()[0].id, "b");
+	assert.equal(jsonFiles(join(dataDir, "trash")).length, 1);
+	// 永久删除只删快照：对象本来就不在活动目录里，也不会被「恢复」回来。
+	assertStoreError(() => store.getPrompt("a"), "not-found");
+	// 同一 ref 再删一次：快照已不存在。
+	assertStoreError(() => store.trashDelete(target.ref), "not-found");
+	// ref 必须符合回收站命名，路径穿越在这里就被拒绝。
+	assertStoreError(() => store.trashDelete("../../etc/passwd"), "bad-request");
+});
+
 test("store: 损坏的回收站快照被跳过且不静默崩溃", (t) => {
 	const { dataDir, store } = setup(t);
 	store.createPrompt({ name: "A", body: "" });
@@ -294,6 +315,7 @@ test("store: savePlan 新建/整份替换/复制/软删除恢复", (t) => {
 	const created = store.savePlan({
 		name: "评审",
 		description: "d",
+		tags: ["code", "评审"],
 		promptId: "alpha",
 		skills: { enabled: ["git-summary"], disabled: ["php-laravel"] },
 		mcp: { servers: ["github"], disabledTools: { github: ["create_issue"] }, knownTools: { github: ["create_issue", "list_issues"] } },
@@ -301,16 +323,23 @@ test("store: savePlan 新建/整份替换/复制/软删除恢复", (t) => {
 	assert.match(created.id, /^[a-z0-9][a-z0-9-]{0,63}$/);
 	assert.equal(created.skills.enabled[0], "git-summary");
 	assert.deepEqual(created.mcp.knownTools, { github: ["create_issue", "list_issues"] });
+	assert.deepEqual(created.tags, ["code", "评审"]);
 
 	const updated = store.savePlan({ id: created.id, name: "评审2", promptId: null });
 	assert.equal(updated.name, "评审2");
 	assert.equal(updated.createdAt, created.createdAt);
 	assert.deepEqual(updated.skills, { enabled: [], disabled: [] });
 	assert.equal(updated.mcp.knownTools, undefined);
+	// 整份替换语义：未提交 tags 视为清空，与 description 一致。
+	assert.deepEqual(updated.tags, []);
+
+	const tagged = store.savePlan({ id: created.id, name: "评审2", tags: ["code"] });
+	assert.deepEqual(tagged.tags, ["code"]);
 
 	const copy = store.duplicatePlan(created.id);
 	assert.notEqual(copy.id, created.id);
 	assert.equal(copy.name, "评审2 (copy)");
+	assert.deepEqual(copy.tags, ["code"], "复制应带上标签");
 
 	const deleted = store.deletePlan(created.id);
 	assert.ok(deleted.deletedAt !== undefined);
@@ -321,6 +350,7 @@ test("store: savePlan 新建/整份替换/复制/软删除恢复", (t) => {
 	const restored = store.trashRestore(entry.ref);
 	assert.equal(restored.kind, "plan");
 	assert.equal(restored.item.name, "评审2");
+	assert.deepEqual(restored.item.tags, ["code"], "恢复应保留标签");
 	assert.equal(store.getPlan(created.id).name, "评审2");
 });
 
@@ -330,6 +360,8 @@ test("store: savePlan 未知 id/未知字段/非法名称", (t) => {
 	assertStoreError(() => store.savePlan({ name: "x", bogus: true }), "bad-request");
 	assertStoreError(() => store.savePlan({ name: "" }), "bad-request");
 	assertStoreError(() => store.savePlan({ name: "x", promptId: "Bad_ID" }), "bad-request");
+	assertStoreError(() => store.savePlan({ name: "x", tags: "a" }), "bad-request");
+	assertStoreError(() => store.savePlan({ name: "x", tags: Array.from({ length: 11 }, (_, i) => `t${i}`) }), "bad-request");
 });
 
 test("store: 旧版 preset 数据在构造时迁移到 plan 布局", (t) => {
@@ -598,6 +630,7 @@ test("ops: registerStoreOps 注册全部存储层 op，且不含 session/catalog
 		"prompt.list",
 		"prompt.update",
 		"trash.clear",
+		"trash.delete",
 		"trash.list",
 		"trash.restore",
 	]);
@@ -647,6 +680,17 @@ test("ops: 提示词/能力方案/作用域/回收站 op 端到端", (t) => {
 	const trash = call("trash.list", {}).items;
 	assert.equal(trash.length, 1);
 	assert.equal(call("trash.restore", { ref: trash[0].ref }).item.id, copy.id);
+
+	// 单条永久删除：只删指定 ref，回收站里其它条目不受影响。
+	call("prompt.delete", { id: copy.id });
+	const planDeleted = call("plan.delete", { id: plan.id }).item;
+	assert.ok(planDeleted.deletedAt !== undefined);
+	const beforeDelete = call("trash.list", {}).items;
+	assert.equal(beforeDelete.length, 2);
+	const target = beforeDelete.find((entry) => entry.kind === "plan");
+	assert.deepEqual(call("trash.delete", { ref: target.ref }), { ref: target.ref });
+	assert.deepEqual(call("trash.list", {}).items.map((entry) => entry.kind), ["prompt"]);
+
 	assert.deepEqual(call("trash.clear", {}), { ok: true });
 	assert.deepEqual(call("trash.list", {}).items, []);
 });
@@ -660,6 +704,8 @@ test("ops: 非法 args（未知字段/缺参/非对象）返回 bad-request", (t
 	assertStoreError(() => call("plan.list", { page: 1 }), "bad-request");
 	assertStoreError(() => call("layer.set", { scope: "global" }), "bad-request");
 	assertStoreError(() => call("trash.restore", { ref: "evil" }), "bad-request");
+	assertStoreError(() => call("trash.delete", { ref: "evil" }), "bad-request");
+	assertStoreError(() => call("trash.delete", {}), "bad-request");
 });
 
 test("ops: locked=true 时写 op 抛 locked，读 op 正常", (t) => {

@@ -129,6 +129,8 @@ function isPlan(value: unknown): value is Plan {
 		&& typeof value.name === "string"
 		&& typeof value.description === "string"
 		&& (value.promptId === null || typeof value.promptId === "string")
+		// `tags` 是后加字段：旧方案文件没有，缺失合法；读取方按空列表处理。
+		&& (value.tags === undefined || isStringArray(value.tags))
 		&& typeof value.createdAt === "string"
 		&& typeof value.updatedAt === "string"
 		&& (value.deletedAt === undefined || typeof value.deletedAt === "string")
@@ -450,6 +452,7 @@ export class PromptScopeStore {
 				id: existing.id,
 				name: clean.name,
 				description: clean.description ?? "",
+				tags: [...(clean.tags ?? [])],
 				promptId: clean.promptId ?? null,
 				skills,
 				mcp,
@@ -463,6 +466,7 @@ export class PromptScopeStore {
 			id: this.allocateId(DIRS.plans, clean.name, "plan"),
 			name: clean.name,
 			description: clean.description ?? "",
+			tags: [...(clean.tags ?? [])],
 			promptId: clean.promptId ?? null,
 			skills,
 			mcp,
@@ -482,6 +486,7 @@ export class PromptScopeStore {
 			id: this.allocateId(DIRS.plans, `${source.id}-copy`, "plan"),
 			name: withCopySuffix(source.name),
 			description: source.description,
+			tags: [...(source.tags ?? [])],
 			promptId: source.promptId,
 			skills: { enabled: [...source.skills.enabled], disabled: [...source.skills.disabled] },
 			mcp: {
@@ -649,15 +654,42 @@ export class PromptScopeStore {
 	 * @throws StoreError not-found：快照不存在；conflict：同 ID 活动对象已存在；bad-request：快照损坏。
 	 */
 	trashRestore(ref: string): TrashRestoreResult {
-		const parsed = parseTrashRef(ref);
-		// 只读模式下先拒绝，再判断快照是否存在（锁语义优先于业务 not-found）。
-		this.assertWritable();
-		const file = this.trashFile(parsed.ref);
+		const { parsed, file } = this.trashSnapshotOf(ref);
 		const raw = this.readJsonFile(file);
 		if (raw === undefined) throw new StoreError("not-found", `回收站条目不存在：${parsed.ref}`);
 		if (parsed.kind === "prompt") return this.restorePrompt(parsed.id, file, raw);
 		if (parsed.kind === "plan") return this.restorePlan(parsed.id, file, raw);
 		return this.restoreLayer(parsed.id, file, raw);
+	}
+
+	/**
+	 * 从回收站永久删除一条（不可恢复），其余条目保留。
+	 *
+	 * 条目早已从活动目录移除，因此只删快照文件，不联动运行时状态。
+	 *
+	 * @throws StoreError not-found：快照不存在。
+	 */
+	trashDelete(ref: string): { ref: string } {
+		const { parsed, file } = this.trashSnapshotOf(ref);
+		unlinkSync(file);
+		return { ref: parsed.ref };
+	}
+
+	/**
+	 * 解析回收站引用并确认快照存在。
+	 *
+	 * 恢复与永久删除共用：先拒绝只读模式、再判定快照存在，保证两条路径的
+	 * 锁语义优先顺序与错误码完全一致。
+	 *
+	 * @throws StoreError not-found：快照不存在。
+	 */
+	private trashSnapshotOf(ref: string): { parsed: ReturnType<typeof parseTrashRef>; file: string } {
+		const parsed = parseTrashRef(ref);
+		// 只读模式下先拒绝，再判断快照是否存在（锁语义优先于业务 not-found）。
+		this.assertWritable();
+		const file = this.trashFile(parsed.ref);
+		if (!existsSync(file)) throw new StoreError("not-found", `回收站条目不存在：${parsed.ref}`);
+		return { parsed, file };
 	}
 
 	/** 清空回收站；返回删除的条目数。 */
@@ -912,6 +944,7 @@ export class PromptScopeStore {
 		const clean = validatePlanInput({
 			name: raw.name,
 			description: raw.description,
+			tags: raw.tags,
 			promptId: raw.promptId,
 			skills: raw.skills,
 			mcp: raw.mcp,
@@ -920,6 +953,7 @@ export class PromptScopeStore {
 			id,
 			name: clean.name,
 			description: clean.description ?? "",
+			tags: [...(clean.tags ?? [])],
 			promptId: clean.promptId ?? null,
 			skills: { enabled: [...(clean.skills?.enabled ?? [])], disabled: [...(clean.skills?.disabled ?? [])] },
 			mcp: toMcpSelection(clean.mcp?.servers ?? [], clean.mcp?.disabled, clean.mcp?.disabledTools, clean.mcp?.knownTools),

@@ -271,6 +271,10 @@ export const trash = {
 	restore(ref: unknown): Promise<ApiResult<Record<string, unknown>>> {
 		return postOp("trash.restore", { ref });
 	},
+	/** 永久删除一条（不可恢复）。 */
+	delete(ref: unknown): Promise<ApiResult<{ ref: string }>> {
+		return postOp("trash.delete", { ref });
+	},
 	clear(): Promise<ApiResult<{ ok: boolean }>> {
 		return postOp("trash.clear", {});
 	},

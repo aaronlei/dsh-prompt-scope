@@ -115,6 +115,35 @@ export function formatTime(iso: string | undefined, t: Translate): string {
 	return date.toLocaleString();
 }
 
+/** 提交前从输入框文本提取标签：逗号/空白分隔，去重去空。提示词与能力方案共用。 */
+export function parseTags(text: string): string[] {
+	const seen = new Set<string>();
+	for (const piece of text.split(/[,，\s]+/)) {
+		const tag = piece.trim();
+		if (tag !== "") seen.add(tag);
+	}
+	return [...seen];
+}
+
+/** 把标签数组还原成输入框文本。 */
+export function tagsToText(tags: readonly string[]): string {
+	return tags.join(", ");
+}
+
+/**
+ * 列表搜索的匹配口径：多字段换行拼接后做不区分大小写的子串匹配。
+ *
+ * 提示词库与能力方案共用，避免两页的搜索行为（大小写、空关键字）各写一套。
+ *
+ * @param keyword - 搜索框原文；空串视为全部命中。
+ * @param fields - 参与匹配的字段（名称、描述、标签…）。
+ */
+export function matchesKeyword(keyword: string, ...fields: readonly string[]): boolean {
+	const needle = keyword.trim().toLowerCase();
+	if (needle === "") return true;
+	return fields.join("\n").toLowerCase().includes(needle);
+}
+
 /** 复制文本到剪贴板；不支持时抛错由调用方提示。 */
 export async function copyText(text: string): Promise<void> {
 	if (typeof navigator !== "undefined" && navigator.clipboard !== undefined) {

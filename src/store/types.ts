@@ -63,6 +63,8 @@ export interface Plan {
 	name: string;
 	/** 0..500，默认空串。 */
 	description: string;
+	/** 标签，最多 10 个，每个 1..32；后加字段，旧数据缺失按空列表处理。 */
+	tags?: string[];
 	/** null = 不添加提示词。 */
 	promptId: string | null;
 	skills: SkillSelection;
@@ -191,6 +193,8 @@ export interface PlanInput {
 	id?: string;
 	name: string;
 	description?: string;
+	/** 标签；未提供按空列表处理。 */
+	tags?: string[];
 	promptId?: string | null;
 	skills?: {
 		enabled?: string[];

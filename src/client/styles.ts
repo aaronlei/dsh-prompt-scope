@@ -216,7 +216,6 @@ body[data-ds-dark-theme] .dps-root {
 	border-color: color-mix(in srgb, var(--dps-danger) 40%, var(--dps-border));
 	background: transparent;
 }
-.dps-scopeTabHint { margin: 0; font-size: 12px; color: var(--dps-faint); }
 /* 全局层只有一个：缺省时用居中的「+」创建，已存在时在行上提供编辑与清除。 */
 .dps-globalCreate {
 	display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px;

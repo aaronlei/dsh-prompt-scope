@@ -1241,9 +1241,34 @@ async function checkPlanCrud(ctx) {
 
 	const copied = expectOk(await call("plan.duplicate", { id: state.planA.id }), "plan.duplicate");
 	const copy = asRecord(copied.item, "plan.duplicate item");
+
+	// 标签往返：tags 不在旧 Host 的白名单里会被拒，能存进去就说明入参校验已放行。
+	const tagged = asRecord(expectOk(await call("plan.save", {
+		id: copy.id,
+		name: copy.name,
+		description: "带标签的副本",
+		tags: ["qa", "验收"],
+		promptId: copy.promptId,
+		skills: { enabled: copy.skills.enabled, disabled: copy.skills.disabled },
+		mcp: copy.mcp,
+	}), "plan.save(带标签)").item, "plan.save(带标签) item");
+	assert(
+		JSON.stringify(tagged.tags) === JSON.stringify(["qa", "验收"]),
+		`plan.save 未保留 tags：${JSON.stringify(tagged.tags)}`,
+	);
+
 	expectOk(await call("plan.delete", { id: copy.id }), "plan.delete");
 	const afterDelete = expectOk(await call("plan.list", {}), "plan.list(删除后)");
 	assert(!afterDelete.items.some((item) => item.id === copy.id), "已删除能力方案不应出现在列表");
+
+	// 回收站单条永久删除：只删指定 ref，其它条目保留。
+	const trash = expectOk(await call("trash.list", {}), "trash.list");
+	const trashed = trash.items.find((entry) => entry.kind === "plan" && entry.id === copy.id);
+	assert(trashed !== undefined, "回收站缺少刚删除的能力方案");
+	expectOk(await call("trash.delete", { ref: trashed.ref }), "trash.delete");
+	const afterTrashDelete = expectOk(await call("trash.list", {}), "trash.list(单条删除后)");
+	assert(!afterTrashDelete.items.some((entry) => entry.ref === trashed.ref), "trash.delete 未删除指定条目");
+	assert(afterTrashDelete.items.length === trash.items.length - 1, "trash.delete 影响了其它条目");
 }
 
 // ---------------------------------------------------------------------------

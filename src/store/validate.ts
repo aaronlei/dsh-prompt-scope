@@ -589,11 +589,14 @@ export function validateSkillSettingsInput(value: unknown): Partial<SkillSetting
 /** 校验能力方案保存入参。 */
 export function validatePlanInput(value: unknown): PlanInput {
 	const record = assertRecord(value, "plan");
-	assertKnownKeys(record, ["id", "name", "description", "promptId", "skills", "mcp"], "plan");
+	assertKnownKeys(record, ["id", "name", "description", "tags", "promptId", "skills", "mcp"], "plan");
 	const result: PlanInput = { name: assertName(record.name, "plan.name") };
 	if (record.id !== undefined) result.id = assertSlug(record.id, "plan.id");
 	if (record.description !== undefined) {
 		result.description = assertText(record.description, "plan.description", { max: LIMITS.description });
+	}
+	if (record.tags !== undefined) {
+		result.tags = normalizeStringList(record.tags, "plan.tags", { max: LIMITS.tags, itemMax: LIMITS.tag });
 	}
 	if (record.promptId !== undefined) {
 		result.promptId = record.promptId === null ? null : assertSlug(record.promptId, "plan.promptId");

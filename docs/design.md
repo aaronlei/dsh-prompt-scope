@@ -74,6 +74,7 @@ interface Plan {
   id: string
   name: string                 // 1..80
   description: string          // 0..500
+  tags?: string[]              // 0..10，每个 1..32；后加字段，旧文件缺失按空列表处理
   promptId: string | null      // null = 不添加提示词
   skills: {
     enabled: string[]          // 非空 = 白名单（只启用这些）；空 = 全部启用
@@ -410,7 +411,7 @@ HTTP 200 承载业务错误，400=非法请求，500=内部错误。所有 op �
 | | `prompt.delete` | `{ id }` | `{ item }`（入回收站） |
 | 预览 | `preview.prompt` | `{ sessionId? }` / `{ promptId, cwd?, append? }` / `{ sessionId, planId?, draft?, promptId?, append? }` | `{ mode: 'session'\|'prompt-only', sections, rendered, chars, tokens, effective }`：会话模式为真实装配（要求该会话**已被接管**：真实装配必须包含本插件贡献，未接管时返回 `not-bound`，不用「未运行」混淆）；prompt-only 为档案预演；session+promptId/append 为编辑预演（替换本插件段文本）；**session+planId/draft 为保存前草稿预演**（`withDraftConfig()` 临时按草稿装配，不写会话层；`draft` 为保存后会提交的整份会话覆盖，空 `planId` 表示不绑定） |
 | 能力方案 | `plan.list` / `plan.get` | `{}` / `{id}` | `{ items }` / `{ item }` |
-| | `plan.save` | `{ id?, name, description?, promptId, skills, mcp }` | `{ item }`（无 id=新建） |
+| | `plan.save` | `{ id?, name, description?, tags?, promptId, skills, mcp }` | `{ item }`（无 id=新建） |
 | | `plan.delete` / `plan.duplicate` | `{ id }` | `{ item }` |
 | 作用域 | `layer.list` | — | `{ items: ScopeLayer[] }` |
 | | `layer.set` | `{ scope, key, planId, overrides?, cwd? }` | `{ item }`：`scope` 只接受 `global` / `workspace`；传入 `session` 一律拒绝，会话层由运行时建档 |
@@ -426,7 +427,7 @@ HTTP 200 承载业务错误，400=非法请求，500=内部错误。所有 op �
 | | `settings.save` | `{ skillRoots?, agentsRoots?, disabledSkillSources }` | `{ settings, effective }`：按字段部分更新；校验绝对路径/存在的目录/来源标签后写入 `settings.json`，并热失效技能目录 |
 | 能力 | `catalog.skills` | `{ sessionId?, cwd? }` | `{ items: SkillSummary[], sources: SkillRootInfo[], cwd? }`（`sources` 按 rank 升序，供技能分组排序与组说明；有会话时按会话 cwd，无会话时按默认 Agent 预设的 scope 读取；未显式传 `cwd` 时用中性根 `$DSH_HOME`，不把 `dsh web` 的启动目录当项目根） |
 | | `catalog.mcp` | `{ sessionId? }` | `{ servers: [{ name, enabled, tools: [{ name, publicName, enabled }] }] }`：按 agent 的父 scope（预设层）列工具，含本会话已禁用的工具（`enabled=false`），便于重新勾选 |
-| 回收站 | `trash.list` / `trash.restore` / `trash.clear` | — / `{ ref }` / — | items / item / ok：条目种类含 `prompt` / `plan` / `layer`；`layer` 条目恢复回 `layers/` |
+| 回收站 | `trash.list` / `trash.restore` / `trash.delete` / `trash.clear` | — / `{ ref }` / `{ ref }` / — | items / item / `{ ref }` / ok：条目种类含 `prompt` / `plan` / `layer`；`layer` 条目恢复回 `layers/`；`trash.delete` 永久删除单条快照，其余条目保留 |
 | 数据 | `data.purge` | `{ confirm: 'DELETE' }` | `{ ok }` |
 
 写操作在前端二次确认（`window.confirm` 或自绘确认），Host 亦校验。

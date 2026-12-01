@@ -82,7 +82,7 @@ export function registerStoreOps(registry: OpRegistry, deps: StoreOpDeps): void 
 			return { item: store.getPlan(assertSlug(input.id, "id")) };
 		},
 		"plan.save": (args) => {
-			const input = argsOf(args, ["id", "name", "description", "promptId", "skills", "mcp"], "plan.save");
+			const input = argsOf(args, ["id", "name", "description", "tags", "promptId", "skills", "mcp"], "plan.save");
 			return { item: store.savePlan(validatePlanInput(input)) };
 		},
 		"plan.delete": (args) => {
@@ -122,6 +122,11 @@ export function registerStoreOps(registry: OpRegistry, deps: StoreOpDeps): void 
 			const input = argsOf(args, ["ref"], "trash.restore");
 			const parsed = parseTrashRef(input.ref);
 			return { item: store.trashRestore(parsed.ref).item };
+		},
+		"trash.delete": (args) => {
+			const input = argsOf(args, ["ref"], "trash.delete");
+			const parsed = parseTrashRef(input.ref);
+			return store.trashDelete(parsed.ref);
 		},
 		"trash.clear": (args) => {
 			argsOf(args, [], "trash.clear");

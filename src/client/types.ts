@@ -175,6 +175,8 @@ export interface Plan {
 	id: string;
 	name: string;
 	description: string;
+	/** 标签；旧版 Host 的方案可能没有该字段。 */
+	tags?: string[];
 	promptId: string | null;
 	skills: PlanSkills;
 	mcp: PlanMcp;
@@ -494,6 +496,7 @@ export interface PlanSaveInput {
 	id?: string;
 	name: string;
 	description: string;
+	tags: string[];
 	promptId: string | null;
 	skills: PlanSkills;
 	mcp: PlanMcp;

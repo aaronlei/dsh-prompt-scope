@@ -87,6 +87,25 @@ test("管理页签: 统一容器与六页签介绍", () => {
 	}
 });
 
+test("作用域文案: 优先级不重复，分组头与其它页签同版式", () => {
+	// 合并优先级只写在页签介绍里：工具栏曾再重复一遍，且用的是英文层级名。
+	assert.ok(!localeSource.includes("\"scope.priority\""), "合并优先级不应再有独立文案键");
+	assert.match(localeSource, /"tab\.intro\.scopes": "[^"]*会话 > 工作区 > 全局/, "页签介绍应说明合并优先级");
+	assert.doesNotMatch(localeSource, /合并优先级：(?:session|workspace|global)/, "中文文案仍含英文层级名");
+	// 分组标题 + 一句话说明，与「技能来源」「MCP」页签用同一套 h3 版式。
+	assert.match(scopeSource, /dps-panelSectionTitle/, "作用域分组缺少 h3 标题");
+	assert.match(
+		scopeSource,
+		/t\("scope\.itemTitle", \{ scope: t\(SCOPE_LABEL_KEY\[activeScope\]\) \}\)/,
+		"分组标题未用本地化层级名",
+	);
+	assert.match(
+		scopeSource,
+		/<div className="dps-hint">\{t\(GROUP_HINT_KEY\[activeScope\]\)\}<\/div>/,
+		"分组说明未紧跟在标题下方",
+	);
+});
+
 test("作用域列表: 标签切换、会话标题、紧凑行与分页", () => {
 	assert.match(scopeSource, /dps-scopeTabs/, "作用域列表未使用标签切换");
 	assert.match(scopeSource, /SCOPE_ORDER\.map\(/, "未按层级生成标签");

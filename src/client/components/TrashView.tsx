@@ -42,12 +42,16 @@ function trashDisplayName(t: Translate, entry: TrashEntry): string {
 	return t("trash.layerName", { id: core.length > 12 ? `${core.slice(0, 8)}…` : core });
 }
 
+/** 待确认的不可恢复操作：清空回收站，或永久删除其中一条。 */
+type ConfirmTarget = { kind: "all" } | { kind: "entry"; entry: TrashEntry };
+
 /** 回收站页签。 */
 export function TrashView(props: { t: Translate }): ReactNode {
 	const { t } = props;
 	const locked = useLocked();
 	const [busy, setBusy] = useState(false);
-	const [confirming, setConfirming] = useState(false);
+	/** 待确认的不可恢复操作：清空全部，或删除某一条；`undefined` 表示没有弹窗。 */
+	const [confirm, setConfirm] = useState<ConfirmTarget | undefined>(undefined);
 	const [actionError, setActionError] = useState<string | undefined>(undefined);
 	const [toast, showToast] = useToast();
 
@@ -65,7 +69,19 @@ export function TrashView(props: { t: Translate }): ReactNode {
 		const result = await callApi(trash.restore(entry.ref), (failure) => setActionError(failureText(failure, t)));
 		if (result === undefined) return;
 		state.reload();
-		showToast(t("prompt.restored"));
+		showToast(t("trash.restored"));
+	};
+
+	/** 永久删除一条（不可恢复操作，先确认）；其余条目保留。 */
+	const removeOne = async (entry: TrashEntry): Promise<void> => {
+		setBusy(true);
+		setActionError(undefined);
+		const result = await callApi(trash.delete(entry.ref), (failure) => setActionError(failureText(failure, t)));
+		setBusy(false);
+		setConfirm(undefined);
+		if (result === undefined) return;
+		state.reload();
+		showToast(t("trash.deleteDone"));
 	};
 
 	/** 清空回收站（不可恢复操作，先确认）。 */
@@ -74,10 +90,10 @@ export function TrashView(props: { t: Translate }): ReactNode {
 		setActionError(undefined);
 		const result = await callApi(trash.clear(), (failure) => setActionError(failureText(failure, t)));
 		setBusy(false);
-		setConfirming(false);
+		setConfirm(undefined);
 		if (result === undefined) return;
 		state.reload();
-		showToast(t("prompt.clearTrash"));
+		showToast(t("trash.clear"));
 	};
 
 	return (
@@ -88,12 +104,12 @@ export function TrashView(props: { t: Translate }): ReactNode {
 					variant="danger"
 					size="small"
 					disabled={locked || entries.length === 0}
-					onClick={() => setConfirming(true)}
+					onClick={() => setConfirm({ kind: "all" })}
 				>
-					{t("prompt.clearTrash")}
+					{t("trash.clear")}
 				</Button>
 			</div>
-			<div className="dps-hint">{t("prompt.trashHint")}</div>
+			<div className="dps-hint">{t("trash.hint")}</div>
 
 			{locked ? <div className="dps-notice dps-noticeWarn">{t("session.locked")}</div> : null}
 			{actionError === undefined ? null : <ErrorNotice message={actionError} />}
@@ -106,7 +122,7 @@ export function TrashView(props: { t: Translate }): ReactNode {
 
 			{state.loading ? <Loading t={t} /> : null}
 			{!state.loading && entries.length === 0 ? (
-				<EmptyState title={t("prompt.trashEmpty")} hint={t("trash.emptyHint")} />
+				<EmptyState title={t("trash.empty")} hint={t("trash.emptyHint")} />
 			) : null}
 			{entries.length === 0 ? null : (
 				<ul className="dps-list">
@@ -121,7 +137,7 @@ export function TrashView(props: { t: Translate }): ReactNode {
 								</span>
 								<span className="dps-listMeta">
 									{entry.kind === "layer" ? null : <span className="dps-mono">{trashKindLabel(t, entry.kind)}</span>}
-									<span>{t("prompt.trashedAt", { time: formatTime(entry.deletedAt, t) })}</span>
+									<span>{t("trash.trashedAt", { time: formatTime(entry.deletedAt, t) })}</span>
 								</span>
 							</div>
 							<div className="dps-listActions">
@@ -131,7 +147,16 @@ export function TrashView(props: { t: Translate }): ReactNode {
 									disabled={locked || entry.ref === undefined}
 									title={entry.ref === undefined ? t("unknown") : undefined}
 								>
-									{t("prompt.restore")}
+									{t("trash.restore")}
+								</Button>
+								<Button
+									size="small"
+									variant="danger"
+									onClick={() => setConfirm({ kind: "entry", entry })}
+									disabled={locked || entry.ref === undefined}
+									title={entry.ref === undefined ? t("unknown") : undefined}
+								>
+									{t("delete")}
 								</Button>
 							</div>
 						</li>
@@ -140,15 +165,23 @@ export function TrashView(props: { t: Translate }): ReactNode {
 			)}
 
 			<ConfirmDialog
-				open={confirming}
+				open={confirm !== undefined}
 				title={t("confirmDelete")}
-				message={t("prompt.clearTrashConfirm")}
-				confirmLabel={t("prompt.clearTrash")}
+				message={confirm === undefined
+					? ""
+					: confirm.kind === "all"
+						? t("trash.clearConfirm")
+						: t("trash.deleteConfirm", { name: trashDisplayName(t, confirm.entry) })}
+				confirmLabel={confirm?.kind === "all" ? t("trash.clear") : t("delete")}
 				cancelLabel={t("cancel")}
 				danger
 				busy={busy}
-				onCancel={() => setConfirming(false)}
-				onConfirm={() => void clear()}
+				onCancel={() => setConfirm(undefined)}
+				onConfirm={() => {
+					if (confirm === undefined) return;
+					if (confirm.kind === "all") void clear();
+					else void removeOne(confirm.entry);
+				}}
 			/>
 			{toast === undefined ? null : <div className="dps-toast">{toast}</div>}
 		</TabPage>

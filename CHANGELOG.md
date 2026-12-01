@@ -2,6 +2,62 @@
 
 ## 0.2.3 — 未发布
 
+### 重构：收敛本轮功能的重复实现（无行为变化）
+
+- **搜索**：提示词库与能力方案各写了一段「关键字 → 摘要」的过滤逻辑，口径靠手抄保持一致。
+  抽 `shared.matchesKeyword(keyword, ...fields)`，两页共用同一套大小写与空关键字语义。
+- **能力方案保存**：`saveInputOf` 与 `withSkills` 的返回体只有 `mcp` 不同，加字段时要在两处同步
+  （`tags` 就是踩到这一点）。抽 `planInputBase()` 返回除 MCP 外的公共字段，`withSkills` 删除；
+  原样回写 MCP 的两处字面量抽成 `cloneMcp()`。
+- **回收站（store）**：`trashRestore` / `trashDelete` 各自重复「解析 ref → 拒绝只读 → 判定快照存在」，
+  锁语义与错误码靠注释约束。抽私有 `trashSnapshotOf()`，两条路径共用同一判定顺序。
+- **回收站（界面）**：清空与单条删除各挂一个 `ConfirmDialog` 和一套开关状态，合并为一个
+  `ConfirmTarget`（`{ kind: "all" } | { kind: "entry" }`）驱动同一弹窗。
+- **文案键**：回收站页的文案此前散在 `prompt.*` 下（`prompt.clearTrash` / `prompt.trashHint` /
+  `prompt.restored` / `prompt.trashEmpty` / `prompt.restore` / `prompt.trashedAt`），与本页新增的
+  `trash.*` 混用。统一迁到 `trash.*`（`hint` / `empty` / `restore` / `restored` / `trashedAt` /
+  `clear` / `clearConfirm`），并把 `prompt.loadFailed` 归位到提示词段；两页重复的搜索占位符合并为
+  `search.placeholder`。
+- **验证**：`tsc --noEmit`、`tsdown`、237 项单测全绿；隔离真机验收 `prompt-crud` / `plan-crud` PASS。
+  文案键改名后 zh/en 字典 key 集合仍完全一致（契约测试覆盖）。
+
+### 变更：作用域页去掉重复的优先级说明，改为分组标题 + 一句话说明
+
+- **问题**：页签介绍已经写了「合并优先级为 会话 > 工作区 > 全局」，工具栏又重复一行
+  `合并优先级：session > workspace > global`——同一页说两遍，而且第二次用的是英文层级名。
+- **规则**：删掉工具栏那行与 `scope.priority` 文案键，合并优先级只在页签介绍里出现一次。
+- **版式**：会话/工作区/全局三个分组补上 h3 标题（`{scope}层`）和紧跟的一行说明，
+  与「技能来源」「MCP」页签的分区头（`dps-panelSection` + `dps-hint`）保持同一套版式；
+  工作区页签的「新增作用域层」按钮移到分组标题右侧。
+- **顺带**：会话分组说明去掉「每个被接管的会话都会自动建档」这类背景描述，保留可操作的
+  两点：会话开始对话后配置锁定、已删除会话的配置列在下方可清理；
+  `scope.planInherited` 的「（已物化）」统一为「（已物化快照）」。
+- **回归**：`test/client-contract.test.mjs` 禁止 `scope.priority` 死灰复燃，并要求分组保留 h3 + hint。
+
+### 变更：回收站支持单条永久删除
+
+- **问题**：回收站只有「恢复」与「清空回收站」；只想清掉其中一条时，要么连同其它记录一起清空，
+  要么先恢复再删除，绕一圈。
+- **规则**：列表每行新增「删除」，弹窗二次确认后永久删除该条快照（不可恢复），其余条目保留。
+- **op**：新增 `trash.delete`（入参 `{ ref }`，返回 `{ ref }`）：ref 走与 `trash.restore` 同一套
+  `parseTrashRef` 校验（拒绝路径穿越与非法命名），缺失快照返回 `not-found`，`locked` 时拒绝写入。
+- **界面**：`TrashView` 的删除按钮为 danger 样式，确认文案带条目展示名（会话层用短 id）；
+  清空回收站入口与语义不变。
+- 源码位置：`store/store.ts`（`trashDelete`）、`ops/store-ops.ts`（`trash.delete`）、
+  `client/api.ts`、`client/components/TrashView.tsx`。
+
+### 变更：能力方案支持标签，列表可按名称/描述/标签搜索
+
+- **问题**：标签只做在提示词库上，能力方案只能靠名称与描述定位；方案一多就找不到。
+- **规则**：`Plan` 新增 `tags`（0..10 个，每个 1..32，输入按逗号/空白分隔）。后加字段：
+  旧方案文件没有 `tags` 时读取按空列表处理，不迁移、也不判为损坏。
+- **界面**：编辑卡新增「标签」输入框；列表项在元信息下方展示标签徽标；顶部搜索框按名称、
+  描述、标签做不区分大小写的子串过滤，口径与提示词库一致，计数仍显示总数。
+- **op**：`plan.save` 入参新增 `tags`；整份替换语义不变——未提交 `tags` 视为清空。
+- 源码位置：`store/types.ts`（`Plan`/`PlanInput`）、`store/validate.ts`（`validatePlanInput`）、
+  `store/store.ts`（`savePlan`/`duplicatePlan`/`restorePlan` 保留标签）、`PlanEditor`；
+  标签文本解析 `parseTags` / `tagsToText` 由 `PromptLibrary` 提到 `shared.tsx` 共用。
+
 ### 变更：全局层改为单例入口，缺省居中「+」创建
 
 - **问题**：全局页签右上角也有「新增作用域层」，表单还允许再选作用域；但全局层按 key `global`

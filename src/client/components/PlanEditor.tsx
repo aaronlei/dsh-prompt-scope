@@ -38,6 +38,9 @@ import {
 	failureText,
 	formatTime,
 	isAbsolutePath,
+	matchesKeyword,
+	parseTags,
+	tagsToText,
 	useAsync,
 	useLocked,
 	useToast,
@@ -56,6 +59,8 @@ interface PlanDraft {
 	id?: string;
 	name: string;
 	description: string;
+	/** 标签输入框原文（逗号/空白分隔），提交前用 `parseTags` 拆分。 */
+	tagsText: string;
 	/** 空串表示不绑定提示词（提交为 null）。 */
 	promptId: string;
 	skillMode: SkillMode;
@@ -132,6 +137,7 @@ function emptyDraft(): PlanDraft {
 	return {
 		name: "",
 		description: "",
+		tagsText: "",
 		promptId: "",
 		skillMode: "all",
 		skillPicked: {},
@@ -147,15 +153,33 @@ function draftOf(plan: Plan, skills: SkillSummary[], servers: McpServerInfo[]): 
 		id: plan.id,
 		name: plan.name,
 		description: plan.description,
+		tagsText: tagsToText(plan.tags ?? []),
 		promptId: plan.promptId ?? "",
 		...skillDraftOf(plan, skills),
 		serverChecks: serverChecksOf(plan, servers),
 		toolChecks: toolChecksOf(plan, servers),
-		rawMcp: {
-			servers: [...plan.mcp.servers],
-			disabled: [...(plan.mcp.disabled ?? [])],
-			disabledTools: { ...plan.mcp.disabledTools },
-		},
+		rawMcp: cloneMcp(plan.mcp),
+	};
+}
+
+/** 原样回写 MCP 名单：目录不可用时保留已有配置，避免误清空。 */
+function cloneMcp(source: PlanMcp): PlanMcp {
+	return {
+		servers: [...source.servers],
+		disabled: [...(source.disabled ?? [])],
+		disabledTools: { ...source.disabledTools },
+	};
+}
+
+/** 草稿的公共保存字段（除 MCP 名单外）：正常保存与「只更新技能名单」共用。 */
+function planInputBase(draft: PlanDraft, enabled: string[], disabled: string[]): Omit<PlanSaveInput, "mcp"> {
+	return {
+		...(draft.id === undefined ? {} : { id: draft.id }),
+		name: draft.name.trim(),
+		description: draft.description,
+		tags: parseTags(draft.tagsText),
+		promptId: draft.promptId === "" ? null : draft.promptId,
+		skills: { enabled, disabled },
 	};
 }
 
@@ -175,18 +199,11 @@ function saveInputOf(draft: PlanDraft, skills: SkillSummary[], servers: McpServe
 		if (hidden.length > 0) disabledTools[server.name] = hidden;
 	}
 	// 目录不可用（servers 为空）或 server 已不在目录中：保留原配置，避免误清空。
-	if (servers.length === 0) return withSkills(draft, enabled, disabled);
+	if (servers.length === 0) return { ...planInputBase(draft, enabled, disabled), mcp: cloneMcp(draft.rawMcp) };
 	for (const [serverName, tools] of Object.entries(draft.rawMcp.disabledTools)) {
 		if (!servers.some((server) => server.name === serverName)) disabledTools[serverName] = tools;
 	}
-	return {
-		...(draft.id === undefined ? {} : { id: draft.id }),
-		name: draft.name.trim(),
-		description: draft.description,
-		promptId: draft.promptId === "" ? null : draft.promptId,
-		skills: { enabled, disabled },
-		mcp: mcpOf(draft, servers, checkedServers, disabledTools),
-	};
+	return { ...planInputBase(draft, enabled, disabled), mcp: mcpOf(draft, servers, checkedServers, disabledTools) };
 }
 
 /**
@@ -209,22 +226,6 @@ function mcpOf(
 	return { servers: [], disabled: [...known], disabledTools };
 }
 
-/** 技能目录为空时保留原 MCP，只更新技能名单。 */
-function withSkills(draft: PlanDraft, enabled: string[], disabled: string[]): PlanSaveInput {
-	return {
-		...(draft.id === undefined ? {} : { id: draft.id }),
-		name: draft.name.trim(),
-		description: draft.description,
-		promptId: draft.promptId === "" ? null : draft.promptId,
-		skills: { enabled, disabled },
-		mcp: {
-			servers: [...draft.rawMcp.servers],
-			disabled: [...(draft.rawMcp.disabled ?? [])],
-			disabledTools: { ...draft.rawMcp.disabledTools },
-		},
-	};
-}
-
 /** 组全选/取消：把组内技能的勾选态统一设为 `checked`。 */
 function pickGroup(current: Record<string, boolean>, group: SkillGroup, checked: boolean): Record<string, boolean> {
 	const next = { ...current };
@@ -237,6 +238,7 @@ export function PlanEditor(props: { t: Translate }): ReactNode {
 	const { t } = props;
 	const locked = useLocked();
 	const [draft, setDraft] = useState<PlanDraft | null>(null);
+	const [search, setSearch] = useState("");
 	const [skillCwdInput, setSkillCwdInput] = useState("");
 	const [appliedSkillCwd, setAppliedSkillCwd] = useState("");
 	const [saving, setSaving] = useState(false);
@@ -336,10 +338,20 @@ export function PlanEditor(props: { t: Translate }): ReactNode {
 	};
 
 	const items = data?.plans ?? [];
+	const filtered = useMemo(
+		() => items.filter((plan) => matchesKeyword(search, plan.name, plan.description, ...(plan.tags ?? []))),
+		[items, search],
+	);
 
 	return (
 		<TabPage>
 			<div className="dps-rowWrap">
+				<TextInput
+					value={search}
+					onChange={setSearch}
+					placeholder={t("search.placeholder")}
+					className="dps-search"
+				/>
 				<span className="dps-muted dps-grow">{t("plan.count", { count: items.length })}</span>
 				<Button
 					variant="primary"
@@ -394,6 +406,9 @@ export function PlanEditor(props: { t: Translate }): ReactNode {
 								onChange={(description) => setDraft({ ...draft, description })}
 								rows={2}
 							/>
+						</Field>
+						<Field label={t("plan.tags")}>
+							<TextInput value={draft.tagsText} onChange={(tagsText) => setDraft({ ...draft, tagsText })} />
 						</Field>
 
 						<div className="dps-subsection">
@@ -493,11 +508,12 @@ export function PlanEditor(props: { t: Translate }): ReactNode {
 			)}
 
 			{state.loading ? <Loading t={t} /> : null}
-			{!state.loading && items.length === 0 ? (
+			{!state.loading && filtered.length === 0 ? (
 				<EmptyState title={t("plan.empty")} hint={t("plan.emptyHint")} />
 			) : null}
 			<ul className="dps-list">
-				{items.map((plan) => {
+				{filtered.map((plan) => {
+					const tags = plan.tags ?? [];
 					const promptName = plan.promptId === null ? t("plan.promptNone") : promptNames.get(plan.promptId) ?? plan.promptId;
 					const skillCount = plan.skills.enabled.length > 0
 						? t("plan.skillModeOnly") + ": " + String(plan.skills.enabled.length)
@@ -519,6 +535,11 @@ export function PlanEditor(props: { t: Translate }): ReactNode {
 									<span>{t("plan.mcp")}: {mcpCount}</span>
 									<span>{t("updatedAt")} {formatTime(plan.updatedAt, t)}</span>
 								</span>
+								{tags.length === 0 ? null : (
+									<span className="dps-tags">
+										{tags.map((tag) => <span key={tag} className="dps-tag">{tag}</span>)}
+									</span>
+								)}
 							</div>
 							<div className="dps-listActions">
 								<Button
