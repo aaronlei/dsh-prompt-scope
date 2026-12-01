@@ -46,14 +46,6 @@ import {
 const SCOPE_ORDER: ScopeKind[] = ["session", "workspace", "global"];
 
 /**
- * 「新增作用域层」可选的作用域。
- *
- * 会话层不在此列：它由插件在接管会话时自动建档，用户只在对应会话的能力面板中配置。
- * 允许在这里手工建会话层会造出没有对应会话的孤儿层，也让同一份配置有两个入口。
- */
-const CREATABLE_SCOPES: ScopeKind[] = ["workspace", "global"];
-
-/**
  * 判定为「接管失败」所需的持续时长。
  *
  * 瞬时未接管是正常时序：宿主先写注册表、再串行派发 `agent/created`，
@@ -179,6 +171,31 @@ function ScopeTitleButton(props: { title: string; hint: string; onClick: () => v
 			<svg width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden="true">
 				<path d="M6 3h7v7M13 3 4 12" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" />
 			</svg>
+		</button>
+	);
+}
+
+/**
+ * 全局层的创建入口：全局层只有一个，缺省时在页面中间放一个醒目的「+」。
+ *
+ * 不复用「新增作用域层」表单：那份表单还允许再选一个作用域，而全局层没有「选哪一份」的余地。
+ */
+function GlobalCreateCard(props: { t: Translate; disabled: boolean; onClick: () => void }): ReactNode {
+	return (
+		<button
+			type="button"
+			className="dps-globalCreate"
+			disabled={props.disabled}
+			title={props.disabled ? props.t("session.locked") : undefined}
+			onClick={props.onClick}
+		>
+			<span className="dps-globalCreatePlus" aria-hidden="true">
+				<svg width="24" height="24" viewBox="0 0 24 24" fill="none">
+					<path d="M12 5v14M5 12h14" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" />
+				</svg>
+			</span>
+			<span className="dps-globalCreateTitle">{props.t("scope.globalCreate")}</span>
+			<span className="dps-globalCreateHint">{props.t("scope.globalCreateHint")}</span>
 		</button>
 	);
 }
@@ -395,10 +412,10 @@ export function ScopeManager(props: {
 		setDraft((current) => (current === null ? current : { ...current, ...patch }));
 	};
 
-	/** 选择作用域时重置 key 的默认值。 */
-	const changeScope = (scope: ScopeKind): void => {
-		if (draft === null) return;
-		setDraft({ ...draft, scope, key: scope === "global" ? "global" : "", cwd: "" });
+	/** 打开全局层的创建草稿：全局层只有一个，入口是空状态里的「+」。 */
+	const createGlobal = (): void => {
+		setActionError(undefined);
+		setDraft(emptyDraft("global"));
 	};
 
 	/** 保存草稿：workspace 层可只给 cwd，由 Host 推导 key；手填 key 时由 Host 校验一致性。 */
@@ -563,20 +580,20 @@ export function ScopeManager(props: {
 				<span className="dps-muted dps-grow">{t("scope.priority")}</span>
 				{/* 会话层不能手工新建：它由插件在接管会话时自动建档，
 				    用户只能在对应会话的「提示词与能力」浮层里配置。
-				    在这里给一个新增按钮只会生出一份无法保存的草稿。 */}
-				{activeScope === "session" ? null : (
+				    全局层只有一个，缺省时用页面中间的「+」创建，这里不给入口。 */}
+				{activeScope === "workspace" ? (
 					<Button
 						variant="primary"
 						disabled={locked}
 						title={locked ? t("session.locked") : undefined}
 						onClick={() => {
 							setActionError(undefined);
-							setDraft(emptyDraft(activeScope));
+							setDraft(emptyDraft("workspace"));
 						}}
 					>
 						{t("scope.newLayer")}
 					</Button>
-				)}
+				) : null}
 			</div>
 
 			{locked ? <div className="dps-notice dps-noticeWarn">{t("session.locked")}</div> : null}
@@ -591,7 +608,16 @@ export function ScopeManager(props: {
 			{draft === null ? null : (
 				<div className="dps-card">
 					<div className="dps-cardHead">
-						<h3 className="dps-cardTitle">{t("scope.editLayer")}</h3>
+						<div className="dps-rowWrap">
+							<h3 className="dps-cardTitle">
+								{draft.scope === "global" && globalLayer === undefined
+									? t("scope.globalCreate")
+									: t("scope.editLayer")}
+							</h3>
+							{/* 作用域由入口决定（工作区页签建工作区层，全局「+」建全局层），
+							    表单里不再允许切换，免得「编辑全局」变成「新建工作区」。 */}
+							<span className="dps-scopeBadge">{t(SCOPE_LABEL_KEY[draft.scope])}</span>
+						</div>
 						<div className="dps-cardActions">
 							<Button onClick={() => setDraft(null)} disabled={saving}>{t("cancel")}</Button>
 							<Button variant="primary" onClick={() => void saveDraft()} disabled={saving || locked}>
@@ -601,13 +627,6 @@ export function ScopeManager(props: {
 					</div>
 					<div className="dps-cardBody dps-stack">
 						<div className="dps-fieldRow">
-							<Field label={t("scope.scope")}>
-								<Select value={draft.scope} onChange={(next) => changeScope(next as ScopeKind)}>
-									{CREATABLE_SCOPES.map((scope) => (
-										<option key={scope} value={scope}>{t(SCOPE_LABEL_KEY[scope])}</option>
-									))}
-								</Select>
-							</Field>
 							<Field label={t("scope.plan")}>
 								<Select value={draft.planId} onChange={(planId) => patchDraft({ planId })}>
 									<option value="">{t("scope.planNone")}</option>
@@ -664,8 +683,10 @@ export function ScopeManager(props: {
 			)}
 
 			{state.loading ? <Loading t={t} /> : null}
-			{totalRows === 0 && !state.loading ? (
-				<EmptyState title={t("scope.empty")} hint={t("scope.emptyHint")} />
+			{/* 一条层都没有时页面只剩全局层这一件事：直接在中间给「+」，
+			    免得停留在没有任何新增入口的会话空状态上。 */}
+			{!state.loading && totalRows === 0 && draft === null ? (
+				<GlobalCreateCard t={t} disabled={locked} onClick={createGlobal} />
 			) : null}
 			{totalRows === 0 ? null : (
 				<>
@@ -702,9 +723,11 @@ export function ScopeManager(props: {
 						<p className="dps-hint">{t("scope.orphanUnknown")}</p>
 					) : null}
 					{activeRows.length === 0 ? (
-						activeScope === "session" && orphanRows.length > 0
-							? <div className="dps-hint">{t("scope.orphanOnly")}</div>
-							: <EmptyState title={t("scope.empty")} hint={t("scope.emptyHint")} />
+						activeScope === "global"
+							? (draft === null ? <GlobalCreateCard t={t} disabled={locked} onClick={createGlobal} /> : null)
+							: activeScope === "session" && orphanRows.length > 0
+								? <div className="dps-hint">{t("scope.orphanOnly")}</div>
+								: <EmptyState title={t("scope.empty")} hint={t("scope.emptyHint")} />
 					) : (
 						<>
 							<div className="dps-scopeRows">
@@ -775,6 +798,7 @@ export function ScopeManager(props: {
 															{t("edit")}
 														</Button>
 													)}
+													{/* 会话层不提供行内清除：恢复默认走会话面板，避免绕过冻结保护。 */}
 													{layer === undefined || scope === "session" ? null : (
 														<Button
 															size="tiny"
@@ -805,71 +829,74 @@ export function ScopeManager(props: {
 									);
 								})}
 							</div>
-							<div className="dps-scopePager">
-								<button
-									type="button"
-									className="dps-scopePagerBtn"
-									disabled={currentPage <= 1}
-									aria-label={t("scope.prevPage")}
-									title={t("scope.prevPage")}
-									onClick={() => goToPage(currentPage - 1)}
-								>
-									‹
-								</button>
-								{pages.map((item, index) => typeof item === "number" ? (
+							{/* 全局层只有一行，分页控件只会制造噪音；其它页签单页时也不必显示。 */}
+							{totalPages > 1 ? (
+								<div className="dps-scopePager">
 									<button
-										key={item}
 										type="button"
-										className={item === currentPage ? "dps-scopePagerBtn dps-scopePagerBtnOn" : "dps-scopePagerBtn"}
-										aria-current={item === currentPage ? "page" : undefined}
-										onClick={() => goToPage(item)}
+										className="dps-scopePagerBtn"
+										disabled={currentPage <= 1}
+										aria-label={t("scope.prevPage")}
+										title={t("scope.prevPage")}
+										onClick={() => goToPage(currentPage - 1)}
 									>
-										{item}
+										‹
 									</button>
-								) : (
-									<span key={`gap-${index}`} className="dps-scopePagerGap">…</span>
-								))}
-								<button
-									type="button"
-									className="dps-scopePagerBtn"
-									disabled={currentPage >= totalPages}
-									aria-label={t("scope.nextPage")}
-									title={t("scope.nextPage")}
-									onClick={() => goToPage(currentPage + 1)}
-								>
-									›
-								</button>
-								<span className="dps-scopePagerSize">
-									<select
-										className="dps-select dps-scopePageSize"
-										aria-label={t("scope.rowsPerPage")}
-										value={pageSize}
-										onChange={(event) => setPageSize(Number(event.target.value))}
+									{pages.map((item, index) => typeof item === "number" ? (
+										<button
+											key={item}
+											type="button"
+											className={item === currentPage ? "dps-scopePagerBtn dps-scopePagerBtnOn" : "dps-scopePagerBtn"}
+											aria-current={item === currentPage ? "page" : undefined}
+											onClick={() => goToPage(item)}
+										>
+											{item}
+										</button>
+									) : (
+										<span key={`gap-${index}`} className="dps-scopePagerGap">…</span>
+									))}
+									<button
+										type="button"
+										className="dps-scopePagerBtn"
+										disabled={currentPage >= totalPages}
+										aria-label={t("scope.nextPage")}
+										title={t("scope.nextPage")}
+										onClick={() => goToPage(currentPage + 1)}
 									>
-										<option value={10}>10</option>
-										<option value={20}>20</option>
-										<option value={50}>50</option>
-									</select>
-									{t("scope.rowsPerPage")}
-								</span>
-								<span className="dps-scopePagerJump">
-									{t("scope.jumpTo")}
-									<input
-										className="dps-input dps-scopeJumpInput"
-										type="number"
-										min={1}
-										max={totalPages}
-										value={jump}
-										aria-label={t("scope.jumpTo")}
-										onChange={(event) => setJump(event.target.value)}
-										onBlur={commitJump}
-										onKeyDown={(event) => {
-											if (event.key === "Enter") commitJump();
-										}}
-									/>
-									{t("scope.page")}
-								</span>
-							</div>
+										›
+									</button>
+									<span className="dps-scopePagerSize">
+										<select
+											className="dps-select dps-scopePageSize"
+											aria-label={t("scope.rowsPerPage")}
+											value={pageSize}
+											onChange={(event) => setPageSize(Number(event.target.value))}
+										>
+											<option value={10}>10</option>
+											<option value={20}>20</option>
+											<option value={50}>50</option>
+										</select>
+										{t("scope.rowsPerPage")}
+									</span>
+									<span className="dps-scopePagerJump">
+										{t("scope.jumpTo")}
+										<input
+											className="dps-input dps-scopeJumpInput"
+											type="number"
+											min={1}
+											max={totalPages}
+											value={jump}
+											aria-label={t("scope.jumpTo")}
+											onChange={(event) => setJump(event.target.value)}
+											onBlur={commitJump}
+											onKeyDown={(event) => {
+												if (event.key === "Enter") commitJump();
+											}}
+										/>
+										{t("scope.page")}
+									</span>
+								</div>
+							) : null}
 						</>
 					)}
 					{activeScope === "session" && orphanRows.length > 0 ? (

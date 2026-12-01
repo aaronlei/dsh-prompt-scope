@@ -215,6 +215,35 @@ body[data-ds-dark-theme] .dps-root {
 	background: transparent;
 }
 .dps-scopeTabHint { margin: 0; font-size: 12px; color: var(--dps-faint); }
+/* 全局层只有一个：缺省时用居中的「+」创建，已存在时在行上提供编辑与清除。 */
+.dps-globalCreate {
+	display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px;
+	width: 100%; padding: 44px 20px;
+	border: 1px dashed color-mix(in srgb, var(--dps-primary) 30%, var(--dps-border));
+	border-radius: var(--dps-radius-lg);
+	background: linear-gradient(180deg, color-mix(in srgb, var(--dps-primary) 5%, var(--dps-surface)), var(--dps-surface));
+	color: var(--dps-text); font: inherit; text-align: center; cursor: pointer;
+	transition: border-color 140ms ease, box-shadow 140ms ease;
+}
+.dps-globalCreate:hover:not(:disabled) {
+	border-color: var(--dps-primary);
+	box-shadow: 0 8px 24px color-mix(in srgb, var(--dps-primary) 14%, transparent);
+}
+.dps-globalCreate:disabled { cursor: not-allowed; opacity: 0.55; }
+.dps-globalCreatePlus {
+	display: inline-flex; align-items: center; justify-content: center;
+	width: 46px; height: 46px; border-radius: 999px;
+	color: var(--dps-primary);
+	background: color-mix(in srgb, var(--dps-primary) 12%, transparent);
+	border: 1px solid color-mix(in srgb, var(--dps-primary) 28%, transparent);
+	transition: transform 140ms ease, background-color 140ms ease;
+}
+.dps-globalCreate:hover:not(:disabled) .dps-globalCreatePlus {
+	transform: scale(1.08);
+	background: color-mix(in srgb, var(--dps-primary) 20%, transparent);
+}
+.dps-globalCreateTitle { font-size: 14px; font-weight: 600; color: var(--dps-text); }
+.dps-globalCreateHint { max-width: 46ch; font-size: 12px; line-height: 1.5; color: var(--dps-faint); }
 .dps-scopeRows { display: flex; flex-direction: column; gap: 6px; }
 .dps-scopeRow {
 	display: flex; flex-direction: column; gap: 3px;

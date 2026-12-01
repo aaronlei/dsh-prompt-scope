@@ -189,6 +189,8 @@ export const zh: Record<string, string> = {
 	// 作用域
 	"scope.newLayer": "新增作用域层",
 	"scope.editLayer": "编辑作用域层",
+	"scope.globalCreate": "添加全局层",
+	"scope.globalCreateHint": "全局层是默认配置，对所有会话生效，且只能有一份。不添加时全部技能与 MCP 启用、不追加提示词。",
 	"scope.scope": "作用域",
 	"scope.global": "全局",
 	"scope.workspace": "工作区",
@@ -579,6 +581,8 @@ export const en: Record<string, string> = {
 	// Scopes
 	"scope.newLayer": "Add scope layer",
 	"scope.editLayer": "Edit scope layer",
+	"scope.globalCreate": "Add global layer",
+	"scope.globalCreateHint": "The global layer is the default configuration for every conversation, and there can only be one. Without it, all skills and MCP are enabled and no extra prompt is added.",
 	"scope.scope": "Scope",
 	"scope.global": "Global",
 	"scope.workspace": "Workspace",

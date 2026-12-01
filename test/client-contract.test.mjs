@@ -105,14 +105,16 @@ test("作用域列表: 标签切换、会话标题、紧凑行与分页", () => 
 	// 会话层由插件建档；建档失败时仍要有兜底行，不能让已接管会话从列表消失。
 	assert.match(scopeSource, /kind:\s*"live"/, "未把建档失败的已接管会话并入列表");
 	assert.match(scopeSource, /dps-scopeRowLive/, "未区分无层文件的会话行");
-	// 会话层不能手工新建：作用域下拉只给 workspace/global。
-	assert.match(scopeSource, /CREATABLE_SCOPES/, "未限定可新建的作用域");
+	// 会话层不能手工新建：作用域由入口决定（工作区页签 / 全局「+」），表单不再提供下拉。
+	assert.doesNotMatch(scopeSource, /<Select\s+value={draft\.scope}/, "编辑表单仍可切换作用域");
 	assert.doesNotMatch(
 		scopeSource,
 		/SCOPE_ORDER\.map\(\s*\(scope\)\s*=>\s*\(\s*<option/,
-		"作用域下拉仍在用包含 session 的全量列表",
+		"表单仍在用包含 session 的全量作用域列表",
 	);
 	assert.doesNotMatch(scopeSource, /scope\.knownSessions/, "「已知会话」选择器应已移除");
+	assert.match(scopeSource, /emptyDraft\("workspace"\)/, "工作区层入口未固定在 workspace");
+	assert.match(scopeSource, /emptyDraft\("global"\)/, "全局层入口未固定在 global");
 
 	// 回归：「建档失败」徽标只能出现在无层文件的行（live 兜底行）。
 	// 判据必须是 layer === undefined，写成 live === undefined 会让所有正常行都误报。
@@ -126,8 +128,11 @@ test("作用域列表: 标签切换、会话标题、紧凑行与分页", () => 
 	// 会话层不再提供行内编辑/清除：唯一入口是打开会话，在「提示词与能力」浮层里改。
 	assert.match(scopeSource, /scope === "session" \? null :/, "会话行仍提供行内编辑按钮");
 	assert.doesNotMatch(scopeSource, /emptyDraftOfSession/, "会话行内建草稿的入口应已移除");
-	// 工作区/全局层仍需要编辑与清除。
+	// 工作区/全局层仍需要编辑与清除；全局层只有一份，创建入口是居中的「+」。
 	assert.match(scopeSource, /\{t\("edit"\)\}/, "工作区/全局层的编辑按钮丢失");
+	assert.match(scopeSource, /\{t\("scope\.clear"\)\}/, "工作区/全局层的清除按钮丢失");
+	assert.match(scopeSource, /dps-globalCreate/, "全局层缺省时缺少居中「+」创建入口");
+	assert.doesNotMatch(scopeSource, /activeScope === "session" \? null :/, "全局页签仍挂着「新增作用域层」按钮");
 
 	// 列表按更新时间倒序：后端按 key 字典序返回，会话 key 是随机 UUID，对用户无意义。
 	assert.match(scopeSource, /updatedDesc/, "缺少按更新时间排序的比较函数");
