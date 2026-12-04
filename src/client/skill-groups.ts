@@ -15,6 +15,14 @@ import type { SkillRootInfo, SkillSummary } from "./types.ts";
 /** 没有来源标签的分组键。 */
 export const UNSOURCED_SKILL_GROUP = "";
 
+/**
+ * 来源表里查不到 rank 时的排序位（排在所有已知来源之后）。
+ *
+ * 这只是排序哨兵，不是真实 rank：来源由宿主技能注册表给出，第三方插件可以注册
+ * 任意标签（如其它插件自定义的 `example-plugin`），本插件的来源表不可能穷举，界面也不应把它当数字展示。
+ */
+export const UNKNOWN_SOURCE_RANK = Number.MAX_SAFE_INTEGER;
+
 /** 一个技能分组。 */
 export interface SkillGroup {
 	/** 分组键：来源标签；空串表示没有标注来源。 */
@@ -29,8 +37,8 @@ export interface SkillGroup {
 
 /** 来源在排序中的位置：已知来源取 rank，未知与空来源排最后。 */
 function rankOf(source: string, ranks: ReadonlyMap<string, number>): number {
-	if (source === UNSOURCED_SKILL_GROUP) return Number.MAX_SAFE_INTEGER;
-	return ranks.get(source) ?? Number.MAX_SAFE_INTEGER;
+	if (source === UNSOURCED_SKILL_GROUP) return UNKNOWN_SOURCE_RANK;
+	return ranks.get(source) ?? UNKNOWN_SOURCE_RANK;
 }
 
 /**

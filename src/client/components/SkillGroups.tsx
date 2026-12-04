@@ -54,7 +54,9 @@ export function SkillGroups(props: {
 								label={(
 									<span className="dps-skillGroupTitle">
 										{group.rank === undefined
-											? null
+											? group.source === UNSOURCED_SKILL_GROUP
+												? null
+												: <span className="dps-faint">{t("sources.rankUnknown")}</span>
 											: <span className="dps-faint">{t("sources.rank", { rank: group.rank })}</span>}
 										<span className="dps-mono">{label}</span>
 										<span className="dps-faint">{t("skills.groupCount", { count: total })}</span>

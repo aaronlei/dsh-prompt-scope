@@ -10,6 +10,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import type { ReactNode } from "react";
 import { catalog, settings as settingsApi } from "../api.ts";
+import { UNKNOWN_SOURCE_RANK } from "../skill-groups.ts";
 import type { SkillRootInfo, SkillSettingsValues, SkillSourcesInfo, SkillSummary, Translate } from "../types.ts";
 import { PathListSection } from "./PathList.tsx";
 import {
@@ -62,7 +63,11 @@ function SourceRow(props: {
 		<div className={classes}>
 			<div className="dps-cardBody dps-stack">
 				<div className="dps-rowWrap">
-					<span className="dps-faint">{t("sources.rank", { rank: root.rank })}</span>
+					<span className="dps-faint">
+						{root.rank === UNKNOWN_SOURCE_RANK
+							? t("sources.rankUnknown")
+							: t("sources.rank", { rank: root.rank })}
+					</span>
 					<span className="dps-mono">{root.source}</span>
 					<span className="dps-mono">{root.path}</span>
 					{trailing}
@@ -163,7 +168,7 @@ export function SkillSources(props: { t: Translate }): ReactNode {
 			...[...skillsBySource.keys()].filter((source) => source !== ""),
 			...(draft?.disabledSkillSources ?? []),
 		]);
-		const rankOf = (source: string): number => state.data?.sourceRoots[source]?.rank ?? Number.MAX_SAFE_INTEGER;
+		const rankOf = (source: string): number => state.data?.sourceRoots[source]?.rank ?? UNKNOWN_SOURCE_RANK;
 		return [...labels].sort((left, right) => rankOf(left) - rankOf(right) || left.localeCompare(right));
 	}, [state.data, draft?.disabledSkillSources, skillsBySource]);
 
@@ -244,7 +249,7 @@ export function SkillSources(props: { t: Translate }): ReactNode {
 								const info = state.data?.sourceRoots[source] ?? {
 									path: t("sources.pathUnknown"),
 									source,
-									rank: Number.MAX_SAFE_INTEGER,
+									rank: UNKNOWN_SOURCE_RANK,
 									note: t("sources.noNote"),
 									unresolved: t("sources.unresolvedUnknown"),
 								};
