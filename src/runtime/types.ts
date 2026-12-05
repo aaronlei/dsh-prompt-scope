@@ -16,7 +16,7 @@ import type { LayerSnapshot } from "../store/types.ts";
 /** 提示词注入方式（四态；旧值 `replace` 加载时迁移为 `replace-both`；仅兼容保留）。 */
 export type PromptMode = "append" | "replace-prefix" | "replace-suffix" | "replace-both";
 
-/** 提示词档案。 */
+/** 人设档案。 */
 export interface PromptRecord {
 	id: string;
 	name: string;

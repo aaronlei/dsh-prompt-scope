@@ -152,7 +152,7 @@ export async function mcpCatalog(runtime: SessionRuntime, agent: Agent | undefin
 	return items.sort((left, right) => left.name.localeCompare(right.name));
 }
 
-/** 预览的可选覆盖：编辑提示词档案时预演，不写入会话配置。 */
+/** 预览的可选覆盖：编辑人设档案时预演，不写入会话配置。 */
 export interface PreviewOverride {
 	/** 覆盖本插件提示词段的文本；undefined = 使用会话当前配置。 */
 	profileText?: string;

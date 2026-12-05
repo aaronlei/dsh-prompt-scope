@@ -265,7 +265,7 @@ function SessionPanelBody(props: { t: Translate; sessionId: string; onClose: () 
 		? t("session.inheritedLockedHint", { source: inheritedSourceName ?? "" })
 		: undefined;
 	const configLocked = frozen || inheritedLocked;
-	/** 预览目标方案绑定的提示词档案名（方案未绑定档案时为 undefined）。 */
+	/** 预览目标方案绑定的人设档案名（方案未绑定档案时为 undefined）。 */
 	const previewPlan = draft === undefined || draft.planId === ""
 		? undefined
 		: data?.plans.find((plan) => plan.id === draft.planId);

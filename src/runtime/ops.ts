@@ -402,7 +402,7 @@ export function registerRuntimeOps(registry: OpRegistry, deps: RuntimeOpDeps): v
 			if (promptId === undefined) throw new OpError("bad-request", "预览需要 sessionId 或 promptId");
 			const prompt = store.getPrompt(promptId);
 			if (prompt === undefined || prompt.deletedAt !== undefined) {
-				throw new OpError("not-found", `提示词档案不存在或已删除：${promptId}`);
+				throw new OpError("not-found", `人设档案不存在或已删除：${promptId}`);
 			}
 			const vars = {
 				cwd: readString(args, "cwd", { max: 4096, allowAbsolutePath: true }) ?? process.cwd(),
@@ -452,7 +452,7 @@ export function registerRuntimeOps(registry: OpRegistry, deps: RuntimeOpDeps): v
 		if (promptId !== undefined || append !== undefined) {
 			const selected = promptId === undefined ? undefined : store.getPrompt(promptId);
 			if (promptId !== undefined && (selected === undefined || selected.deletedAt !== undefined)) {
-				throw new OpError("not-found", `提示词档案不存在或已删除：${promptId}`);
+				throw new OpError("not-found", `人设档案不存在或已删除：${promptId}`);
 			}
 			const body = selected === undefined ? (effective.prompt?.body ?? "") : selected.body;
 			const tail = append !== undefined ? append : effective.config.promptAppend;

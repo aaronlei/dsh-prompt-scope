@@ -12,7 +12,7 @@ import type { PromptPlacement } from "../placement.ts";
 /** 作用域层级；优先级 session > workspace > global。 */
 export type Scope = "global" | "workspace" | "session";
 
-/** 提示词档案。 */
+/** 人设档案。 */
 export interface PromptProfile {
 	/** kebab-case slug，文件名与路由参数都用它。 */
 	id: string;
@@ -110,7 +110,7 @@ export interface AgentsMdSelection {
  * 且磁盘格式需要独立演进。两者的一致性由转换函数保证，测试覆盖。
  */
 export interface LayerSnapshot {
-	/** 生效的提示词档案 id；null = 不追加。 */
+	/** 生效的人设档案 id；null = 不追加。 */
 	promptId: string | null;
 	/** 临时追加文本。 */
 	promptAppend: string;
@@ -165,7 +165,7 @@ export interface ScopeLayerInput {
 	updatedAt?: string;
 }
 
-/** 新建提示词档案的入参（已经过 `validate.ts` 归一化）。 */
+/** 新建人设档案的入参（已经过 `validate.ts` 归一化）。 */
 export interface PromptInput {
 	name: string;
 	description?: string;
@@ -177,7 +177,7 @@ export interface PromptInput {
 	tags?: string[];
 }
 
-/** 更新提示词档案的补丁；未提供的字段保持不变。 */
+/** 更新人设档案的补丁；未提供的字段保持不变。 */
 export interface PromptPatch {
 	name?: string;
 	description?: string;

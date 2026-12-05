@@ -8,8 +8,10 @@
 > **增量修订**：会话配置的时点语义（开始对话后冻结）、会话层物化为快照、会话层入口唯一化，
 > 由 `docs/requirements-session-freeze.md` 取代本文对应条款；冲突处以该文为准。
 >
-> **术语**：用户界面的「能力方案」= 一套「提示词档案 + 技能名单 + MCP 名单」。代码、HTTP op 与磁盘
+> **术语**：用户界面的「能力方案」= 一套「人设档案 + 技能名单 + MCP 名单」。代码、HTTP op 与磁盘
 > 布局统一使用 `plan`（`plan.*`、`plans/<id>.json`、`planId`），与界面术语「能力方案」一一对应。
+> **人设档案**（代码 `PromptProfile`、`prompts/<id>.json`）是一套可复用的系统提示词定制，
+> 包含人设开头、可选独立段与人设结尾三个位置。
 > 「Agent 预设」专指 DSH 官方的组合级功能（`@deepseek-ai/dsh-agent-preset`），与本插件的能力方案无关。
 >
 > **更新说明（2026-11-26）**：本文 §4/§7 中提示词注入方式仍按最初的 `append`/`replace` 二态描述，
@@ -63,7 +65,7 @@
 
 | 维度 | 官方 Agent 预设 | 本插件的能力方案 |
 |---|---|---|
-| 本质 | 一组 Cordis 子插件行（组合级） | 提示词档案 + 技能名单 + MCP 名单（会话级配置） |
+| 本质 | 一组 Cordis 子插件行（组合级） | 人设档案 + 技能名单 + MCP 名单（会话级配置） |
 | 作用域 | preset scope，新会话绑定 | agent scope，按会话生效 |
 | 生效时机 | 新会话创建时；空白会话可切、开聊后锁定 | 保存后下一轮请求生效，可随时修改 |
 | 能力范围 | 可增可减（工具、persona、skill provider、MCP client） | 技能/MCP 过滤 + 技能目录增量 + 追加/替换提示词；MCP 不接入 |
@@ -94,8 +96,8 @@
    含 global 层、Agent 预设层与内置 bundled 技能；插件另补充 cwd 逐层 `.agents/skills` 与用户自定义根。
 2. 会话级 **MCP 开关**（server 级启停 + server 内工具级过滤；影响工具 schema、调用拦截、server instructions）；
    只对 DSH 已注册的 server 做静态过滤，不接入 MCP、不新增连接。
-3. **提示词库**：多套系统提示词档案的 CRUD、导入导出、启用/停用。
-4. **能力方案**：一套能力方案 = 提示词档案 + skill 名单 + MCP 名单，可绑定到全局/工作区/会话。
+3. **人设档案**：多套可复用人设（系统提示词定制）的 CRUD、导入导出、启用/停用。
+4. **能力方案**：一套能力方案 = 人设档案 + skill 名单 + MCP 名单，可绑定到全局/工作区/会话。
 5. **对话前选择**：会话未运行时，按工作区 cwd 写入待消费记录（`session.prepare`），Agent 创建时消费一次。
 6. **对话中修改**：实时生效（下一轮模型请求），UI 明示 prompt cache 失效成本。
 7. **保存前提示词预览**：按当前草稿以真实装配路径预演保存后效果，展示段落与来源；预览不写配置，满意才保存。
@@ -148,9 +150,9 @@
 - 对 DSH 已注册的 server：不动态挂载/卸载，只做会话级可见性过滤；不接入 MCP，也不管理 OAuth。
 - 验收：关闭 server 后本会话工具 schema 无该 server 的前缀工具；system prompt 无其 instructions；其他会话不受影响。
 
-### FR-3 提示词库
+### FR-3 人设档案
 
-- 提示词档案字段：`id`、`name`、`description`、`body`（Markdown）、`mode`（append/replace）、`tags`、`createdAt`、`updatedAt`。
+- 人设档案字段：`id`、`name`、`description`、`body`（Markdown）、`mode`（append/replace）、`tags`、`createdAt`、`updatedAt`。
   `body` 可引用 `{{cwd}}`、`{{model}}` 等模板变量；无独立 `vars` 字段，未知变量原样保留、不崩溃。
 - 支持新建、编辑、复制、删除（软删除进回收站）、搜索、导入/导出 JSON。
 - **注入方式**：作为**会话作用域**的系统提示词段注入（见 TR-3），不改 `~/.agents/AGENTS.md`、不写 profile patch。
@@ -360,7 +362,7 @@
 
 - 管理界面注册在主界面左侧栏 `sidebar.panellist`（id `dsh-prompt-scope`，order 50，排在 MCP连接器之后）
   与对应 `main`（key `dsh-prompt-scope`）面板；入口标签走 locale 动态求值。管理页左侧是按
-  「内容 / 分发 / 维护」分组的导航，包含**提示词库 / 能力方案 / 作用域 / 指令来源 / 技能来源 /
+  「内容 / 分发 / 维护」分组的导航，包含**人设档案 / 能力方案 / 作用域 / 指令来源 / 技能来源 /
   MCP / 回收站**七个页面，右侧是当前页标题、说明与内容；侧栏底部常驻指标（配置层 / 已接管 /
   待清理）与数据目录，页头显示可写状态与刷新入口。插件卡片页只保留摘要与引导。
 - 会话侧：`conversation.input.left` 的入口按钮 + `shell.overlay` 的右侧抽屉（frame-wide floating layer，
@@ -390,7 +392,7 @@
 | 字段 | 默认 | 说明 |
 |---|---|---|
 | `storageDir` | `""` | 数据目录；空＝`$DSH_HOME/prompt-scope`，必须绝对路径 |
-| `promptMode` | `append` | 无提示词档案时的默认注入方式 |
+| `promptMode` | `append` | 无人设档案时的默认注入方式 |
 | `exposeTools` | `false` | 保留占位（规划中的 `pscope_*` 模型工具，当前未实现） |
 | `maxBackups` | `5` | 每文件备份份数（0..100） |
 | `locked` | `false` | 只读模式 |
@@ -475,7 +477,7 @@
 
 1. **行为契约**：TR-3/TR-4/TR-5 的 scoped 机制结论写入本文与 `docs/design.md`，以安装版实机验证为准。
 2. **Host**：状态存储、作用域合并、提示词注册、技能 mask/补充发现、MCP 静态过滤、管理路由。
-3. **Client**：管理页（提示词库 / 能力方案 / 作用域 / 指令来源 / 技能来源 / MCP / 回收站）、
+3. **Client**：管理页（人设档案 / 能力方案 / 作用域 / 指令来源 / 技能来源 / MCP / 回收站）、
    会话抽屉与保存前预览弹窗、
    中英文 locale、会话前选择。
 4. **测试**：`pnpm test` 单元测试（合并优先级、校验、原子写、面板草稿、技能分组、目录失效通知、

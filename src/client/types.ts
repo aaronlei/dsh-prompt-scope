@@ -140,7 +140,7 @@ export interface PromptPlacement {
 	suffix: { action: PersonaAction; body: string };
 }
 
-/** 提示词档案。 */
+/** 人设档案。 */
 export interface PromptProfile {
 	id: string;
 	name: string;

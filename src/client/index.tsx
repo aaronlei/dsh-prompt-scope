@@ -4,7 +4,7 @@
  * 注册五处 UI：
  *   1. `sidebar.panellist`（id `dsh-prompt-scope`）：主界面左侧栏入口，order 50 排在 MCP连接器之后；
  *   2. `main`（key `dsh-prompt-scope`）：点击左侧栏入口后在主内容区展示完整管理界面
- *      （概览 + 提示词库 / 能力方案 / 作用域 / 指令来源 / 技能来源 / MCP / 回收站 页签）；
+ *      （内容 / 分发 / 维护分组下的人设档案、能力方案、作用域、指令来源、技能来源、MCP、回收站）；
  *   3. `plugins.bundle.config`（key `dsh-prompt-scope`）：插件卡片列表摘要；卡片页只提示从左侧栏进入；
  *   4. `conversation.input.left`（id `dsh-prompt-scope`）：输入框工具条按钮，打开会话抽屉；
  *   5. `shell.overlay`（id `dsh-prompt-scope`）：会话抽屉本体（挂在 frame-wide floating layer，

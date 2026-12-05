@@ -161,7 +161,7 @@
 
 | 机制 | 源码 | 对应编号/常量 |
 |---|---|---|
-| 提示词档案段 `prompt-scope:profile` | `install()` 中 `PROFILE_SECTION` | 自有 order **3050**（`TOOL_COMPUTER_USE` 3000 与 `MCP_SERVERS` 3100 之间），不与一方段撞号 |
+| 档案独立段 `prompt-scope:profile` | `install()` 中 `PROFILE_SECTION` | 自有 order **3050**（`TOOL_COMPUTER_USE` 3000 与 `MCP_SERVERS` 3100 之间），不与一方段撞号 |
 | `system-prompt/assemble` 处理 | `install()` waterfall → `filterPresentation()` / `hiddenSection()` | 禁用 server 的 `mcp:<server>` / `mcp:<server>:tools` 段**置空而非删除**，保留名字让 DSH 发出撤回写入（`MCP_SERVERS` = 3100） |
 | 共享资源 server 名单过滤 | `filterPresentation()` → `filterMcpResourceSection()` | `mcp-resource-servers` 是共享段（同用 `MCP_SERVERS` = 3100），server 名在正文的 JSON 数组里；按会话禁用名单移除 server，名单为空时整段置空，保留段名以正确撤回已准入指令 |
 | `replace` 人设遮蔽 | `install()` 中 `syncPersonaShadow()`（由 `refresh()` 同步）+ `filterPresentation()` 兜底 | agent scope 同名空段遮蔽 `PERSONA_PREFIX_SECTION`（0）/ `PERSONA_SUFFIX_SECTION`（10200），去掉宿主 `complete` 标记；waterfall 对同名段置空兜住注册顺序差异 |

@@ -688,7 +688,7 @@ export class SessionRuntime {
 	/**
 	 * 配置变化后刷新全部派生注册。
 	 *
-	 * 用于技能来源设置变化，以及能力方案 / 作用域层 / 提示词档案的写入：这些都会改变
+	 * 用于技能来源设置变化，以及能力方案 / 作用域层 / 人设档案的写入：这些都会改变
 	 * 运行中会话的生效配置（未冻结会话实时合并），必须重算段注册、技能 mask 与 MCP restrict。
 	 * 同时清 OpenAI 扫描缓存，并通知浏览器端丢弃 `/` 菜单缓存。
 	 */
@@ -1134,7 +1134,7 @@ export class SessionRuntime {
 		}
 	}
 
-	/** 按 id 取未删除的提示词档案。 */
+	/** 按 id 取未删除的人设档案。 */
 	promptById(id: string): PromptRecord | undefined {
 		try {
 			const prompt = this.deps.store.getPrompt(id);

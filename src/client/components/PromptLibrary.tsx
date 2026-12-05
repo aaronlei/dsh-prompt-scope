@@ -1,5 +1,5 @@
 /**
- * 提示词库（设置页「提示词库」页签）。
+ * 人设档案（管理页「人设档案」页面）。
  *
  * 覆盖需求 FR-3 / FR-8：列表、搜索、新建、编辑、复制、软删除（回收站）、恢复、
  * 导入/导出 JSON、按档案预览最终提示词。所有数据来自 Host op，本地只保存表单草稿。
@@ -90,7 +90,7 @@ function importedPromptInput(value: unknown): { name: string; description: strin
 	};
 }
 
-/** 提示词库页签。 */
+/** 人设档案页面。 */
 export function PromptLibrary(props: { t: Translate }): ReactNode {
 	const { t } = props;
 	const [draft, setDraft] = useState<PromptDraft | null>(null);

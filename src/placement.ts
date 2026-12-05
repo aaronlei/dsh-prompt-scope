@@ -44,7 +44,7 @@ export interface ProfilePlacement {
 	body: string;
 }
 
-/** 一个提示词档案的三个定制位。 */
+/** 一个人设档案的三个定制位。 */
 export interface PromptPlacement {
 	prefix: PrefixPlacement;
 	profile: ProfilePlacement;

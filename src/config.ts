@@ -23,7 +23,7 @@ export interface Config {
 	 * 必须是绝对路径；相对路径在加载期报错。
 	 */
 	storageDir: string;
-	/** 提示词注入方式（无提示词档案时作为默认）。 */
+	/** 提示词注入方式（无人设档案时作为默认）。 */
 	promptMode: PromptMode;
 	/** 是否向模型暴露 `pscope_*` 管理工具（默认关闭，写操作需审批）。 */
 	exposeTools: boolean;

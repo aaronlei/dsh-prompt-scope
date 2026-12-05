@@ -277,7 +277,7 @@ export class PromptScopeStore {
 	}
 
 	/**
-	 * 迁移旧提示词档案（活动 + 回收站）：
+	 * 迁移旧人设档案（活动 + 回收站）：
 	 *   1. 旧注入方式 `replace` → `replace-both`；
 	 *   2. 缺失 `placement` 的档案按 `mode` + `body` 补齐三段配置。
 	 *
@@ -319,7 +319,7 @@ export class PromptScopeStore {
 	// ---------------------------------------------------------------- 提示词
 
 	/**
-	 * 列出提示词档案。
+	 * 列出人设档案。
 	 *
 	 * @param includeDeleted - 为 true 时把回收站中的提示词也并入结果（带 deletedAt）。
 	 */
@@ -335,14 +335,14 @@ export class PromptScopeStore {
 		return sortByUpdatedDesc(items);
 	}
 
-	/** 按 ID 读取提示词档案；不存在（或已在回收站）抛 not-found。 */
+	/** 按 ID 读取人设档案；不存在（或已在回收站）抛 not-found。 */
 	getPrompt(id: string): PromptProfile {
 		const item = this.getRecord(DIRS.prompts, assertSlug(id, "id"), isPromptProfile, "提示词");
 		if (item.deletedAt !== undefined) throw new StoreError("not-found", `提示词已在回收站：${id}`);
 		return item;
 	}
 
-	/** 新建提示词档案；ID 由名称生成并保证唯一。 */
+	/** 新建人设档案；ID 由名称生成并保证唯一。 */
 	createPrompt(input: PromptInput): PromptProfile {
 		this.assertWritable();
 		const clean = validatePromptInput(input);
@@ -363,7 +363,7 @@ export class PromptScopeStore {
 		return item;
 	}
 
-	/** 部分更新提示词档案；未提供的字段保持不变。 */
+	/** 部分更新人设档案；未提供的字段保持不变。 */
 	updatePrompt(id: string, patch: PromptPatch): PromptProfile {
 		this.assertWritable();
 		const current = this.getPrompt(id);
@@ -388,7 +388,7 @@ export class PromptScopeStore {
 		return item;
 	}
 
-	/** 复制提示词档案（名称追加 ` (copy)`，ID 重新分配）。 */
+	/** 复制人设档案（名称追加 ` (copy)`，ID 重新分配）。 */
 	duplicatePrompt(id: string): PromptProfile {
 		this.assertWritable();
 		const source = this.getPrompt(id);

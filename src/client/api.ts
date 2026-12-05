@@ -134,7 +134,7 @@ export async function overview(): Promise<ApiResult<OverviewInfo>> {
 	return result;
 }
 
-/** 提示词库。 */
+/** 人设档案。 */
 export const prompts = {
 	list(includeDeleted = false): Promise<ApiResult<{ items: PromptProfile[] }>> {
 		return postOp("prompt.list", includeDeleted ? { includeDeleted: true } : {});

@@ -3,7 +3,7 @@
  *
  * 数据来自 Host 按当前草稿的装配结果（`preview.prompt`），UI 不做本地推断：按装配顺序展示
  * 段落名、order、来源、字数与 token 估算，并给出渲染全文与一键复制。既可用于会话面板
- * （`sessionId` + 草稿 planId/overrides），也可用于提示词库（`promptId` / `append`）。
+ * （`sessionId` + 草稿 planId/overrides），也可用于人设档案（`promptId` / `append`）。
  *
  * @module dsh-prompt-scope/client/components/Preview
  */
@@ -23,7 +23,7 @@ export interface PreviewProps {
 	onClose: () => void;
 	/** 按会话预览（与 `promptId` 二选一）。 */
 	sessionId?: string;
-	/** 按提示词档案预览。 */
+	/** 按人设档案预览。 */
 	promptId?: string;
 	/** 额外追加的预览文本。 */
 	append?: string;

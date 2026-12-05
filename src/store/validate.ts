@@ -437,7 +437,7 @@ export function validateLayerSnapshot(value: unknown): LayerSnapshot {
 	};
 }
 
-/** 校验新建提示词档案的入参。新客户端传 placement；旧客户端传 body/mode。 */
+/** 校验新建人设档案的入参。新客户端传 placement；旧客户端传 body/mode。 */
 export function validatePromptInput(value: unknown): PromptInput {
 	const record = assertRecord(value, "prompt");
 	assertKnownKeys(record, ["name", "description", "body", "mode", "placement", "tags"], "prompt");
