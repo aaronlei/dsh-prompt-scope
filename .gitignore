@@ -5,3 +5,4 @@ lib/*.map
 pnpm-workspace.yaml
 .DS_Store
 /.playwright-cli/
+/.preview/
