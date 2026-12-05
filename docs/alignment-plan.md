@@ -1,7 +1,7 @@
 # 读取范围与能力边界（当前实现）
 
 > **目标**：DSH 能读到的 AGENTS.md / skills / MCP，插件都能看到并能管理；DSH 读不到的，插件默认也不读。
-> **MCP 例外**：插件不接入 MCP，只对宿主已注册的 server 做会话级过滤，并在只读页签里展示接入情况。
+> **MCP 例外**：插件不接入 MCP，只对宿主已注册的 server 做会话级过滤，并在只读页面里展示接入情况。
 
 ## 1. 判定标准
 
@@ -88,7 +88,7 @@ MCP 例外：无 rank，同一 scope 内重名直接报错。
 | 250 | `runtime` | 无磁盘目录（其他插件通过 `ctx.skills.registerProvider()` 进程内注册） | DSH |
 | 300 | `custom` | 预设行 `customSkillDirs`（含 `dsh-doc`） | DSH |
 | 400 | `user-dsh` | `$DSH_HOME/skills` | DSH |
-| 400 | `openai-custom` | `<本插件配置>/extraSkillRoots` + 设置页「自定义根」 | 本插件补充 |
+| 400 | `openai-custom` | `<本插件配置>/extraSkillRoots` + 「技能来源」页的「自定义根」 | 本插件补充 |
 | 500 | `user-agents` | `$DSH_AGENTS_HOME/skills`（默认 `~/.agents/skills`） | DSH |
 | 600 | `bundled` | 插件包内置 assets（如 `@deepseek-ai/dsh-skill-office`）+ 可选的 `$DSH_BUNDLED_SKILL_DIR` | DSH |
 
@@ -124,7 +124,7 @@ MCP 例外：无 rank，同一 scope 内重名直接报错。
 - 没有活跃会话时（配置页）按默认 Agent 预设的 scope 读取；解析根默认 `$DSH_HOME`，避免把
   `dsh web` 的启动目录当项目根。需要核查项目级来源时，能力方案编辑器可指定「项目级技能解析目录」。
 - 目录按来源分组：组顺序取自 `sourceRoots()` 的 rank，配置页组说明用同一张来源表的 `note`；
-  「技能来源」页按 rank 列出全部来源，当前有技能的来源高亮，可展开查看该来源的全部技能与真实路径。
+  「技能来源」页按 rank 列出全部来源，当前有技能的来源高亮，可点开浮层查看该来源的全部技能与真实路径。
 
 ### 3.2 AGENTS.md
 
@@ -136,7 +136,7 @@ MCP 例外：无 rank，同一 scope 内重名直接报错。
 
 ### 3.3 MCP
 
-- 插件卡片页的 MCP 页签**只读展示**宿主已接入的 server 与工具，数据来自 `catalog.mcp()`。
+- 管理页「MCP」页面**只读展示**宿主已接入的 server 与工具，数据来自 `catalog.mcp()`。
 - 会话面板对宿主已注册的 MCP 做会话级过滤：
   `tools.restrict({ deny })` 隐藏工具 schema，`tools.guard()` 兜底拒绝被禁工具的调用，
   `system-prompt/assemble` 将禁用 server 的 `mcp:<server>` / `mcp:<server>:tools` 段置空（保留名字以产生撤回写入）。

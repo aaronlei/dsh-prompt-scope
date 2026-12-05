@@ -29,9 +29,9 @@
 
 ```
 浏览器 Client (src/client/**)                 Host (src/**)
-  ├─ 插件卡片页：提示词库 / 能力方案 / 作用域 / 来源  ├─ 状态存储 (store) → $DSH_HOME/prompt-scope/
-  ├─ 会话按钮 + 浮层面板                        ├─ 作用域合并 → EffectiveConfig
-  └─ 预览页                                     ├─ scoped 运行时：agent scope 注册/过滤
+  ├─ 管理页：左侧分组导航 + 七个页面            ├─ 状态存储 (store) → $DSH_HOME/prompt-scope/
+  ├─ 会话按钮 + 右侧抽屉                        ├─ 作用域合并 → EffectiveConfig
+  └─ 预览 / 确认弹窗                            ├─ scoped 运行时：agent scope 注册/过滤
         │  POST /api/prompt-scope {op,args}     │   ├─ systemPrompt.section()
         └───────────────────────────────────────┤   ├─ skills.registerProvider() (mask)
                                                  │   ├─ systemPrompt.section() shadow (mcp:<server>)
@@ -407,7 +407,7 @@ HTTP 200 承载业务错误，400=非法请求，500=内部错误。所有 op �
 | 类别 | op | 参数 | 返回 |
 |---|---|---|---|
 | 探针 | `ping` | — | plugin/version/dataDir/locked/ops/agents（存活会话 id，供诊断） |
-| 概览 | `overview` | — | `{ dataDir, locked, promptMode, agents, bound, layers, orphaned, reconcile }`：`agents` 取自宿主注册表（活性，含 cwd）；`bound` 为其中已接管数量，与存活集合求交后计数；`layers` 中找不到对应会话的会话层带 `orphaned:true`，其 id 同时列在 `orphaned`；`reconcile` 为 `ok`/`unknown`（`unknown` 表示本次读不到会话清单，未做孤儿判定） |
+| 状态 | `overview` | — | `{ dataDir, locked, promptMode, agents, bound, layers, orphaned, reconcile }`：`agents` 取自宿主注册表（活性，含 cwd）；`bound` 为其中已接管数量，与存活集合求交后计数；`layers` 中找不到对应会话的会话层带 `orphaned:true`，其 id 同时列在 `orphaned`；`reconcile` 为 `ok`/`unknown`（`unknown` 表示本次读不到会话清单，未做孤儿判定） |
 | 提示词 | `prompt.list` | `{ includeDeleted? }` | `{ items: PromptProfile[] }` |
 | | `prompt.get` | `{ id }` | `{ item }` |
 | | `prompt.create` | `{ name, description?, placement, tags? }` | `{ item }` |
@@ -436,7 +436,7 @@ HTTP 200 承载业务错误，400=非法请求，500=内部错误。所有 op �
 | 回收站 | `trash.list` / `trash.restore` / `trash.delete` / `trash.clear` | — / `{ ref }` / `{ ref }` / — | items / item / `{ ref }` / ok：条目种类含 `prompt` / `plan` / `layer`；`layer` 条目恢复回 `layers/`；`trash.delete` 永久删除单条快照，其余条目保留 |
 | 数据 | `data.purge` | `{ confirm: 'DELETE' }` | `{ ok }` |
 
-写操作在前端二次确认（`window.confirm` 或自绘确认），Host 亦校验。
+写操作在前端二次确认（自绘确认弹窗，宿主同样校验）。
 
 ## 6. Client UI
 
@@ -444,14 +444,16 @@ HTTP 200 承载业务错误，400=非法请求，500=内部错误。所有 op �
 
 1. `sidebar.panellist`（id `dsh-prompt-scope`）：主界面左侧栏入口，注册图标组件；`label` 走 locale 动态求值，
    `order: 50` 排在插件(0)、自动化任务(10)、上下文洞察(20)、MCP连接器(40) 之后，「更多」之前。
-2. `main`（key `dsh-prompt-scope`）：与左侧栏 id 对应的主内容面板，展示**完整管理界面**——概览条 +
-   **提示词库 / 能力方案 / 作用域 / 指令来源 / 技能来源 / MCP / 回收站** 七页签。
+2. `main`（key `dsh-prompt-scope`）：与左侧栏 id 对应的主内容面板，展示**完整管理界面**。左侧是
+   按「内容 / 分发 / 维护」分组的导航——内容（提示词库、能力方案）、分发（作用域、指令来源、
+   技能来源、MCP）、维护（回收站）；右侧是当前页标题、说明与内容。侧栏底部常驻指标（配置层 /
+   已接管 / 待清理）与数据目录（可复制完整路径），页头显示磁盘可写状态与刷新入口。
    指令来源（`agentsRoots`）与技能来源（补充发现的根、来源可见性）分开成页：前者决定往提示词里补
    哪些指令文件，后者决定模型能看到哪些技能；两者共用同一套「追加路径列表」区块（`PathList`）。
-   指令来源页上半部分是一张按宿主读取顺序排列的来源表（`instructionSourceList()`：两条用户级根、
+   指令来源页上半部分是按宿主读取顺序排列的来源卡片列表（`instructionSourceList()`：两条用户级根、
    项目链与 `.local` 覆盖层、会话内动态补读、本插件补充目录），字段与技能来源同构——符号写法、
    真实路径或解析原因、存量探测、读取的文件名——但**不提供排除勾选**：宿主照样按自己的规则读，
-   本插件只能按文件做会话级减法（会话面板的 `AGENTS.md` 分区）。该表的编号是 1 起的**读取序号**，
+   本插件只能按文件做会话级减法（会话面板的 `AGENTS.md` 分区）。卡片的编号是 1 起的**读取序号**，
    既不是技能来源的 `rank`（100 起），也不是 system prompt 的「顺序值」（0 / 3050 / 10200）：
    宿主 `agent-instructions` 没有这两套编号，顺序只由发现遍历决定（见 `alignment-plan.md` §1.4）。
 
@@ -462,16 +464,18 @@ HTTP 200 承载业务错误，400=非法请求，500=内部错误。所有 op �
    `runtime/instruction-injection.ts: markInstructionDuplicates()`：按「真实路径（解析软链）」与
    「trim 后的内容」判重、靠前者赢，因此 `~/.dsh/AGENTS.md` 软链/复制到 `~/.agents/AGENTS.md`、
    或追加目录里放一份与宿主相同的文件时，模型只收到一份。返回的 `leader` / `mergedWith` 也用于面板：
-   同组文件**勾选联动**（`toggleLinkedInstruction()`），行尾「合并 N 份」可展开「实际下发」的那一份
-   与组内其它「不单独下发」的路径——本插件不改变宿主「只发一份」的事实，只把它解释清楚。
-3. `plugins.bundle.config`（key `dsh-prompt-scope`）：插件卡片列表摘要；卡片页仅提示从左侧栏进入，
-   不再承载页签（来源管理、提示词库等都在 `main` 面板里）。
+   同组文件**勾选联动**（`toggleLinkedInstruction()`），行尾「合并 N 份」可点开悬浮面板查看
+   「实际下发」的那一份与组内其它「不单独下发」的路径——本插件不改变宿主「只发一份」的事实，
+   只把它解释清楚。
+3. `plugins.bundle.config`（key `dsh-prompt-scope`）：插件卡片列表摘要与引导卡；卡片页提示从
+   左侧栏进入，不承载管理页面（来源管理、提示词库等都在 `main` 面板里）。
 
-   来源视图是一张表（`skillSourceRoots()`），按 rank 升序：每行给出 rank、标签、符号位置、
+   来源视图是卡片列表（`skillSourceRoots()`），按 rank 升序：每张卡片给出 rank、标签、符号位置、
    真实目录或解析原因、归属（DSH 扫描 / 本插件补充）、当前发现的技能数；当前有技能来自某个来源时
-   用主色（蓝）边框高亮整张卡片。每张卡片可展开查看该来源的全部技能及其真实路径（默认折叠），
-   顶部显示「已发现 N 个技能 / M 个来源」。`bundled` 由 `$DSH_BUNDLED_SKILL_DIR` 与各插件包内置
-   assets 组成，没有单一目录，按技能清单里的真实路径核对；解析不出来的来源给出原因而不是猜路径。
+   用主色边框高亮整张卡片。卡片可点开「该来源的技能」悬浮面板查看全部技能及其真实路径（不推挤
+   列表），页头右侧显示「已发现 N 个技能 / M 个来源」。`bundled` 由 `$DSH_BUNDLED_SKILL_DIR` 与
+   各插件包内置 assets 组成，没有单一目录，按技能清单里的真实路径核对；解析不出来的来源给出原因
+   而不是猜路径。
 
    rank 取自 DSH 源码：`skill-filesystem` 的 100/200/300/400/500、`dsh-skill` 的 `RUNTIME_RANK`=250
    与 `BUNDLED_SKILL_RANK`=600；本插件补充的 `openai-project`(150)、`openai-custom`(400) 插在
@@ -490,7 +494,7 @@ HTTP 200 承载业务错误，400=非法请求，500=内部错误。所有 op �
    「目标方案 + 三层**已保存**覆盖」预览（切换方案是整体选择，未保存的字段改动不参与预览，
    否则技能/MCP/AGENTS.md 会被旧改动覆盖、看起来像「切了方案却没反应」），点「预览提示词」
    按当前草稿预演保存后效果，满意才保存。
-   草稿与已保存配置有差异时，底栏「保存并应用」右侧显示常驻「已修改，尚未保存」标签，
+   草稿与已保存配置有差异时，底栏「保存到本会话」旁显示常驻「已修改，尚未保存」标签，
    且遮罩/右上角×/Esc 关闭均先弹「放弃未保存的修改？」确认（取消不关闭）；改动改回原值
    标签自动消失。「恢复默认」在既无 session 层又无未保存改动时禁用，点击后清除本会话配置
    并丢弃未保存草稿；确认文案按结果描述（「忘掉这个会话的设置，跟随工作区/全局配置或初始状态」），
@@ -504,13 +508,20 @@ HTTP 200 承载业务错误，400=非法请求，500=内部错误。所有 op �
 插件显示元数据：`locale/{zh,en}.json` 的 `meta.title/description` + `icon.svg`，
 由宿主 `plugin-inventory` 读取并本地化。
 
-UI 只用 baseline 模块：`react`、`@deepseek-ai/dsh-client-ui-primitives`（若需要则用原生元素降级）。
-样式用内联 style/CSS 字符串注入（factory 内），不依赖构建期 CSS 管线。中英文 locale 跟随
-`@deepseek-ai/dsh-client-locale`（`ctx.locale.register(NS, {zh,en})`）。所有文案走 `t()`。
+**界面结构**：管理页的附加信息（指令文件的「合并 N 份」、会话抽屉底部的「作用域层」、来源页的
+「读取规则」与「该来源的技能」）以锚定触发按钮的悬浮面板展示，不改变文档流高度；点击外部、
+按 Esc 或滚动到锚点外时收起。预览与二次确认使用原生 `<dialog>` + `showModal()`（浏览器 top
+layer），不受宿主容器 transform / overflow / z-index 影响；预览弹窗固定高度、正文内部滚动，
+展开段落不改变外框。页头在长列表滚动时吸顶；窄屏（≤980px）下侧栏折叠为顶部横向导航。
+
+UI 只用 baseline 的 `react` 与原生 HTML 元素（不引入 `@deepseek-ai/dsh-client-ui-primitives`
+等额外 UI 包）。样式用内联 style/CSS 字符串注入（factory 内），不依赖构建期 CSS 管线。
+中英文 locale 跟随 `@deepseek-ai/dsh-client-locale`（`ctx.locale.register(NS, {zh,en})`）。
+所有文案走 `t()`。
 
 **界面上的词各对应一个维度**（§4.1、§4.1.1），不混用：
 
-- 概览条只显示**已接管会话 N 个**（已接管必然在运行中，不需要再并列一个「运行中会话」）。
+- 侧栏指标只显示**已接管会话数**（已接管必然在运行中，不需要再并列一个「运行中会话」）。
 - 作用域列表的会话层徽标分两档：`bound` → 「已接管」（常规态）；`active && !bound` **持续超过
   3 秒** → 「运行中·未接管」（警示态）。阈值是必要的：宿主串行派发 `agent/created`，排在前面的
   监听器可能 await 落盘，正常窗口可达数百毫秒；只有跨过阈值仍未接管才说明装配失败。
@@ -520,24 +531,24 @@ UI 只用 baseline 模块：`react`、`@deepseek-ai/dsh-client-ui-primitives`（
 - 会话列表按 `updatedAt` **倒序**（后端按 `scope + key` 返回，排序在前端做）。会话行的时间列
   标注为「配置更新于 …」并附悬停说明：它是配置文件最后写入时间，不是会话最近对话时间，
   冻结后不再变化。
-- **会话层不提供行内编辑与清除**：唯一入口是点标题打开该会话，在「提示词与能力」浮层里改。
+- **会话层不提供行内编辑与清除**：唯一入口是点标题打开该会话，在「提示词与能力」抽屉里改。
   在作用域页里改会话配置既别扭（要先新建会话再跑回来），也看不到该会话的真实装配效果。
 - **已删除会话留下的会话层单独归组**：DSH 没有删除会话的事件，插件在 `overview` 时用
   `sessionQuery`（不可用时回退 `$DSH_HOME/sessions` 存档目录）对账，并把找不到对应会话的
-  会话层标为 `orphaned`。这些行不参与打开会话，收在「已删除的会话（N）」折叠区，可逐条或
-  批量清理（`session.prune`，软删除进回收站）。概览条显示待清理数量并可跳到作用域页签；
-  会话页签把正常计数与孤儿数分开显示（`+N`）。对账失败（`reconcile=unknown`）时不显示该分组，
-  宁可不清理也不误删。
+  会话层标为 `orphaned`。这些行不参与打开会话，通过「已删除的会话（N）」按钮打开清单弹窗，
+  可逐条或批量清理（`session.prune`，软删除进回收站）。侧栏「待清理」指标与作用域导航徽章
+  显示数量，点击跳到作用域页；会话页签把正常计数与孤儿数分开显示（`+N`）。
+  对账失败（`reconcile=unknown`）时不显示该分组，宁可不清理也不误删。
 - **跨 Home 防护**：`storageDir` 自定义到 `$DSH_HOME` 之外时，数据目录可能被多个 Home 共用，
-  无法确认会话层属于当前实例；`resolveSessionPresence()` 直接返回 `known:false`（概览
+  无法确认会话层属于当前实例；`resolveSessionPresence()` 直接返回 `known:false`（侧栏指标
   `reconcile=unknown`），不做孤儿判定与清理。
 - 「新增作用域层」只在工作区页签出现。会话层由插件建档，给入口只会生出无法保存的草稿。
 - **全局层只有一份**：缺省时页签中间给一个居中的「+」入口就地创建；已存在时行内提供编辑与
-  清除，清除后回到「+」入口。全局层按 key `global` 落盘，本来就不可能存在第二份，页签上不再
-  给「新增作用域层」，避免让人以为能建出第二份。编辑表单不再提供「作用域」下拉：作用域由
+  清除，清除后回到「+」入口。全局层按 key `global` 落盘，本来就不可能存在第二份，该页签不提供
+  「新增作用域层」入口，避免让人以为能建出第二份。编辑表单不提供「作用域」下拉：作用域由
   入口决定，避免「编辑全局」被切成「新建工作区」。
 - 会话面板：配置读写与技能/MCP 目录按 `active` 启用（目录读的是父 scope，不依赖接管）；
-  「预览真实装配」按 `bound` 启用；**编辑控件另按 `frozen` 禁用**，冻结时顶部横幅说明原因，
+  「预览真实装配」按 `bound` 启用；**编辑控件另按 `frozen` 禁用**，冻结时顶部提示条说明原因，
   保存与恢复默认一并置灰。
 
 ### 6.1 界面用词表

@@ -153,7 +153,7 @@ node scripts/acceptance/assembly-check.mjs   # 单独跑装配专项（17 项断
 
 | # | 验收条目 | 自动化 | 手动 | 当前状态（2026-11-25） |
 |---|---|---|---|---|
-| 1 | `dsh plugin --profile web add <包名>` 安装、重启，插件卡片管理界面与输入框按钮出现 | `plugin-add`、`boot`、`ping`、`client-bundle`（模块图含本插件并注入 locale） | 浏览器打开 `--serve` 打印的 URL：主界面左侧栏「提示词与能力作用域」（MCP连接器下方）打开完整管理界面（七个页签），插件卡片页只显示简介，输入框工具栏按钮可打开右侧会话抽屉 | 自动化 PASS（安装/装载/模块图）；UI 视觉手动待做 |
+| 1 | `dsh plugin --profile web add <包名>` 安装、重启，插件卡片与输入框按钮出现 | `plugin-add`、`boot`、`ping`、`client-bundle`（模块图含本插件并注入 locale） | 浏览器打开 `--serve` 打印的 URL：主界面左侧栏「提示词与能力作用域」（MCP连接器下方）打开完整管理界面（左侧「内容 / 分发 / 维护」分组导航，七个页面），插件卡片页只显示摘要与引导，输入框工具栏按钮可打开右侧会话抽屉 | 自动化 PASS（安装/装载/模块图）；UI 视觉手动待做 |
 | 2 | `--dump-config` 只多出本插件一行，无覆盖、无警告 | `dump-baseline` + `dump-delta` | — | PASS |
 | 3 | 新会话选能力方案 → 系统提示词含能力方案提示词，另一会话不含 | `real-assembly` + `assembly-check`（真实 `assemble` 两会话对比）、`real-session-api`、`layer-scope`、`preview-modes`、`pending-selection` | 真实模型请求下再核对 `system/message` 日志（见 §6.2） | PASS（装配级自动化）；含模型请求的端到端手动 |
 | 4 | 会话 A 禁用技能 → `skill` 目录无 X、调用被拒；B 不受影响 | `real-assembly` + `assembly-check`（A/B `modelInvocable/userInvocable`、`catalog.skills.enabled`）、`catalog` | UI 面板勾选后跑一次真实 `skill` 调用（见 §6.3） | PASS（装配级自动化）；UI 手动待做 |
@@ -165,7 +165,7 @@ node scripts/acceptance/assembly-check.mjs   # 单独跑装配专项（17 项断
 | 10 | 多会话并发修改互不串扰（10 次快速切换压测） | `session-isolation` | — | PASS |
 | 11 | 与官方 Agent 预设共存 | `real-assembly`、`layer-scope`、`session-isolation` | 切换 blank 会话的官方预设后核对本插件注册仍有效 | PASS（装配级）；官方预设切换 UI 手动 |
 | 12 | 保存/恢复会话能力后 `/` 菜单立即刷新 | `real-session-api`（`agent-preset/selected` 通知） | 浏览器里打开 `/` 菜单核对 | PASS（通知自动化）；菜单视觉手动 |
-| 13 | 技能来源设置 | `settings-sources`、`catalog` | 来源页展开核对技能与真实路径 | PASS（API 级）；UI 手动 |
+| 13 | 技能来源设置 | `settings-sources`、`catalog` | 来源页点开浮层核对技能与真实路径 | PASS（API 级）；UI 手动 |
 | 14 | MCP 取消保存生效 | `mcp-all-off`、`catalog.mcp` | 会话面板取消全部 server 后核对 | PASS（API 级）；UI 手动 |
 | 15 | 技能来源与分组（解析根、真实路径、分组顺序） | `catalog`（中性根、path 存在）、`test/skill-groups.test.mjs` | 配置页/会话面板分组与来源页对照 | PASS |
 
@@ -183,11 +183,11 @@ node scripts/acceptance/run.mjs --serve
 
 ### 6.2 真实会话的提示词注入（#3、#5）
 
-1. 在插件卡片页「提示词库」创建提示词档案（正文写入唯一标记，如 `QA-MARKER-<时间戳>`），
+1. 在管理页「提示词库」创建提示词档案（正文写入唯一标记，如 `QA-MARKER-<时间戳>`），
    保存为能力方案并绑定到会话 A 的 session 层。
 2. 新建会话 A，首条消息前选择该能力方案；发送一条消息。
 3. 检查会话 A 的 session 日志 `system/message` 含标记；会话 B（不选能力方案）不含。
-4. 使用「预览提示词」面板按当前草稿预演并比对段落顺序与来源。
+4. 在提示词行点「预览」打开预览弹窗，按当前草稿预演并比对段落顺序与来源。
 
 ### 6.3 技能过滤（#4）
 
@@ -267,7 +267,7 @@ node scripts/acceptance/run.mjs --serve
 ## 8. 已知限制与待办
 
 1. **真实模型请求与 UI 视觉仍为手动**（§6）：脚本用探针创建真实 Agent 验证装配与过滤，但不发起
-   模型请求，因此 `system/message` 的端到端核对、`skill` 工具真实调用被拒、浏览器里的设置页/面板
+   模型请求，因此 `system/message` 的端到端核对、`skill` 工具真实调用被拒、浏览器里的管理页/会话抽屉
    外观仍需按 §6 手动执行。
 2. **真实 MCP server 进程连接未覆盖**：`real-assembly` / `assembly-check` 用伪 MCP 插件模拟官方
    `mcp:<server>` 段与 `mcp__<server>__<raw>` 工具形状，验证的是过滤机制；真实 MCP server 的
@@ -302,6 +302,6 @@ rm -rf /tmp/dsh-prompt-scope-accept-*                     # 失败时保留的 a
 | 单元 | `test/openai-skills.test.mjs`：frontmatter 解析（单行/折叠/字面）、项目根向上扫描与 `.git` 停止、自定义根追加与去重、目录/平铺形态、非法技能跳过、`disable-model-invocation`/`user-invocable`、同名跨根按 rank、缓存与 reset |
 | 装配级 | `assembly-check.mjs` 的 probe 夹具挑选 `openai-*` 来源技能：会话 A 禁用后 `modelInvocable=false`、会话 B 仍为 true（环境无此类技能时自动跳过并标 PASS） |
 | API 级 | `catalog.skills` 返回 `openai-project` / `openai-custom` 来源技能；`sources` 来源表按 rank 升序覆盖全部出现来源；显式 `cwd` 原样回显；无会话时解析根为 `$DSH_HOME`；带 `path` 的技能指向真实文件；`enabled` 随会话层变化，`session.set` / `session.reset` 后目录缓存刷新（provider `invalidate()`） |
-| 手动 | 在 `~/.agents/skills` 放一个技能后重启实例：「技能来源」页 `user-agents` 卡片高亮并可展开看到该技能与真实路径；会话面板可勾选/取消，禁用后下一轮模型技能目录不再包含它 |
+| 手动 | 在 `~/.agents/skills` 放一个技能后重启实例：「技能来源」页 `user-agents` 卡片高亮并可点开浮层看到该技能与真实路径；会话面板可勾选/取消，禁用后下一轮模型技能目录不再包含它 |
 
 同名技能按 registry 的分层与 rank 裁决（近层赢；同层 rank 小者赢），来源标签以胜出者为准。
