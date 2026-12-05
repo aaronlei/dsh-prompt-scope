@@ -13,12 +13,18 @@ import { clonePlacement, defaultPlacement, placementFromLegacy, placementOf, pla
 import type { PromptPatch, PromptPlacement, PromptProfile, Translate } from "../types.ts";
 import {
 	Button,
+	CountChip,
 	ConfirmDialog,
 	EmptyState,
 	ErrorNotice,
 	Field,
+	Icon,
+	IconButton,
 	Loading,
+	SearchField,
 	TabPage,
+	Toast,
+	Toolbar,
 	TextInput,
 	callApi,
 	downloadJson,
@@ -97,6 +103,12 @@ export function PromptLibrary(props: { t: Translate }): ReactNode {
 	const [toast, showToast] = useToast();
 	const locked = useLocked();
 	const fileInput = useRef<HTMLInputElement | null>(null);
+
+	/** 打开新建草稿：工具栏与空状态共用一个入口。 */
+	const startCreate = (): void => {
+		setActionError(undefined);
+		setDraft({ name: "", description: "", placement: defaultPlacement(), tagsText: "" });
+	};
 
 	const load = useCallback(async (): Promise<{ prompts: PromptProfile[] }> => {
 		const list = await prompts.list(true);
@@ -205,29 +217,36 @@ export function PromptLibrary(props: { t: Translate }): ReactNode {
 
 	return (
 		<TabPage>
-			<div className="dps-rowWrap">
-				<TextInput
+			<Toolbar>
+				<SearchField
 					value={search}
 					onChange={setSearch}
 					placeholder={t("search.placeholder")}
-					className="dps-search"
+					clearLabel={t("search.clear")}
 				/>
-				<span className="dps-muted dps-grow">{t("prompt.count", { count: active.length })}</span>
+				<CountChip>{t("prompt.count", { count: search === "" ? active.length : filtered.length })}</CountChip>
+				<span className="dps-grow" />
 				<Button
 					variant="primary"
 					disabled={locked}
 					title={locked ? t("session.locked") : undefined}
-					onClick={() => {
-						setActionError(undefined);
-						setDraft({ name: "", description: "", placement: defaultPlacement(), tagsText: "" });
-					}}
+					onClick={startCreate}
 				>
+					<Icon name="plus" size={14} />
 					{t("prompt.new")}
 				</Button>
-				<Button onClick={() => fileInput.current?.click()} disabled={locked} title={locked ? t("session.locked") : undefined}>
+				<Button
+					onClick={() => fileInput.current?.click()}
+					disabled={locked}
+					title={locked ? t("session.locked") : t("prompt.importHint")}
+				>
+					<Icon name="import" size={14} />
 					{t("prompt.import")}
 				</Button>
-				<Button onClick={exportAll} disabled={active.length === 0}>{t("prompt.exportAll")}</Button>
+				<Button variant="ghost" onClick={exportAll} disabled={active.length === 0}>
+					<Icon name="export" size={14} />
+					{t("prompt.exportAll")}
+				</Button>
 				<input
 					ref={fileInput}
 					type="file"
@@ -239,8 +258,7 @@ export function PromptLibrary(props: { t: Translate }): ReactNode {
 						if (file !== undefined) void importFile(file);
 					}}
 				/>
-			</div>
-			<div className="dps-hint">{t("prompt.importHint")}</div>
+			</Toolbar>
 
 			{locked ? <div className="dps-notice dps-noticeWarn">{t("session.locked")}</div> : null}
 			{actionError === undefined ? null : <ErrorNotice message={actionError} />}
@@ -252,15 +270,23 @@ export function PromptLibrary(props: { t: Translate }): ReactNode {
 			)}
 
 			{draft === null ? null : (
-				<div className="dps-card">
+				<div className="dps-card dps-cardAccent">
 					<div className="dps-cardHead">
-						<h3 className="dps-cardTitle">{draft.id === undefined ? t("prompt.createTitle") : t("prompt.editTitle")}</h3>
+						<div className="dps-cardTitleWrap">
+							<h3 className="dps-cardTitle">{draft.id === undefined ? t("prompt.createTitle") : t("prompt.editTitle")}</h3>
+							<p className="dps-cardSub">{t("placement.sectionHint")}</p>
+						</div>
 						<div className="dps-cardActions">
 							<Button onClick={() => setDraft(null)} disabled={saving}>{t("cancel")}</Button>
 							<Button variant="primary" onClick={() => void saveDraft()} disabled={saving || locked}>
 								{saving ? t("saving") : t("save")}
 							</Button>
-							<Button onClick={exportSelected} disabled={draft.name.trim() === ""}>{t("prompt.export")}</Button>
+							<IconButton
+								icon="export"
+								label={t("prompt.export")}
+								onClick={exportSelected}
+								disabled={draft.name.trim() === ""}
+							/>
 						</div>
 					</div>
 					<div className="dps-cardBody dps-stack">
@@ -272,17 +298,17 @@ export function PromptLibrary(props: { t: Translate }): ReactNode {
 									placeholder={t("prompt.name")}
 								/>
 							</Field>
+							<Field label={t("prompt.description")}>
+								<TextInput
+									value={draft.description}
+									onChange={(description) => setDraft({ ...draft, description })}
+									placeholder={t("descriptionLabel")}
+								/>
+							</Field>
+							<Field label={t("prompt.tags")}>
+								<TextInput value={draft.tagsText} onChange={(tagsText) => setDraft({ ...draft, tagsText })} />
+							</Field>
 						</div>
-						<Field label={t("prompt.description")}>
-							<TextInput
-								value={draft.description}
-								onChange={(description) => setDraft({ ...draft, description })}
-								placeholder={t("descriptionLabel")}
-							/>
-						</Field>
-						<Field label={t("prompt.tags")}>
-							<TextInput value={draft.tagsText} onChange={(tagsText) => setDraft({ ...draft, tagsText })} />
-						</Field>
 						<Field label={t("placement.title")} hint={t("placement.sectionHint")}>
 							<PlacementEditor
 								placement={draft.placement}
@@ -297,29 +323,38 @@ export function PromptLibrary(props: { t: Translate }): ReactNode {
 
 			{state.loading ? <Loading t={t} /> : null}
 			{!state.loading && filtered.length === 0 ? (
-				<EmptyState title={t("prompt.empty")} hint={t("prompt.emptyHint")} />
+				<EmptyState
+					icon="prompt"
+					title={search === "" ? t("prompt.empty") : t("search.empty", { keyword: search })}
+					hint={search === "" ? t("prompt.emptyHint") : undefined}
+				>
+					{search === "" ? (
+						<Button variant="primary" disabled={locked} onClick={startCreate}>
+							<Icon name="plus" size={14} />
+							{t("prompt.new")}
+						</Button>
+					) : null}
+				</EmptyState>
 			) : null}
 			<ul className="dps-list">
 				{filtered.map((prompt) => (
-					<li key={prompt.id} className="dps-listItem">
+					<li key={prompt.id} className="dps-listItem dps-kindPrompt" title={prompt.id}>
 						<div className="dps-listMain">
-							<span className="dps-listName">{prompt.name}</span>
+							<div className="dps-listHeader">
+								<span className="dps-listName">{prompt.name}</span>
+								{prompt.tags.length === 0 ? null : (
+									<span className="dps-tags">
+										{prompt.tags.map((tag) => <span key={tag} className="dps-tag">{tag}</span>)}
+									</span>
+								)}
+							</div>
 							{prompt.description === "" ? null : <span className="dps-listDesc">{prompt.description}</span>}
 							<span className="dps-listMeta">
 								<span>{placementSummary(prompt, t)}</span>
 								<span>{t("updatedAt")} {formatTime(prompt.updatedAt, t)}</span>
-								<span className="dps-mono">{prompt.id}</span>
 							</span>
-							{prompt.tags.length === 0 ? null : (
-								<span className="dps-tags">
-									{prompt.tags.map((tag) => <span key={tag} className="dps-tag">{tag}</span>)}
-								</span>
-							)}
 						</div>
 						<div className="dps-listActions">
-							<Button size="small" onClick={() => setPreview({ id: prompt.id, name: prompt.name })}>
-								{t("prompt.preview")}
-							</Button>
 							<Button size="small" onClick={() => {
 								setActionError(undefined);
 								setDraft({
@@ -331,18 +366,28 @@ export function PromptLibrary(props: { t: Translate }): ReactNode {
 								});
 							}}
 							>
+								<Icon name="edit" size={13} />
 								{t("edit")}
 							</Button>
-							<Button size="small" disabled={locked} onClick={() => void duplicatePrompt(prompt.id)}>{t("duplicate")}</Button>
-							<Button size="small" onClick={() => exportOne(prompt)}>{t("prompt.export")}</Button>
-							<Button
-								size="small"
-								variant="danger"
+							<IconButton
+								icon="preview"
+								label={t("prompt.preview")}
+								onClick={() => setPreview({ id: prompt.id, name: prompt.name })}
+							/>
+							<IconButton
+								icon="copy"
+								label={t("duplicate")}
+								disabled={locked}
+								onClick={() => void duplicatePrompt(prompt.id)}
+							/>
+							<IconButton icon="export" label={t("prompt.export")} onClick={() => exportOne(prompt)} />
+							<IconButton
+								icon="trash"
+								label={t("delete")}
+								danger
 								disabled={locked}
 								onClick={() => setConfirm({ kind: "prompt", id: prompt.id, name: prompt.name })}
-							>
-								{t("delete")}
-							</Button>
+							/>
 						</div>
 					</li>
 				))}
@@ -369,7 +414,7 @@ export function PromptLibrary(props: { t: Translate }): ReactNode {
 				promptId={preview?.id}
 				subject={preview?.name}
 			/>
-			{toast === undefined ? null : <div className="dps-toast">{toast}</div>}
+			<Toast message={toast} />
 		</TabPage>
 	);
 }

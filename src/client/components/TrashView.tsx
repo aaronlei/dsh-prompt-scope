@@ -12,12 +12,18 @@ import type { ReactNode } from "react";
 import { trash } from "../api.ts";
 import type { TrashEntry, Translate } from "../types.ts";
 import {
+	Badge,
 	Button,
+	CountChip,
 	ConfirmDialog,
 	EmptyState,
 	ErrorNotice,
+	Icon,
+	IconButton,
 	Loading,
 	TabPage,
+	Toast,
+	Toolbar,
 	callApi,
 	failureText,
 	formatTime,
@@ -98,17 +104,19 @@ export function TrashView(props: { t: Translate }): ReactNode {
 
 	return (
 		<TabPage>
-			<div className="dps-rowWrap">
-				<span className="dps-muted dps-grow">{t("trash.count", { count: entries.length })}</span>
+			<Toolbar>
+				<CountChip>{t("trash.count", { count: entries.length })}</CountChip>
+				<span className="dps-grow" />
 				<Button
 					variant="danger"
 					size="small"
 					disabled={locked || entries.length === 0}
 					onClick={() => setConfirm({ kind: "all" })}
 				>
+					<Icon name="trash" size={13} />
 					{t("trash.clear")}
 				</Button>
-			</div>
+			</Toolbar>
 			<div className="dps-hint">{t("trash.hint")}</div>
 
 			{locked ? <div className="dps-notice dps-noticeWarn">{t("session.locked")}</div> : null}
@@ -122,21 +130,23 @@ export function TrashView(props: { t: Translate }): ReactNode {
 
 			{state.loading ? <Loading t={t} /> : null}
 			{!state.loading && entries.length === 0 ? (
-				<EmptyState title={t("trash.empty")} hint={t("trash.emptyHint")} />
+				<EmptyState icon="archive" title={t("trash.empty")} hint={t("trash.emptyHint")} />
 			) : null}
 			{entries.length === 0 ? null : (
 				<ul className="dps-list">
 					{entries.map((entry, index) => (
-						<li key={`${index}-${String(entry.id ?? entry.name ?? "")}`} className="dps-listItem">
+						<li key={`${index}-${String(entry.id ?? entry.name ?? "")}`} className="dps-listItem dps-kindTrash">
 							<div className="dps-listMain">
-								<span
-									className="dps-listName"
-									title={entry.kind === "layer" ? String(entry.name ?? entry.id ?? "") : undefined}
-								>
-									{trashDisplayName(t, entry)}
-								</span>
+								<div className="dps-listHeader">
+									<span
+										className="dps-listName"
+										title={entry.kind === "layer" ? String(entry.name ?? entry.id ?? "") : undefined}
+									>
+										{trashDisplayName(t, entry)}
+									</span>
+									<Badge>{trashKindLabel(t, entry.kind)}</Badge>
+								</div>
 								<span className="dps-listMeta">
-									{entry.kind === "layer" ? null : <span className="dps-mono">{trashKindLabel(t, entry.kind)}</span>}
 									<span>{t("trash.trashedAt", { time: formatTime(entry.deletedAt, t) })}</span>
 								</span>
 							</div>
@@ -147,17 +157,16 @@ export function TrashView(props: { t: Translate }): ReactNode {
 									disabled={locked || entry.ref === undefined}
 									title={entry.ref === undefined ? t("unknown") : undefined}
 								>
+									<Icon name="restore" size={13} />
 									{t("trash.restore")}
 								</Button>
-								<Button
-									size="small"
-									variant="danger"
+								<IconButton
+									icon="trash"
+									label={t("delete")}
+									danger
 									onClick={() => setConfirm({ kind: "entry", entry })}
 									disabled={locked || entry.ref === undefined}
-									title={entry.ref === undefined ? t("unknown") : undefined}
-								>
-									{t("delete")}
-								</Button>
+								/>
 							</div>
 						</li>
 					))}
@@ -183,7 +192,7 @@ export function TrashView(props: { t: Translate }): ReactNode {
 					else void removeOne(confirm.entry);
 				}}
 			/>
-			{toast === undefined ? null : <div className="dps-toast">{toast}</div>}
+			<Toast message={toast} />
 		</TabPage>
 	);
 }

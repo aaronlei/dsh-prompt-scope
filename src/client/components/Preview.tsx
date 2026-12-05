@@ -11,7 +11,7 @@ import { useCallback, useState } from "react";
 import type { ReactNode } from "react";
 import { previewPrompt } from "../api.ts";
 import type { PreviewResult, Translate } from "../types.ts";
-import { Button, ExpandButton, Loading, Modal, copyText, failureText, useAsync, useToast } from "./shared.tsx";
+import { Button, ExpandButton, Loading, Modal, Toast, copyText, failureText, useAsync, useToast } from "./shared.tsx";
 
 /** 预览弹窗 props。 */
 export interface PreviewProps {
@@ -154,9 +154,9 @@ export function Preview(props: PreviewProps): ReactNode {
 				{state.data === undefined ? null : (
 					<div className="dps-stack">
 						<div className="dps-previewMeta">
-							<span>{t("preview.summary", { count: state.data.sections.length, tokens: state.data.tokens })}</span>
-							<span>{t("preview.totalTokens", { tokens: state.data.tokens })}</span>
-							<span>{t("preview.totalChars", { chars: state.data.chars ?? state.data.totalChars ?? 0 })}</span>
+							<span className="dps-previewStat">{t("preview.summary", { count: state.data.sections.length, tokens: state.data.tokens })}</span>
+							<span className="dps-previewStat">{t("preview.totalTokens", { tokens: state.data.tokens })}</span>
+							<span className="dps-previewStat">{t("preview.totalChars", { chars: state.data.chars ?? state.data.totalChars ?? 0 })}</span>
 						</div>
 						<div>
 							<div className="dps-subTitleRow">
@@ -184,7 +184,7 @@ export function Preview(props: PreviewProps): ReactNode {
 						) : null}
 					</div>
 				)}
-				{toast === undefined ? null : <div className="dps-toast">{toast}</div>}
+				<Toast message={toast} />
 			</div>
 		</Modal>
 	);

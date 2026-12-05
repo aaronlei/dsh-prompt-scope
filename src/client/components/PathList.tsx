@@ -8,7 +8,7 @@
  */
 import type { ReactNode } from "react";
 import type { Translate } from "../types.ts";
-import { Button, EmptyState, ErrorNotice, TextInput } from "./shared.tsx";
+import { Badge, Button, EmptyState, ErrorNotice, Icon, IconButton, TextInput } from "./shared.tsx";
 
 /** 一个「追加路径列表」区块的文案定义（标题、说明与空状态都由调用方给）。 */
 export interface PathListSpec {
@@ -34,7 +34,12 @@ export function PathListSection(props: {
 	const { t, spec, values, locked, input } = props;
 	return (
 		<div className="dps-panelSection">
-			<h3 className="dps-panelSectionTitle">{spec.title}</h3>
+			<h3 className="dps-panelSectionTitle">
+				<span>
+					<span className="dps-sectionIcon"><Icon name="folder" size={15} /></span>
+					{spec.title}
+				</span>
+			</h3>
 			<div className="dps-hint">{spec.hint}</div>
 			{spec.deployment.length === 0 ? null : (
 				<div className="dps-stack">
@@ -42,23 +47,29 @@ export function PathListSection(props: {
 						<div key={`deploy:${path}`} className="dps-card">
 							<div className="dps-cardBody dps-rowWrap">
 								<span className="dps-mono">{path}</span>
-								<span className="dps-faint">{t("path.deploymentReadonly")}</span>
+								<span className="dps-grow" />
+								<Badge>{t("path.deploymentReadonly")}</Badge>
 							</div>
 						</div>
 					))}
 				</div>
 			)}
 			{values.length === 0 ? (
-				<EmptyState title={spec.empty} />
+				<EmptyState icon="folder" title={spec.empty} />
 			) : (
 				<div className="dps-stack">
 					{values.map((path, index) => (
 						<div key={`${path}:${String(index)}`} className="dps-card">
 							<div className="dps-cardBody dps-rowWrap">
 								<span className="dps-mono">{path}</span>
-								<Button size="small" variant="danger" disabled={locked} onClick={() => props.onRemove(index)}>
-									{t("path.remove")}
-								</Button>
+								<span className="dps-grow" />
+								<IconButton
+									icon="trash"
+									label={t("path.remove")}
+									danger
+									disabled={locked}
+									onClick={() => props.onRemove(index)}
+								/>
 							</div>
 						</div>
 					))}
@@ -71,8 +82,12 @@ export function PathListSection(props: {
 					onChange={input.onChange}
 					placeholder={spec.placeholder}
 					disabled={locked}
+					className="dps-grow"
 				/>
-				<Button disabled={locked} onClick={() => props.onAdd(input.value)}>{t("path.add")}</Button>
+				<Button disabled={locked} onClick={() => props.onAdd(input.value)}>
+					<Icon name="plus" size={14} />
+					{t("path.add")}
+				</Button>
 			</div>
 		</div>
 	);

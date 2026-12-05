@@ -25,15 +25,21 @@ import { SkillGroups } from "./SkillGroups.tsx";
 import {
 	Button,
 	Checkbox,
+	CountChip,
 	ConfirmDialog,
 	EmptyState,
 	ErrorNotice,
 	Field,
+	Icon,
+	IconButton,
 	Loading,
+	SearchField,
 	Select,
 	TabPage,
 	TextArea,
 	TextInput,
+	Toast,
+	Toolbar,
 	callApi,
 	failureText,
 	formatTime,
@@ -247,6 +253,12 @@ export function PlanEditor(props: { t: Translate }): ReactNode {
 	const [busy, setBusy] = useState(false);
 	const [toast, showToast] = useToast();
 
+	/** 打开新建草稿：工具栏与空状态共用一个入口。 */
+	const startCreate = (): void => {
+		setActionError(undefined);
+		setDraft(emptyDraft());
+	};
+
 	const load = useCallback(async (): Promise<PlanData> => {
 		const [planResult, promptResult, skillResult, mcpResult] = await Promise.all([
 			plans.list(),
@@ -345,26 +357,25 @@ export function PlanEditor(props: { t: Translate }): ReactNode {
 
 	return (
 		<TabPage>
-			<div className="dps-rowWrap">
-				<TextInput
+			<Toolbar>
+				<SearchField
 					value={search}
 					onChange={setSearch}
 					placeholder={t("search.placeholder")}
-					className="dps-search"
+					clearLabel={t("search.clear")}
 				/>
-				<span className="dps-muted dps-grow">{t("plan.count", { count: items.length })}</span>
+				<CountChip>{t("plan.count", { count: search === "" ? items.length : filtered.length })}</CountChip>
+				<span className="dps-grow" />
 				<Button
 					variant="primary"
 					disabled={locked}
 					title={locked ? t("session.locked") : undefined}
-					onClick={() => {
-						setActionError(undefined);
-						setDraft(emptyDraft());
-					}}
+					onClick={startCreate}
 				>
+					<Icon name="plus" size={14} />
 					{t("plan.new")}
 				</Button>
-			</div>
+			</Toolbar>
 
 			{locked ? <div className="dps-notice dps-noticeWarn">{t("session.locked")}</div> : null}
 			{actionError === undefined ? null : <ErrorNotice message={actionError} />}
@@ -376,9 +387,12 @@ export function PlanEditor(props: { t: Translate }): ReactNode {
 			)}
 
 			{draft === null ? null : (
-				<div className="dps-card">
+				<div className="dps-card dps-cardAccent">
 					<div className="dps-cardHead">
-						<h3 className="dps-cardTitle">{draft.id === undefined ? t("plan.createTitle") : t("plan.editTitle")}</h3>
+						<div className="dps-cardTitleWrap">
+							<h3 className="dps-cardTitle">{draft.id === undefined ? t("plan.createTitle") : t("plan.editTitle")}</h3>
+							<p className="dps-cardSub">{t("plan.skills")} · {t("plan.mcp")}</p>
+						</div>
 						<div className="dps-cardActions">
 							<Button onClick={() => setDraft(null)} disabled={saving}>{t("cancel")}</Button>
 							<Button variant="primary" onClick={() => void saveDraft()} disabled={saving || locked}>
@@ -412,7 +426,10 @@ export function PlanEditor(props: { t: Translate }): ReactNode {
 						</Field>
 
 						<div className="dps-subsection">
-							<h4 className="dps-subTitle">{t("plan.skills")}</h4>
+							<h4 className="dps-subTitle">
+								<span className="dps-sectionIcon"><Icon name="skill" size={14} /></span>
+								{t("plan.skills")}
+							</h4>
 							<Field label={t("plan.skillMode")} hint={t("plan.skillModeHint")}>
 								<Select
 									value={draft.skillMode}
@@ -456,7 +473,10 @@ export function PlanEditor(props: { t: Translate }): ReactNode {
 						</div>
 
 						<div className="dps-subsection">
-							<h4 className="dps-subTitle">{t("plan.mcp")}</h4>
+							<h4 className="dps-subTitle">
+								<span className="dps-sectionIcon"><Icon name="mcp" size={14} /></span>
+								{t("plan.mcp")}
+							</h4>
 							<div className="dps-hint">{t("plan.mcpHint")}</div>
 							{data?.mcpError === undefined ? null : <ErrorNotice message={data.mcpError} />}
 							{(data?.servers ?? []).length === 0 ? <div className="dps-muted">{t("plan.mcpEmpty")}</div> : null}
@@ -509,7 +529,18 @@ export function PlanEditor(props: { t: Translate }): ReactNode {
 
 			{state.loading ? <Loading t={t} /> : null}
 			{!state.loading && filtered.length === 0 ? (
-				<EmptyState title={t("plan.empty")} hint={t("plan.emptyHint")} />
+				<EmptyState
+					icon="plan"
+					title={search === "" ? t("plan.empty") : t("search.empty", { keyword: search })}
+					hint={search === "" ? t("plan.emptyHint") : undefined}
+				>
+					{search === "" ? (
+						<Button variant="primary" disabled={locked} onClick={startCreate}>
+							<Icon name="plus" size={14} />
+							{t("plan.new")}
+						</Button>
+					) : null}
+				</EmptyState>
 			) : null}
 			<ul className="dps-list">
 				{filtered.map((plan) => {
@@ -525,9 +556,16 @@ export function PlanEditor(props: { t: Translate }): ReactNode {
 							? t("plan.mcpDisabled", { count: disabledServerCount })
 							: t("stateDefault");
 					return (
-						<li key={plan.id} className="dps-listItem">
+						<li key={plan.id} className="dps-listItem dps-kindPlan" title={plan.id}>
 							<div className="dps-listMain">
-								<span className="dps-listName">{plan.name}</span>
+								<div className="dps-listHeader">
+									<span className="dps-listName">{plan.name}</span>
+									{tags.length === 0 ? null : (
+										<span className="dps-tags">
+											{tags.map((tag) => <span key={tag} className="dps-tag">{tag}</span>)}
+										</span>
+									)}
+								</div>
 								{plan.description === "" ? null : <span className="dps-listDesc">{plan.description}</span>}
 								<span className="dps-listMeta">
 									<span>{t("plan.prompt")}: {promptName}</span>
@@ -535,11 +573,6 @@ export function PlanEditor(props: { t: Translate }): ReactNode {
 									<span>{t("plan.mcp")}: {mcpCount}</span>
 									<span>{t("updatedAt")} {formatTime(plan.updatedAt, t)}</span>
 								</span>
-								{tags.length === 0 ? null : (
-									<span className="dps-tags">
-										{tags.map((tag) => <span key={tag} className="dps-tag">{tag}</span>)}
-									</span>
-								)}
 							</div>
 							<div className="dps-listActions">
 								<Button
@@ -549,23 +582,22 @@ export function PlanEditor(props: { t: Translate }): ReactNode {
 										setDraft(draftOf(plan, data?.skills ?? [], data?.servers ?? []));
 									}}
 								>
+									<Icon name="edit" size={13} />
 									{t("edit")}
 								</Button>
-								<Button
-									size="small"
+								<IconButton
+									icon="copy"
+									label={t("duplicate")}
 									disabled={locked}
 									onClick={() => void duplicatePlan(plan.id)}
-								>
-									{t("duplicate")}
-								</Button>
-								<Button
-									size="small"
-									variant="danger"
+								/>
+								<IconButton
+									icon="trash"
+									label={t("delete")}
+									danger
 									disabled={locked}
 									onClick={() => setConfirm({ id: plan.id, name: plan.name })}
-								>
-									{t("delete")}
-								</Button>
+								/>
 							</div>
 						</li>
 					);
@@ -585,7 +617,7 @@ export function PlanEditor(props: { t: Translate }): ReactNode {
 					if (confirm !== undefined) void deletePlan(confirm.id);
 				}}
 			/>
-			{toast === undefined ? null : <div className="dps-toast">{toast}</div>}
+			<Toast message={toast} />
 		</TabPage>
 	);
 }

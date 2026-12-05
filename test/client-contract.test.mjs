@@ -84,7 +84,8 @@ test("client 注册: 五处槽位与注册键声明齐全", () => {
 
 test("管理页签: 统一容器与七页签介绍", () => {
 	assert.match(sharedSource, /export function TabPage\(/, "缺少页签共用的容器组件");
-	assert.match(clientSource, /dps-tabIntro/, "页签下方未统一渲染介绍文案");
+	// 介绍文案从页签下方的灰色横条移到页头描述，仍由统一的 introKey 渲染。
+	assert.match(clientSource, /t\(activeTab\.introKey\)/, "页头未统一渲染当前页签的介绍文案");
 	assert.equal((clientSource.match(/introKey:\s*"/g) ?? []).length, 7, "并非七个页签都配置了介绍文案");
 	for (const key of ["tab.intro.prompts", "tab.intro.plans", "tab.intro.scopes", "agents.hint", "sources.hint", "mcp.hint", "tab.intro.trash"]) {
 		assert.ok(localeSource.includes(`"${key}"`), `缺少介绍文案：${key}`);
@@ -163,7 +164,7 @@ test("作用域列表: 标签切换、会话标题、紧凑行与分页", () => 
 	assert.doesNotMatch(scopeSource, /emptyDraftOfSession/, "会话行内建草稿的入口应已移除");
 	// 工作区/全局层仍需要编辑与清除；全局层只有一份，创建入口是居中的「+」。
 	assert.match(scopeSource, /\{t\("edit"\)\}/, "工作区/全局层的编辑按钮丢失");
-	assert.match(scopeSource, /\{t\("scope\.clear"\)\}/, "工作区/全局层的清除按钮丢失");
+	assert.match(scopeSource, /t\("scope\.clear"\)/, "工作区/全局层的清除按钮丢失");
 	assert.match(scopeSource, /dps-globalCreate/, "全局层缺省时缺少居中「+」创建入口");
 	assert.doesNotMatch(scopeSource, /activeScope === "session" \? null :/, "全局页签仍挂着「新增作用域层」按钮");
 
@@ -199,7 +200,8 @@ test("client 注册: 数据访问只走 postOp(/api/prompt-scope)", () => {
 test("styles: CSS 注入函数存在且模块体无副作用", () => {
 	assert.match(stylesSource, /export function injectStyles\(\)/, "缺少 injectStyles 导出");
 	assert.ok(stylesSource.includes("data-plugin-css"), "缺少样式标签幂等标识");
-	assert.ok(stylesSource.includes("var(--dsh-color-text, #"), "颜色未提供主题变量回退");
+	// 颜色必须经宿主主题变量并带回退；当前 DSH 用 --dsw-alias-* 语义层，旧版是 --dsh-color-*。
+	assert.match(stylesSource, /var\(--ds(?:h|w)-[a-z0-9-]+,\s*#[0-9a-f]{3,8}\)/, "颜色未提供主题变量回退");
 	assert.match(stylesSource, /\.dps-settings\s*\{[^}]*overflow-y:\s*auto/, "管理面板缺少纵向滚动容器");
 	assert.match(
 		stylesSource,

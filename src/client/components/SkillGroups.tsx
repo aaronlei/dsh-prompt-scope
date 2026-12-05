@@ -10,7 +10,7 @@
 import type { ReactNode } from "react";
 import { UNSOURCED_SKILL_GROUP, type SkillGroup } from "../skill-groups.ts";
 import type { Translate } from "../types.ts";
-import { Checkbox } from "./shared.tsx";
+import { Badge, Checkbox } from "./shared.tsx";
 
 /** 统计一组里已勾选的数量。 */
 function countChecked(group: SkillGroup, checkedOf: (name: string) => boolean): number {
@@ -56,14 +56,14 @@ export function SkillGroups(props: {
 										{group.rank === undefined
 											? group.source === UNSOURCED_SKILL_GROUP
 												? null
-												: <span className="dps-faint">{t("sources.rankUnknown")}</span>
-											: <span className="dps-faint">{t("sources.rank", { rank: group.rank })}</span>}
+												: <Badge>{t("sources.rankUnknown")}</Badge>
+											: <Badge tone="brand">{t("sources.rank", { rank: group.rank })}</Badge>}
 										<span className="dps-mono">{label}</span>
-										<span className="dps-faint">{t("skills.groupCount", { count: total })}</span>
+										<Badge>{t("skills.groupCount", { count: total })}</Badge>
 									</span>
 								)}
-								onChange={(next) => props.onToggleGroup(group, next)}
-							/>
+									onChange={(next) => props.onToggleGroup(group, next)}
+								/>
 							{props.showHints === true ? (
 								<div className="dps-skillGroupHint">
 									{group.hint ?? t("skills.groupUnknownHint", { source: label })}

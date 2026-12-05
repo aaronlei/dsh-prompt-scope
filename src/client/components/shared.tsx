@@ -6,11 +6,180 @@
  *
  * @module dsh-prompt-scope/client/components/shared
  */
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { errorText, getLockSnapshot, ping, subscribeLock } from "../api.ts";
 import type { ApiFailure, ApiResult } from "../api.ts";
 import type { Translate } from "../types.ts";
+
+/** 界面统一使用的线性图标名。 */
+export type IconName =
+	| "search"
+	| "plus"
+	| "refresh"
+	| "import"
+	| "export"
+	| "edit"
+	| "copy"
+	| "trash"
+	| "restore"
+	| "preview"
+	| "close"
+	| "chevron"
+	| "check"
+	| "alert"
+	| "info"
+	| "external"
+	| "prompt"
+	| "plan"
+	| "scope"
+	| "instruction"
+	| "skill"
+	| "mcp"
+	| "archive"
+	| "folder"
+	| "sparkle";
+
+/**
+ * 图标路径表：统一 16×16 线性风格，由 {@link Icon} 以 currentColor 描边。
+ *
+ * 全部内联，不引入图标库——client bundle 只允许 baseline 的 React 模块。
+ */
+const ICONS: Record<IconName, ReactNode> = {
+	search: (
+		<>
+			<circle cx="7" cy="7" r="4.1" />
+			<path d="M10.1 10.1 13.5 13.5" />
+		</>
+	),
+	plus: <path d="M8 3v10M3 8h10" />,
+	refresh: (
+		<>
+			<path d="M13 8a5 5 0 1 1-1.5-3.55" />
+			<path d="M12.8 2.4v3.2H9.6" />
+		</>
+	),
+	import: (
+		<>
+			<path d="M8 2.5v7.5M4.8 7 8 10.2 11.2 7" />
+			<path d="M3 12.5h10" />
+		</>
+	),
+	export: (
+		<>
+			<path d="M8 10.5V3M4.8 6.2 8 3l3.2 3.2" />
+			<path d="M3 12.5h10" />
+		</>
+	),
+	edit: <path d="M10.4 2.6a1.4 1.4 0 0 1 2 2L5 12H2.8v-2.2l7.6-7.2Z" />,
+	copy: (
+		<>
+			<rect x="5.5" y="5.5" width="8" height="8" rx="1.4" />
+			<path d="M10.5 5.5v-1a1.5 1.5 0 0 0-1.5-1.5H4a1.5 1.5 0 0 0-1.5 1.5v5A1.5 1.5 0 0 0 4 11h1" />
+		</>
+	),
+	trash: (
+		<>
+			<path d="M2.8 4.5h10.4M6.2 4.5V3h3.6v1.5M4 4.5l.7 8.2h6.6l.7-8.2" />
+			<path d="M6.6 7v3.2M9.4 7v3.2" />
+		</>
+	),
+	restore: (
+		<>
+			<path d="M3 8a5 5 0 1 0 1.5-3.55" />
+			<path d="M3.2 2.4v3.2h3.2" />
+		</>
+	),
+	preview: (
+		<>
+			<path d="M1.8 8S4.2 3.8 8 3.8 14.2 8 14.2 8 11.8 12.2 8 12.2 1.8 8 1.8 8Z" />
+			<circle cx="8" cy="8" r="1.9" />
+		</>
+	),
+	close: <path d="m4.2 4.2 7.6 7.6M11.8 4.2l-7.6 7.6" />,
+	chevron: <path d="m5.5 6.2 2.5 2.6 2.5-2.6" />,
+	check: <path d="m3.2 8.4 3 3 6.4-6.6" />,
+	alert: (
+		<>
+			<path d="M8 2.2 14.4 13H1.6L8 2.2Z" />
+			<path d="M8 6.2v3.2M8 11.4v.01" />
+		</>
+	),
+	info: (
+		<>
+			<circle cx="8" cy="8" r="5.8" />
+			<path d="M8 7.4v3.2M8 5.3v.01" />
+		</>
+	),
+	external: <path d="M9.5 2.8h3.7v3.7M13.2 2.8 7.4 8.6M12 9.6v2.9a1.2 1.2 0 0 1-1.2 1.2H3.5a1.2 1.2 0 0 1-1.2-1.2V4.9a1.2 1.2 0 0 1 1.2-1.2h2.9" />,
+	prompt: (
+		<>
+			<path d="M3 2.6h7.2A1.8 1.8 0 0 1 12 4.4v9H4.4A1.4 1.4 0 0 1 3 12V2.6Z" />
+			<path d="M5.2 5.4h4.4M5.2 8h4.4M5.2 10.6h2.6" />
+		</>
+	),
+	plan: (
+		<>
+			<path d="M8 1.8 14 5 8 8.2 2 5l6-3.2Z" />
+			<path d="M2 8.2 8 11.4l6-3.2M2 11.2 8 14.4l6-3.2" />
+		</>
+	),
+	scope: (
+		<>
+			<circle cx="8" cy="8" r="5.6" />
+			<circle cx="8" cy="8" r="2.2" />
+			<path d="M8 1v1.6M8 13.4V15M1 8h1.6M13.4 8H15" />
+		</>
+	),
+	instruction: (
+		<>
+			<path d="M3.4 2.4h6.2l3 3v8.2H3.4V2.4Z" />
+			<path d="M9.4 2.6v3.2h3.2M5.4 8.6h5M5.4 11h3.2" />
+		</>
+	),
+	skill: (
+		<>
+			<path d="M8 2.2 9.7 5.6l3.7.5-2.7 2.6.7 3.7L8 10.7l-3.4 1.7.7-3.7L2.6 6.1l3.7-.5L8 2.2Z" />
+		</>
+	),
+	mcp: (
+		<>
+			<rect x="2.4" y="2.4" width="4.4" height="4.4" rx="1" />
+			<rect x="9.2" y="2.4" width="4.4" height="4.4" rx="1" />
+			<rect x="2.4" y="9.2" width="4.4" height="4.4" rx="1" />
+			<rect x="9.2" y="9.2" width="4.4" height="4.4" rx="1" />
+		</>
+	),
+	archive: (
+		<>
+			<rect x="2.2" y="3" width="11.6" height="3.2" rx="0.9" />
+			<path d="M3.2 6.2v6.6h9.6V6.2M6.4 8.6h3.2" />
+		</>
+	),
+	folder: <path d="M2.2 4.2a1.2 1.2 0 0 1 1.2-1.2h2.6l1.2 1.4h4.6a1.2 1.2 0 0 1 1.2 1.2v5.8a1.2 1.2 0 0 1-1.2 1.2H3.4a1.2 1.2 0 0 1-1.2-1.2V4.2Z" />,
+	sparkle: <path d="M8 1.6 9.4 6.6 14.4 8 9.4 9.4 8 14.4 6.6 9.4 1.6 8l5-1.4L8 1.6Z" />,
+};
+
+/** 线性图标：颜色跟随 currentColor，尺寸默认 16。 */
+export function Icon(props: { name: IconName; size?: number; className?: string }): ReactNode {
+	const size = props.size ?? 16;
+	return (
+		<svg
+			width={size}
+			height={size}
+			viewBox="0 0 16 16"
+			fill="none"
+			stroke="currentColor"
+			strokeWidth="1.35"
+			strokeLinecap="round"
+			strokeLinejoin="round"
+			aria-hidden="true"
+			className={props.className === undefined ? "dps-ico" : `dps-ico ${props.className}`}
+		>
+			{ICONS[props.name]}
+		</svg>
+	);
+}
 
 /** 异步数据加载状态。 */
 export interface AsyncState<T> {
@@ -242,6 +411,233 @@ export function Button(props: {
 	);
 }
 
+/** 纯图标按钮：必须提供可读标签（title 同时作为提示与无障碍名）。 */
+export function IconButton(props: {
+	icon: IconName;
+	label: string;
+	onClick?: () => void;
+	disabled?: boolean;
+	/** 危险操作：hover 变红。 */
+	danger?: boolean;
+	/** 当前处于激活态（如展开）。 */
+	active?: boolean;
+	size?: number;
+}): ReactNode {
+	const classes = ["dps-iconBtn"];
+	if (props.danger === true) classes.push("dps-iconBtnDanger");
+	if (props.active === true) classes.push("dps-iconBtnActive");
+	return (
+		<button
+			type="button"
+			className={classes.join(" ")}
+			title={props.label}
+			aria-label={props.label}
+			disabled={props.disabled === true}
+			onClick={props.onClick}
+		>
+			<Icon name={props.icon} size={props.size ?? 16} />
+		</button>
+	);
+}
+
+/** 状态徽章；`tone` 决定语义配色。 */
+export function Badge(props: {
+	tone?: "default" | "ok" | "warn" | "danger" | "brand";
+	children: ReactNode;
+	title?: string;
+}): ReactNode {
+	const tone = props.tone ?? "default";
+	const toneClass = tone === "ok"
+		? " dps-badgeOn"
+		: tone === "warn"
+			? " dps-badgeWarn"
+			: tone === "danger"
+				? " dps-badgeDanger"
+				: tone === "brand"
+					? " dps-badgeBrand"
+					: "";
+	return <span className={`dps-badge${toneClass}`} title={props.title}>{props.children}</span>;
+}
+
+/** 工具栏：搜索、计数与页面级操作放在同一个亮色条里。 */
+export function Toolbar(props: { children: ReactNode }): ReactNode {
+	return <div className="dps-toolbar">{props.children}</div>;
+}
+
+/** 计数胶囊。 */
+export function CountChip(props: { children: ReactNode; title?: string }): ReactNode {
+	return <span className="dps-countChip" title={props.title}>{props.children}</span>;
+}
+
+/** 带放大镜与清除按钮的搜索框。 */
+export function SearchField(props: {
+	value: string;
+	onChange: (value: string) => void;
+	placeholder?: string;
+	label?: string;
+	clearLabel?: string;
+}): ReactNode {
+	return (
+		<div className="dps-searchField">
+			<span className="dps-searchIcon"><Icon name="search" size={14} /></span>
+			<input
+				type="search"
+				className="dps-searchInput"
+				value={props.value}
+				placeholder={props.placeholder}
+				aria-label={props.label ?? props.placeholder}
+				onChange={(event) => props.onChange(event.target.value)}
+			/>
+			{props.value === "" ? null : (
+				<button
+					type="button"
+					className="dps-searchClear"
+					aria-label={props.clearLabel ?? "clear"}
+					title={props.clearLabel ?? "clear"}
+					onClick={() => props.onChange("")}
+				>
+					<Icon name="close" size={11} />
+				</button>
+			)}
+		</div>
+	);
+}
+
+/** 轻量 toast 渲染：居中浮层，读屏会播报。 */
+export function Toast(props: { message: string | undefined }): ReactNode {
+	if (props.message === undefined) return null;
+	return (
+		<div className="dps-toast" role="status" aria-live="polite">
+			<Icon name="check" size={14} />
+			{props.message}
+		</div>
+	);
+}
+
+/**
+ * 附加信息浮层：触发按钮固定在原位，展开内容以 fixed 浮层覆盖在页面上。
+ *
+ * 不用原生 `<details>` 的原因：它会把下方内容整体推开，会话抽屉 / 长列表里
+ * 一次展开就造成明显跳动。浮层不改变文档流高度，点击外部、按 Esc、滚动或
+ * 改变窗口尺寸时自动收起；面板自身超长时内部滚动。
+ *
+ * @param props.label - 触发按钮文案（同时作为浮层无障碍名）。
+ * @param props.title - 浮层标题，缺省用 label。
+ * @param props.wide - 需要展示表格等宽内容时放宽面板。
+ * @param props.children - 浮层内容。
+ */
+export function Disclosure(props: {
+	label: string;
+	children: ReactNode;
+	title?: string;
+	wide?: boolean;
+	icon?: IconName;
+}): ReactNode {
+	const [open, setOpen] = useState(false);
+	const [position, setPosition] = useState<{ left: number; top: number } | undefined>(undefined);
+	const container = useRef<HTMLSpanElement>(null);
+	const button = useRef<HTMLButtonElement>(null);
+	const panel = useRef<HTMLDivElement>(null);
+
+	/**
+	 * 按触发按钮的视口位置重算浮层坐标：下方放得下就向下，否则向上；左右夹在视口内。
+	 *
+	 * 滚动时只重新定位、不收起：点击底部按钮往往伴随一次自动滚动，
+	 * 若把滚动当作收起信号，浮层会在打开瞬间被自己的定位滚动关掉。
+	 */
+	const place = useCallback((): void => {
+		const trigger = button.current;
+		const layer = panel.current;
+		if (trigger === null || layer === null) return;
+		const triggerRect = trigger.getBoundingClientRect();
+		const layerRect = layer.getBoundingClientRect();
+		const gap = 6;
+		const margin = 8;
+		// 触发按钮滚出视口后浮层失去锚点，直接收起。
+		if (triggerRect.bottom < 0 || triggerRect.top > window.innerHeight) {
+			setOpen(false);
+			return;
+		}
+		const below = window.innerHeight - triggerRect.bottom;
+		const top = Math.min(
+			Math.max(margin, below >= layerRect.height + gap + margin
+				? triggerRect.bottom + gap
+				: triggerRect.top - layerRect.height - gap),
+			Math.max(margin, window.innerHeight - layerRect.height - margin),
+		);
+		const left = Math.min(
+			Math.max(margin, triggerRect.left),
+			Math.max(margin, window.innerWidth - layerRect.width - margin),
+		);
+		setPosition({ left, top });
+	}, []);
+
+	// 打开后按触发按钮的位置定位：下方放得下就向下，否则向上；左右夹在视口内。
+	useLayoutEffect(() => {
+		if (!open) {
+			setPosition(undefined);
+			return;
+		}
+		place();
+	}, [open, place]);
+
+	// 点击外部 / Esc / 任意滚动 / 改变窗口尺寸：收起浮层。
+	useEffect(() => {
+		if (!open) return;
+		const onPointerDown = (event: MouseEvent): void => {
+			if (container.current !== null && !container.current.contains(event.target as Node)) setOpen(false);
+		};
+		const onKeyDown = (event: KeyboardEvent): void => {
+			if (event.key !== "Escape") return;
+			event.preventDefault();
+			event.stopImmediatePropagation();
+			setOpen(false);
+		};
+		const onScroll = (): void => place();
+		const onResize = (): void => place();
+		document.addEventListener("mousedown", onPointerDown);
+		document.addEventListener("keydown", onKeyDown, true);
+		window.addEventListener("scroll", onScroll, true);
+		window.addEventListener("resize", onResize);
+		return () => {
+			document.removeEventListener("mousedown", onPointerDown);
+			document.removeEventListener("keydown", onKeyDown, true);
+			window.removeEventListener("scroll", onScroll, true);
+			window.removeEventListener("resize", onResize);
+		};
+	}, [open, place]);
+
+	return (
+		<span className="dps-disclosure" ref={container}>
+			<button
+				ref={button}
+				type="button"
+				className="dps-disclosureBtn"
+				aria-expanded={open}
+				aria-haspopup="dialog"
+				title={props.label}
+				onClick={() => setOpen(!open)}
+			>
+				{props.icon === undefined ? null : <Icon name={props.icon} size={12} />}
+				<span>{props.label}</span>
+				<Icon name="chevron" size={11} className={open ? "dps-chevronOpen" : undefined} />
+			</button>
+			{open ? (
+				<div
+					ref={panel}
+					className={props.wide === true ? "dps-disclosurePanel dps-disclosureWide" : "dps-disclosurePanel"}
+					style={position === undefined ? { visibility: "hidden" } : position}
+					role="dialog"
+					aria-label={props.title ?? props.label}
+				>
+					<div className="dps-disclosureTitle">{props.title ?? props.label}</div>
+					<div className="dps-disclosureBody">{props.children}</div>
+				</div>
+			) : null}
+		</span>
+	);
+}
+
 /**
  * 区块的展开/收起按钮：`▸ 展开` / `▾ 收起`（`all` 时换成「全部」文案）。
  *
@@ -262,7 +658,8 @@ export function ExpandButton(props: {
 		: (props.open ? props.t("preview.collapse") : props.t("preview.expand"));
 	return (
 		<Button size={props.size ?? "small"} onClick={props.onToggle} title={props.title}>
-			{`${props.open ? "▾" : "▸"} ${label}`}
+			<Icon name="chevron" size={12} className={props.open ? "dps-chevronOpen" : undefined} />
+			{label}
 		</Button>
 	);
 }
@@ -375,7 +772,12 @@ export function TabPage(props: { children: ReactNode }): ReactNode {
 
 /** 简单加载提示。 */
 export function Loading(props: { t: Translate }): ReactNode {
-	return <div className="dps-empty">{props.t("loading")}</div>;
+	return (
+		<div className="dps-empty" role="status">
+			<span className="dps-emptyIcon"><Icon name="refresh" size={18} className="dps-spin" /></span>
+			<span className="dps-emptyTitle">{props.t("loading")}</span>
+		</div>
+	);
 }
 
 /** 错误提示。 */
@@ -383,12 +785,19 @@ export function ErrorNotice(props: { message: string }): ReactNode {
 	return <div className="dps-error" role="alert">{props.message}</div>;
 }
 
-/** 空状态。 */
-export function EmptyState(props: { title: string; hint?: string }): ReactNode {
+/** 空状态；`children` 放主行动按钮，避免空页面只能看到说明。 */
+export function EmptyState(props: {
+	title: string;
+	hint?: string;
+	icon?: IconName;
+	children?: ReactNode;
+}): ReactNode {
 	return (
 		<div className="dps-empty">
-			{props.title}
+			<span className="dps-emptyIcon"><Icon name={props.icon ?? "sparkle"} size={19} /></span>
+			<span className="dps-emptyTitle">{props.title}</span>
 			{props.hint === undefined ? null : <span className="dps-emptyHint">{props.hint}</span>}
+			{props.children === undefined ? null : <div className="dps-emptyActions">{props.children}</div>}
 		</div>
 	);
 }
@@ -407,37 +816,61 @@ export function Modal(props: {
 	footer?: ReactNode;
 	/** 附加到面板上的类名（如 `dps-modalPreview` 给长文本预览统一放宽面板）。 */
 	className?: string;
+	/** 标题下的补充说明（来源、数量等）。 */
+	subtitle?: string;
 }): ReactNode {
 	const { open, onClose } = props;
+	const dialog = useRef<HTMLDialogElement>(null);
+
+	// 用原生 <dialog> + showModal()：弹窗进入浏览器 top layer，不受宿主容器
+	// 的 transform / overflow / z-index 影响（这些会把 fixed 定位限制在祖先内）。
 	useEffect(() => {
-		if (!open) return;
-		const onKeyDown = (event: KeyboardEvent): void => {
-			if (event.key === "Escape") onClose();
+		const element = dialog.current;
+		if (!open || element === null) return;
+		if (!element.open) {
+			try {
+				element.showModal();
+			}
+			catch {
+				// 不支持 showModal 的旧环境退化为普通 open 属性。
+				element.setAttribute("open", "");
+			}
+		}
+		return () => {
+			if (element.open) element.close();
 		};
-		document.addEventListener("keydown", onKeyDown);
-		return () => document.removeEventListener("keydown", onKeyDown);
-	}, [open, onClose]);
+	}, [open]);
+
 	if (!open) return null;
 	const panelClass = props.className === undefined ? "dps-modal" : `dps-modal ${props.className}`;
 	return (
-		<div
-			className="dps-modalBackdrop"
-			role="presentation"
+		<dialog
+			ref={dialog}
+			className="dps-dialog"
+			aria-label={props.title}
+			onCancel={(event) => {
+				event.preventDefault();
+				onClose();
+			}}
 			onMouseDown={(event) => {
+				// 点击 ::backdrop 时 target 是 dialog 本身（点面板内部是子元素）。
 				if (event.target === event.currentTarget) onClose();
 			}}
 		>
 			<div className={panelClass} role="dialog" aria-modal="true" aria-label={props.title}>
 				<div className="dps-modalHead">
-					<h3 className="dps-modalTitle">{props.title}</h3>
+					<div className="dps-modalTitleWrap">
+						<h3 className="dps-modalTitle">{props.title}</h3>
+						{props.subtitle === undefined ? null : <p className="dps-modalSub">{props.subtitle}</p>}
+					</div>
 					<button type="button" className="dps-closeIcon" aria-label={props.title} onClick={onClose}>
-						×
+						<Icon name="close" size={14} />
 					</button>
 				</div>
 				<div className="dps-modalBody">{props.children}</div>
 				{props.footer === undefined ? null : <div className="dps-modalFooter">{props.footer}</div>}
 			</div>
-		</div>
+		</dialog>
 	);
 }
 

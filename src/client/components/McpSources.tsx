@@ -9,7 +9,7 @@ import { useCallback } from "react";
 import type { ReactNode } from "react";
 import { catalog } from "../api.ts";
 import type { McpCatalogInfo, Translate } from "../types.ts";
-import { Button, EmptyState, ErrorNotice, Loading, TabPage, failureText, useAsync } from "./shared.tsx";
+import { Badge, Button, EmptyState, ErrorNotice, Icon, Loading, TabPage, failureText, useAsync } from "./shared.tsx";
 
 /** MCP 页签。 */
 export function McpSources(props: { t: Translate }): ReactNode {
@@ -34,27 +34,39 @@ export function McpSources(props: { t: Translate }): ReactNode {
 			{state.data === undefined ? null : (
 				<>
 					<div className="dps-panelSection">
-						<h3 className="dps-panelSectionTitle">{t("mcp.hostServers")}</h3>
+						<h3 className="dps-panelSectionTitle">
+							<span>
+								<span className="dps-sectionIcon"><Icon name="mcp" size={15} /></span>
+								{t("mcp.hostServers")}
+							</span>
+							<span className="dps-sectionCount">
+								{t("mcp.toolCount", {
+									count: state.data.servers.reduce((total, server) => total + server.tools.length, 0),
+								})}
+							</span>
+						</h3>
 						<div className="dps-hint">{t("mcp.hostServersHint")}</div>
 						{state.data.servers.length === 0 ? (
-							<EmptyState title={t("plan.mcpEmpty")} />
+							<EmptyState icon="mcp" title={t("plan.mcpEmpty")} />
 						) : (
-							<div className="dps-stack">
+							<div className="dps-list">
 								{state.data.servers.map((server) => (
-									<div key={server.name} className="dps-card">
-										<div className="dps-cardBody dps-stack">
-											<div className="dps-rowWrap">
-												<span className="dps-mono">{server.name}</span>
-												<span className="dps-faint">
-													{t("mcp.toolCount", { count: server.tools.length })}
-												</span>
-											</div>
-											{server.tools.length === 0 ? null : (
-												<div className="dps-faint dps-mono">
-													{server.tools.map((tool) => tool.publicName ?? tool.name).join(" · ")}
-												</div>
-											)}
+									<div key={server.name} className="dps-listItem dps-listItemStack dps-kindMcp">
+										<div className="dps-listHeader">
+											<span className="dps-listName dps-mono">{server.name}</span>
+											<Badge tone={server.tools.length > 0 ? "ok" : "default"}>
+												{t("mcp.toolCount", { count: server.tools.length })}
+											</Badge>
 										</div>
+										{server.tools.length === 0 ? null : (
+											<div className="dps-tags">
+												{server.tools.map((tool) => (
+													<span key={tool.name} className="dps-tag dps-mono" title={tool.name}>
+														{tool.publicName ?? tool.name}
+													</span>
+												))}
+											</div>
+										)}
 									</div>
 								))}
 							</div>

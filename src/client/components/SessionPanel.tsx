@@ -30,16 +30,21 @@ import { InstructionPreview } from "./InstructionPreview.tsx";
 import { Preview } from "./Preview.tsx";
 import { SkillGroups } from "./SkillGroups.tsx";
 import {
+	Badge,
 	Button,
 	Checkbox,
 	ConfirmDialog,
+	Disclosure,
 	EmptyState,
 	ErrorNotice,
 	Field,
+	Icon,
+	IconButton,
 	Loading,
 	Select,
 	TextArea,
 	TextInput,
+	Toast,
 	callApi,
 	failureText,
 	formatTime,
@@ -118,9 +123,9 @@ function InstructionFileGroup(props: {
 						<span className="dps-skillGroupTitle">
 							{group.step === undefined
 								? null
-								: <span className="dps-faint">{t("agents.step", { step: group.step })}</span>}
+								: <Badge tone="brand">{t("agents.step", { step: group.step })}</Badge>}
 							<span className="dps-mono">{label}</span>
-							<span className="dps-faint">{t("skills.groupCount", { count: total })}</span>
+							<Badge>{t("skills.groupCount", { count: total })}</Badge>
 						</span>
 					)}
 					onChange={(next) => props.onToggleGroup(group, next)}
@@ -142,24 +147,22 @@ function InstructionFileGroup(props: {
 								onChange={(next) => props.onToggle(file.displayPath, next)}
 							/>
 							{mergedPaths.length === 0 ? null : (
-								<details className="dps-details">
-									<summary className="dps-summary">
-										{t("session.agentsMdMerged", { count: mergedPaths.length })}
-									</summary>
-									<div className="dps-detailsBody dps-stack">
-										<div className="dps-faint">{t("session.agentsMdMergedHint")}</div>
-										<div className="dps-faint">
-											{t("session.agentsMdMergedLeader", { path: file.mergeLeader ?? "" })}
-										</div>
-										{mergedPaths
-											.filter((path) => path !== file.mergeLeader)
-											.map((path) => (
-												<div key={path} className="dps-faint">
-													{t("session.agentsMdMergedSkipped", { path })}
-												</div>
-											))}
+								<Disclosure
+									label={t("session.agentsMdMerged", { count: mergedPaths.length })}
+									title={t("session.agentsMdMerged", { count: mergedPaths.length })}
+								>
+									<div className="dps-hint">{t("session.agentsMdMergedHint")}</div>
+									<div className="dps-mono">
+										{t("session.agentsMdMergedLeader", { path: file.mergeLeader ?? "" })}
 									</div>
-								</details>
+									{mergedPaths
+										.filter((path) => path !== file.mergeLeader)
+										.map((path) => (
+											<div key={path} className="dps-faint">
+												{t("session.agentsMdMergedSkipped", { path })}
+											</div>
+										))}
+								</Disclosure>
 							)}
 						</div>
 					);
@@ -384,8 +387,14 @@ function SessionPanelBody(props: { t: Translate; sessionId: string; onClose: () 
 		>
 			<aside className="dps-drawer dps-root" role="dialog" aria-modal="true" aria-label={t("session.panelTitle")}>
 				<div className="dps-drawerHead">
-					<h2 className="dps-drawerTitle">{t("session.panelTitle")}</h2>
-					<button type="button" className="dps-closeIcon" aria-label={t("close")} onClick={requestClose}>×</button>
+					<div className="dps-drawerTitleWrap">
+						<span className="dps-drawerTitleMark"><Icon name="scope" size={16} /></span>
+						<div>
+							<h2 className="dps-drawerTitle">{t("session.panelTitle")}</h2>
+							<p className="dps-drawerSub">{t("session.tooltip")}</p>
+						</div>
+					</div>
+					<IconButton icon="close" label={t("close")} onClick={requestClose} />
 				</div>
 
 				<div className="dps-drawerBody">
@@ -401,12 +410,32 @@ function SessionPanelBody(props: { t: Translate; sessionId: string; onClose: () 
 
 					{draft === undefined || data === undefined ? null : (
 						<>
-							<div className="dps-notice">
-								<div><strong>{t("session.effective")}</strong></div>
-								<div>{t("session.profile")}: {profileName}</div>
-								<div>{t("session.promptMode")}: {t(modeLabelKey(data.state.effective?.promptMode))}</div>
-								<div>{t("session.sourcePlan")}: {sourcePlanName}</div>
-								<div className="dps-faint">
+							<div className="dps-summaryCard">
+								<div className="dps-summaryGrid">
+									<div className="dps-summaryItem">
+										<span className="dps-summaryLabel">{t("session.profile")}</span>
+										<span className="dps-summaryValue">{profileName}</span>
+									</div>
+									<div className="dps-summaryItem">
+										<span className="dps-summaryLabel">{t("session.promptMode")}</span>
+										<span className="dps-summaryValue">{t(modeLabelKey(data.state.effective?.promptMode))}</span>
+									</div>
+									<div className="dps-summaryItem">
+										<span className="dps-summaryLabel">{t("session.sourcePlan")}</span>
+										<span className="dps-summaryValue">{sourcePlanName}</span>
+									</div>
+									<div className="dps-summaryItem">
+										<span className="dps-summaryLabel">{t("session.effective")}</span>
+										<span className="dps-summaryValue">
+											<Badge tone={frozen ? "warn" : dirty ? "brand" : "ok"}>
+												{frozen
+													? t("session.frozenShort")
+													: dirty ? t("session.dirtyShort") : t("session.nextTurnShort")}
+											</Badge>
+										</span>
+									</div>
+								</div>
+								<div className="dps-summaryHint">
 									{frozen
 										? t("session.frozenEffective")
 										: dirty ? t("session.dirtyHint") : t("session.nextTurn")}
@@ -423,7 +452,9 @@ function SessionPanelBody(props: { t: Translate; sessionId: string; onClose: () 
 							{frozen ? <div className="dps-notice">{t("session.frozen")}</div> : null}
 
 							<div className="dps-panelSection">
-								<h3 className="dps-panelSectionTitle">{t("session.plan")}</h3>
+								<h3 className="dps-panelSectionTitle">
+									<span><span className="dps-sectionIcon"><Icon name="plan" size={14} /></span>{t("session.plan")}</span>
+								</h3>
 								<Select
 									value={draft.planId}
 									disabled={frozen}
@@ -456,7 +487,9 @@ function SessionPanelBody(props: { t: Translate; sessionId: string; onClose: () 
 							</div>
 
 							<div className="dps-panelSection">
-								<h3 className="dps-panelSectionTitle">{t("session.promptAppend")}</h3>
+								<h3 className="dps-panelSectionTitle">
+									<span><span className="dps-sectionIcon"><Icon name="prompt" size={14} /></span>{t("session.promptAppend")}</span>
+								</h3>
 								<TextArea
 									value={draft.promptAppend}
 									disabled={configLocked}
@@ -473,7 +506,9 @@ function SessionPanelBody(props: { t: Translate; sessionId: string; onClose: () 
 							{active ? (
 								<>
 									<div className="dps-panelSection">
-										<h3 className="dps-panelSectionTitle">{t("session.skills")}</h3>
+										<h3 className="dps-panelSectionTitle">
+											<span><span className="dps-sectionIcon"><Icon name="skill" size={14} /></span>{t("session.skills")}</span>
+										</h3>
 										<div className="dps-hint">{t("session.skillsHint")}</div>
 										{data.skillsError === undefined ? null : <ErrorNotice message={data.skillsError} />}
 										<SkillGroups
@@ -496,7 +531,9 @@ function SessionPanelBody(props: { t: Translate; sessionId: string; onClose: () 
 									</div>
 
 									<div className="dps-panelSection">
-										<h3 className="dps-panelSectionTitle">{t("session.agentsMd")}</h3>
+										<h3 className="dps-panelSectionTitle">
+											<span><span className="dps-sectionIcon"><Icon name="instruction" size={14} /></span>{t("session.agentsMd")}</span>
+										</h3>
 										<div className="dps-hint">{t("session.agentsMdHint")}</div>
 										{data.instructionFiles.length === 0 ? <EmptyState title={t("empty")} /> : (
 											<div className="dps-skillGroups">
@@ -530,7 +567,9 @@ function SessionPanelBody(props: { t: Translate; sessionId: string; onClose: () 
 									</div>
 
 									<div className="dps-panelSection">
-										<h3 className="dps-panelSectionTitle">{t("session.mcp")}</h3>
+										<h3 className="dps-panelSectionTitle">
+											<span><span className="dps-sectionIcon"><Icon name="mcp" size={14} /></span>{t("session.mcp")}</span>
+										</h3>
 										<div className="dps-hint">{t("session.mcpHint")}</div>
 										{data.mcpError === undefined ? null : <ErrorNotice message={data.mcpError} />}
 										{data.servers.length === 0 ? <EmptyState title={t("session.mcpEmpty")} /> : (
@@ -587,7 +626,9 @@ function SessionPanelBody(props: { t: Translate; sessionId: string; onClose: () 
 								</>
 							) : (
 								<div className="dps-panelSection">
-									<h3 className="dps-panelSectionTitle">{t("session.prepareTitle")}</h3>
+									<h3 className="dps-panelSectionTitle">
+										<span><span className="dps-sectionIcon"><Icon name="scope" size={14} /></span>{t("session.prepareTitle")}</span>
+									</h3>
 									<div className="dps-hint">{t("session.prepareHint")}</div>
 									{data.pendingError === undefined ? null : <div className="dps-faint">{data.pendingError}</div>}
 									<div className="dps-faint">
@@ -615,9 +656,12 @@ function SessionPanelBody(props: { t: Translate; sessionId: string; onClose: () 
 								</div>
 							)}
 
-							<details className="dps-details">
-								<summary className="dps-summary">{t("session.layersTitle")}</summary>
-								<div className="dps-detailsBody dps-tableWrap">
+							<Disclosure
+								label={t("session.layersTitle")}
+								title={t("session.layersTitle")}
+								wide
+							>
+								<div className="dps-tableWrap">
 									<table className="dps-table">
 										<thead>
 											<tr>
@@ -643,7 +687,7 @@ function SessionPanelBody(props: { t: Translate; sessionId: string; onClose: () 
 										</tbody>
 									</table>
 								</div>
-							</details>
+							</Disclosure>
 						</>
 					)}
 				</div>
@@ -720,7 +764,7 @@ function SessionPanelBody(props: { t: Translate; sessionId: string; onClose: () 
 						onClose();
 					}}
 				/>
-				{toast === undefined ? null : <div className="dps-toast">{toast}</div>}
+				<Toast message={toast} />
 			</aside>
 		</div>
 	);

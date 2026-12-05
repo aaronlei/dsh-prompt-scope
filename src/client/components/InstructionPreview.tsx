@@ -14,7 +14,7 @@ import { useCallback, useState } from "react";
 import type { ReactNode } from "react";
 import { previewInstructions } from "../api.ts";
 import type { InstructionPreviewResult, Translate } from "../types.ts";
-import { Button, ExpandButton, Loading, Modal, copyText, failureText, useAsync, useToast } from "./shared.tsx";
+import { Button, ExpandButton, Loading, Modal, Toast, copyText, failureText, useAsync, useToast } from "./shared.tsx";
 
 /** 消息归属的标签文案。 */
 function labelOf(t: Translate, label: "host" | "plugin"): string {
@@ -93,12 +93,12 @@ export function InstructionPreview(props: {
 						) : (
 							<>
 								<div className="dps-previewMeta">
-									<span>{t("instructions.summary", {
+									<span className="dps-previewStat">{t("instructions.summary", {
 										messages: messages.length,
 										files: state.data.files.length,
 									})}</span>
-									<span>{t("preview.totalTokens", { tokens: state.data.tokens })}</span>
-									<span>{t("preview.totalChars", { chars: state.data.chars })}</span>
+									<span className="dps-previewStat">{t("preview.totalTokens", { tokens: state.data.tokens })}</span>
+									<span className="dps-previewStat">{t("preview.totalChars", { chars: state.data.chars })}</span>
 								</div>
 
 								<div>
@@ -160,7 +160,7 @@ export function InstructionPreview(props: {
 						)}
 					</div>
 				)}
-				{toast === undefined ? null : <div className="dps-toast">{toast}</div>}
+				<Toast message={toast} />
 			</div>
 		</Modal>
 	);

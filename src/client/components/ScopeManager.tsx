@@ -29,11 +29,15 @@ import {
 	EmptyState,
 	ErrorNotice,
 	Field,
+	Icon,
+	IconButton,
 	Loading,
+	Modal,
 	Select,
 	TabPage,
 	TextArea,
 	TextInput,
+	Toast,
 	callApi,
 	failureText,
 	formatTime,
@@ -168,9 +172,7 @@ function ScopeTitleButton(props: { title: string; hint: string; onClick: () => v
 	return (
 		<button type="button" className="dps-scopeTitleLink" title={props.hint} onClick={props.onClick}>
 			<span className="dps-scopeRowTitle">{props.title}</span>
-			<svg width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-				<path d="M6 3h7v7M13 3 4 12" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" />
-			</svg>
+			<Icon name="external" size={11} />
 		</button>
 	);
 }
@@ -190,9 +192,7 @@ function GlobalCreateCard(props: { t: Translate; disabled: boolean; onClick: () 
 			onClick={props.onClick}
 		>
 			<span className="dps-globalCreatePlus" aria-hidden="true">
-				<svg width="24" height="24" viewBox="0 0 24 24" fill="none">
-					<path d="M12 5v14M5 12h14" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" />
-				</svg>
+				<Icon name="plus" size={22} />
 			</span>
 			<span className="dps-globalCreateTitle">{props.t("scope.globalCreate")}</span>
 			<span className="dps-globalCreateHint">{props.t("scope.globalCreateHint")}</span>
@@ -295,6 +295,8 @@ export function ScopeManager(props: {
 	const [confirm, setConfirm] = useState<{ scope: ScopeKind; key: string } | undefined>(undefined);
 	/** 已删除会话的清理确认；存待清理的会话 id，单条与批量共用。 */
 	const [orphanConfirm, setOrphanConfirm] = useState<{ ids: string[] } | undefined>(undefined);
+	/** 已删除会话清单弹窗：列表与批量操作都放在弹窗里，展开时不推挤主列表。 */
+	const [orphanOpen, setOrphanOpen] = useState(false);
 	const [busy, setBusy] = useState(false);
 	const [toast, showToast] = useToast();
 	const [scopeTab, setScopeTab] = useState<ScopeKind>("session");
@@ -586,19 +588,19 @@ export function ScopeManager(props: {
 			)}
 
 			{draft === null ? null : (
-				<div className="dps-card">
+				<div className="dps-card dps-cardAccent">
 					<div className="dps-cardHead">
-						<div className="dps-rowWrap">
+						<div className="dps-cardTitleWrap">
 							<h3 className="dps-cardTitle">
 								{draft.scope === "global" && globalLayer === undefined
 									? t("scope.globalCreate")
 									: t("scope.editLayer")}
 							</h3>
-							{/* 作用域由入口决定（工作区页签建工作区层，全局「+」建全局层），
-							    表单里不再允许切换，免得「编辑全局」变成「新建工作区」。 */}
-							<span className="dps-scopeBadge">{t(SCOPE_LABEL_KEY[draft.scope])}</span>
+							<p className="dps-cardSub">{t(SCOPE_LABEL_KEY[draft.scope])}</p>
 						</div>
 						<div className="dps-cardActions">
+							{/* 作用域由入口决定（工作区页签建工作区层，全局「+」建全局层），
+							    表单里不再允许切换，免得「编辑全局」变成「新建工作区」。 */}
 							<Button onClick={() => setDraft(null)} disabled={saving}>{t("cancel")}</Button>
 							<Button variant="primary" onClick={() => void saveDraft()} disabled={saving || locked}>
 								{saving ? t("saving") : t("save")}
@@ -702,7 +704,10 @@ export function ScopeManager(props: {
 					    合并优先级已写在页签介绍里，这里不再重复。 */}
 					<div className="dps-panelSection">
 						<h3 className="dps-panelSectionTitle">
-							<span>{t("scope.itemTitle", { scope: t(SCOPE_LABEL_KEY[activeScope]) })}</span>
+							<span>
+								<span className="dps-sectionIcon"><Icon name="scope" size={15} /></span>
+								{t("scope.itemTitle", { scope: t(SCOPE_LABEL_KEY[activeScope]) })}
+							</span>
 							{/* 会话层不能手工新建：它由插件在接管会话时自动建档，
 							    用户只能在对应会话的「提示词与能力」浮层里配置。
 							    全局层只有一个，缺省时用页面中间的「+」创建，这里不给入口。 */}
@@ -756,7 +761,11 @@ export function ScopeManager(props: {
 										// 只有持续未接管才告警：瞬时窗口是宿主串行派发的正常时序。
 										const liveOnly = scope === "session" && !bound && liveOnlySessionIds.has(key);
 										return (
-											<article className={layer === undefined ? "dps-scopeRow dps-scopeRowLive" : "dps-scopeRow"} key={`${scope}-${key}`}>
+											<article
+												className={layer === undefined ? "dps-scopeRow dps-scopeRowLive" : "dps-scopeRow"}
+												key={`${scope}-${key}`}
+												title={key}
+											>
 												<div className="dps-scopeRowLine">
 													<div className="dps-scopeRowTitleLine">
 														{scope === "session" && openSession !== undefined ? (
@@ -796,25 +805,29 @@ export function ScopeManager(props: {
 																	setDraft(draftOfLayer(layer!));
 																}}
 															>
+																<Icon name="edit" size={12} />
 																{t("edit")}
 															</Button>
 														)}
 														{/* 会话层不提供行内清除：恢复默认走会话面板，避免绕过冻结保护。 */}
 														{layer === undefined || scope === "session" ? null : (
-															<Button
-																size="tiny"
-																variant="danger"
+															<IconButton
+																icon="trash"
+																label={t("scope.clear")}
+																danger
 																disabled={locked}
 																onClick={() => setConfirm({ scope: layer.scope, key: layer.key })}
-															>
-																{t("scope.clear")}
-															</Button>
+															/>
 														)}
 													</div>
 												</div>
 												<div className="dps-scopeRowMeta">
-													<span className="dps-mono">{key}</span>
-													{rowCwd === undefined || scope === "workspace" ? null : <span>{rowCwd}</span>}
+													{rowCwd === undefined || scope === "workspace" ? null : (
+														<span>
+															<Icon name="folder" size={11} />
+															{rowCwd}
+														</span>
+													)}
 													<span className={layer === undefined || (layer.planId === null && inheritedPlan === undefined) ? "dps-scopePlan dps-scopePlanNone" : "dps-scopePlan"}>
 														{planLabel}
 													</span>
@@ -901,68 +914,90 @@ export function ScopeManager(props: {
 							</>
 						)}
 						{activeScope === "session" && orphanRows.length > 0 ? (
-							<details className="dps-details dps-orphanGroup">
-								<summary className="dps-summary">
+							<div className="dps-orphanToolbar">
+								<Button size="small" onClick={() => setOrphanOpen(true)}>
+									<Icon name="archive" size={13} />
 									{t("scope.orphanGroup", { count: orphanRows.length })}
-								</summary>
-								<div className="dps-detailsBody dps-stack">
-									<div className="dps-hint">{t("scope.orphanHint")}</div>
-									<div className="dps-scopeRows">
-										{orphanRows.map((layer) => {
-											const inherited = inheritedPlanLabel(layer);
-											const planLabel = inherited ?? (layer.planId === null
-												? t("scope.planNone")
-												: planNames.get(layer.planId) ?? layer.planId);
-											return (
-												<article className="dps-scopeRow dps-scopeRowOrphan" key={`orphan-${layer.key}`}>
-													<div className="dps-scopeRowLine">
-														<div className="dps-scopeRowTitleLine">
-															<span className="dps-scopeRowTitle">
-																{t("scope.orphanTitle", { id: shortSessionId(layer.key) })}
-															</span>
-															<span className="dps-scopeBadge dps-scopeBadgeWarn">{t("scope.orphanBadge")}</span>
-														</div>
-														<div className="dps-scopeRowActions">
-															<Button
-																size="tiny"
-																variant="danger"
-																disabled={locked}
-																onClick={() => setOrphanConfirm({ ids: [layer.key] })}
-															>
-																{t("scope.orphanClear")}
-															</Button>
-														</div>
-													</div>
-													<div className="dps-scopeRowMeta">
-														<span className="dps-mono">{layer.key}</span>
-														{layer.cwd === undefined ? null : <span>{layer.cwd}</span>}
-														<span className={inherited === undefined && layer.planId === null ? "dps-scopePlan dps-scopePlanNone" : "dps-scopePlan"}>
-															{planLabel}
-														</span>
-														<span className="dps-scopeTime" title={t("scope.configUpdatedAtHint")}>
-															{t("scope.configUpdatedAt", { time: formatTime(layer.updatedAt, t) })}
-														</span>
-													</div>
-												</article>
-											);
-										})}
-									</div>
-									<div className="dps-rowWrap">
-										<Button
-											variant="danger"
-											size="small"
-											disabled={locked}
-											onClick={() => setOrphanConfirm({ ids: orphanRows.map((layer) => layer.key) })}
-										>
-											{t("scope.orphanClearAll")}
-										</Button>
-									</div>
-								</div>
-							</details>
+								</Button>
+								<span className="dps-hint">{t("scope.orphanHint")}</span>
+							</div>
 						) : null}
 					</div>
 				</>
 			)}
+
+			<Modal
+				open={orphanOpen}
+				title={t("scope.orphanGroup", { count: orphanRows.length })}
+				subtitle={t("scope.orphanHint")}
+				onClose={() => setOrphanOpen(false)}
+				footer={(
+					<>
+						<Button onClick={() => setOrphanOpen(false)}>{t("close")}</Button>
+						<Button
+							variant="danger"
+							disabled={locked || orphanRows.length === 0}
+							onClick={() => setOrphanConfirm({ ids: orphanRows.map((layer) => layer.key) })}
+						>
+							{t("scope.orphanClearAll")}
+						</Button>
+					</>
+				)}
+			>
+				<div className="dps-stack">
+					{orphanRows.length === 0 ? (
+						<EmptyState title={t("scope.orphanOnly")} />
+					) : (
+						<div className="dps-scopeRows">
+							{orphanRows.map((layer) => {
+								const inherited = inheritedPlanLabel(layer);
+								const planLabel = inherited ?? (layer.planId === null
+									? t("scope.planNone")
+									: planNames.get(layer.planId) ?? layer.planId);
+								return (
+									<article
+										className="dps-scopeRow dps-scopeRowOrphan"
+										key={`orphan-${layer.key}`}
+										title={layer.key}
+									>
+										<div className="dps-scopeRowLine">
+											<div className="dps-scopeRowTitleLine">
+												<span className="dps-scopeRowTitle">
+													{t("scope.orphanTitle", { id: shortSessionId(layer.key) })}
+												</span>
+												<span className="dps-scopeBadge dps-scopeBadgeWarn">{t("scope.orphanBadge")}</span>
+											</div>
+											<div className="dps-scopeRowActions">
+												<IconButton
+													icon="trash"
+													label={t("scope.orphanClear")}
+													danger
+													disabled={locked}
+													onClick={() => setOrphanConfirm({ ids: [layer.key] })}
+												/>
+											</div>
+										</div>
+										<div className="dps-scopeRowMeta">
+											{layer.cwd === undefined ? null : (
+												<span>
+													<Icon name="folder" size={11} />
+													{layer.cwd}
+												</span>
+											)}
+											<span className={inherited === undefined && layer.planId === null ? "dps-scopePlan dps-scopePlanNone" : "dps-scopePlan"}>
+												{planLabel}
+											</span>
+											<span className="dps-scopeTime" title={t("scope.configUpdatedAtHint")}>
+												{t("scope.configUpdatedAt", { time: formatTime(layer.updatedAt, t) })}
+											</span>
+										</div>
+									</article>
+								);
+							})}
+						</div>
+					)}
+				</div>
+			</Modal>
 
 			<ConfirmDialog
 				open={confirm !== undefined}
@@ -996,7 +1031,7 @@ export function ScopeManager(props: {
 					if (orphanConfirm !== undefined) void pruneOrphans(orphanConfirm.ids);
 				}}
 			/>
-			{toast === undefined ? null : <div className="dps-toast">{toast}</div>}
+			<Toast message={toast} />
 		</TabPage>
 	);
 }

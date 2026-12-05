@@ -16,13 +16,12 @@
  *
  * @module dsh-prompt-scope/client
  */
-import { useState } from "react";
-import type { ReactNode } from "react";
+import { useEffect, useRef, useState } from "react";
+import type { KeyboardEvent as ReactKeyboardEvent, ReactNode } from "react";
 import { CONVERSATION_ORDER, ID, NS, SIDEBAR_ORDER } from "./consts.ts";
 import { en, zh } from "./locale.ts";
 import { injectStyles } from "./styles.ts";
 import { overview } from "./api.ts";
-import { modeLabelKey } from "./modes.ts";
 import type { OverviewInfo, PluginContext, SessionsService, SlotProps, WorkspacesService } from "./types.ts";
 import { PlanEditor } from "./components/PlanEditor.tsx";
 import { PromptLibrary } from "./components/PromptLibrary.tsx";
@@ -32,7 +31,19 @@ import { McpSources } from "./components/McpSources.tsx";
 import { SkillSources } from "./components/SkillSources.tsx";
 import { TrashView } from "./components/TrashView.tsx";
 import { SessionOverlay, SessionTrigger } from "./components/SessionPanel.tsx";
-import { Button, ErrorNotice, failureText, useAsync } from "./components/shared.tsx";
+import {
+	Badge,
+	Button,
+	ErrorNotice,
+	Icon,
+	IconButton,
+	Toast,
+	copyText,
+	failureText,
+	useAsync,
+	useToast,
+} from "./components/shared.tsx";
+import type { IconName } from "./components/shared.tsx";
 
 /** 服务依赖：槽位、locale、会话列表、工作区列表与导航。 */
 const inject = ["slots", "locale", "sessions", "workspaces", "uiWorkspace"];
@@ -40,16 +51,52 @@ const inject = ["slots", "locale", "sessions", "workspaces", "uiWorkspace"];
 /** 管理界面页签。 */
 type ManagementTab = "prompts" | "plans" | "scopes" | "agents" | "sources" | "mcp" | "trash";
 
-/** 页签清单（顺序即展示顺序）；「指令来源」是往提示词里注入的指令文件，排在「技能来源」之前。 */
-const TABS: readonly { id: ManagementTab; labelKey: string; introKey: string }[] = [
-	{ id: "prompts", labelKey: "tab.prompts", introKey: "tab.intro.prompts" },
-	{ id: "plans", labelKey: "tab.plans", introKey: "tab.intro.plans" },
-	{ id: "scopes", labelKey: "tab.scopes", introKey: "tab.intro.scopes" },
-	{ id: "agents", labelKey: "tab.agents", introKey: "agents.hint" },
-	{ id: "sources", labelKey: "tab.sources", introKey: "sources.hint" },
-	{ id: "mcp", labelKey: "tab.mcp", introKey: "mcp.hint" },
-	{ id: "trash", labelKey: "tab.trash", introKey: "tab.intro.trash" },
+/** 单个页签的展示信息。 */
+interface TabEntry {
+	id: ManagementTab;
+	labelKey: string;
+	introKey: string;
+	icon: IconName;
+}
+
+/**
+ * 侧栏导航分组：内容（可复用的提示词与能力方案）、分发（作用域与各类来源）、
+ * 维护（回收站）。分组让 7 个页签从一条平铺的横条变成有语义的三段。
+ */
+const NAV_GROUPS: readonly { labelKey: string; tabs: readonly TabEntry[] }[] = [
+	{
+		labelKey: "nav.group.content",
+		tabs: [
+			{ id: "prompts", labelKey: "tab.prompts", introKey: "tab.intro.prompts", icon: "prompt" },
+			{ id: "plans", labelKey: "tab.plans", introKey: "tab.intro.plans", icon: "plan" },
+		],
+	},
+	{
+		labelKey: "nav.group.distribute",
+		tabs: [
+			{ id: "scopes", labelKey: "tab.scopes", introKey: "tab.intro.scopes", icon: "scope" },
+			{ id: "agents", labelKey: "tab.agents", introKey: "agents.hint", icon: "instruction" },
+			{ id: "sources", labelKey: "tab.sources", introKey: "sources.hint", icon: "skill" },
+			{ id: "mcp", labelKey: "tab.mcp", introKey: "mcp.hint", icon: "mcp" },
+		],
+	},
+	{
+		labelKey: "nav.group.maintain",
+		tabs: [
+			{ id: "trash", labelKey: "tab.trash", introKey: "tab.intro.trash", icon: "archive" },
+		],
+	},
 ];
+
+/** 扁平化后的页签清单：查找当前页与键盘导航都用它。 */
+const TABS: readonly TabEntry[] = NAV_GROUPS.flatMap((group) => group.tabs);
+
+/** 侧栏只展示路径末两段，完整路径放在 title 与复制按钮里。 */
+function shortenDir(path: string): string {
+	const parts = path.split(/[\\/]/).filter((part) => part !== "");
+	if (parts.length <= 2) return path;
+	return `…/${parts.slice(-2).join("/")}`;
+}
 
 /** 列表里的一句话简介。 */
 function Summary(props: SlotProps): string {
@@ -76,56 +123,41 @@ function PanelIcon(props: SlotProps): ReactNode {
 	);
 }
 
-/** 概览条：数据目录、提示词模式、只读状态与规模（来自 `overview`）。 */
-function OverviewBar(props: {
+/** 侧栏底部的规模指标：点击「待清理」跳回作用域页。 */
+function SidebarMetrics(props: {
 	t: SlotProps["t"];
-	data: OverviewInfo;
-	onRefresh?: () => void;
-	busy?: boolean;
-	onOpenScopes?: () => void;
+	data: OverviewInfo | undefined;
+	onOpenScopes: () => void;
 }): ReactNode {
 	const { t, data } = props;
-	// 只在对账成功时展示：`unknown` 表示这次读不到会话清单，不能用它提示数量。
-	const orphanCount = data.reconcile === "ok" ? (data.orphaned?.length ?? 0) : 0;
+	const reconcileOk = data?.reconcile === "ok";
+	const orphanCount = reconcileOk ? (data?.orphaned?.length ?? 0) : 0;
 	return (
-		<div className="dps-overview">
-			<div className="dps-overviewStats">
-				<span className={data.locked === true ? "dps-badge dps-badgeOff" : "dps-badge dps-badgeOn"}>
-					<span className="dps-dot" aria-hidden="true" />
-					{data.locked === true ? t("settings.locked") : t("settings.writable")}
-				</span>
-				<span className="dps-muted" title={t("settings.layersHint")}>{t("card.layers", { count: data.layers.length })}</span>
-				{data.bound === undefined ? null : (
-					<span className="dps-muted" title={t("settings.boundHint")}>
-						{t("settings.bound", { count: data.bound })}
-					</span>
-				)}
-				{orphanCount === 0 ? null : (
-					<Button
-						size="small"
-						variant="danger"
-						title={t("overview.orphanHint")}
-						onClick={props.onOpenScopes}
-					>
-						{t("overview.orphan", { count: orphanCount })}
-					</Button>
-				)}
-				{props.onRefresh === undefined ? null : (
-					<Button size="small" disabled={props.busy === true} onClick={props.onRefresh}>
-						{t("refresh")}
-					</Button>
-				)}
+		<div className="dps-metricGrid">
+			<div className="dps-metricMini" title={t("settings.layersHint")}>
+				<span className="dps-metricMiniValue">{data?.layers.length ?? "—"}</span>
+				<span className="dps-metricMiniLabel">{t("tab.metricLayers")}</span>
 			</div>
-			<div className="dps-overviewMeta">
-				<span className="dps-statusItem">
-					{t("settings.dataDir")}:
-					<span className="dps-statusValue">{data.dataDir ?? t("unknown")}</span>
-				</span>
-				<span className="dps-statusItem">
-					{t("prompt.mode")}:
-					<span>{t(modeLabelKey(data.promptMode))}</span>
-				</span>
+			<div className="dps-metricMini" title={t("settings.boundHint")}>
+				<span className="dps-metricMiniValue">{data?.bound ?? "—"}</span>
+				<span className="dps-metricMiniLabel">{t("tab.metricManaged")}</span>
 			</div>
+			{reconcileOk && orphanCount > 0 ? (
+				<button
+					type="button"
+					className="dps-metricMini dps-metricMiniWarn"
+					title={t("overview.orphanHint")}
+					onClick={props.onOpenScopes}
+				>
+					<span className="dps-metricMiniValue">{orphanCount}</span>
+					<span className="dps-metricMiniLabel">{t("tab.metricOrphans")}</span>
+				</button>
+			) : (
+				<div className="dps-metricMini">
+					<span className="dps-metricMiniValue">{data === undefined || !reconcileOk ? "—" : 0}</span>
+					<span className="dps-metricMiniLabel">{t("tab.metricOrphans")}</span>
+				</div>
+			)}
 		</div>
 	);
 }
@@ -141,61 +173,158 @@ function ManagementView(props: {
 	const { t, sessions, workspaces, openSession, openWorkspace } = props;
 	const [tab, setTab] = useState<ManagementTab>("prompts");
 	const [revision, setRevision] = useState(0);
+	const [toast, showToast] = useToast();
+	const mainRef = useRef<HTMLElement | null>(null);
+	const tabRefs = useRef(new Map<ManagementTab, HTMLButtonElement | null>());
 	const overviewState = useAsync(async (): Promise<OverviewInfo> => {
 		const result = await overview();
 		if (!result.ok) throw new Error(failureText(result, t));
 		return result;
 	}, [t, revision]);
 	const activeTab = TABS.find((entry) => entry.id === tab) ?? TABS[0];
+	const data = overviewState.data;
+	const orphanCount = data?.reconcile === "ok" ? (data.orphaned?.length ?? 0) : 0;
+	const dataDir = data?.dataDir ?? t("unknown");
+	const shortDataDir = shortenDir(dataDir);
+	const isLocked = data?.locked === true;
+
+	// 切页签回到顶部：长列表切走后不应该停在上一个页签的滚动位置。
+	useEffect(() => {
+		mainRef.current?.scrollTo({ top: 0 });
+	}, [tab]);
+
+	/** 侧栏是 tablist：方向键 / Home / End 在页签之间移动焦点。 */
+	const moveTabFocus = (event: ReactKeyboardEvent, index: number): void => {
+		const keys = ["ArrowDown", "ArrowRight", "ArrowUp", "ArrowLeft", "Home", "End"];
+		if (!keys.includes(event.key)) return;
+		event.preventDefault();
+		const last = TABS.length - 1;
+		const next = event.key === "Home" ? 0
+			: event.key === "End" ? last
+				: event.key === "ArrowDown" || event.key === "ArrowRight"
+					? (index + 1) % TABS.length
+					: (index - 1 + TABS.length) % TABS.length;
+		const target = TABS[next];
+		setTab(target.id);
+		tabRefs.current.get(target.id)?.focus();
+	};
+
+	/** 复制数据目录路径：侧栏只显示省略后的路径，复制用完整值。 */
+	const copyDataDir = (): void => {
+		copyText(dataDir).then(
+			() => showToast(t("copied")),
+			() => showToast(t("copyFailed")),
+		);
+	};
 
 	return (
-		<div className="dps-root dps-settings dps-management">
-			{overviewState.loading ? null : overviewState.error === undefined ? (
-				overviewState.data === undefined ? null : (
-					<OverviewBar
-						t={t}
-						data={overviewState.data}
-						busy={overviewState.loading}
-						onRefresh={() => setRevision((value) => value + 1)}
-						onOpenScopes={() => setTab("scopes")}
-					/>
-				)
-			) : (
-				<ErrorNotice message={overviewState.error} />
-			)}
+		<div className="dps-root dps-management">
+			<aside className="dps-sidebar">
+				<div className="dps-brand">
+					<span className="dps-brandMark"><Icon name="skill" size={19} /></span>
+					<div className="dps-brandText">
+						<h1 className="dps-brandTitle">{t("title")}</h1>
+						<p className="dps-brandSub">{t("description")}</p>
+					</div>
+				</div>
 
-			<div className="dps-tabs" role="tablist">
-				{TABS.map((entry) => (
-					<button
-						key={entry.id}
-						type="button"
-						role="tab"
-						aria-selected={tab === entry.id}
-						className={tab === entry.id ? "dps-tab dps-tabActive" : "dps-tab"}
-						onClick={() => setTab(entry.id)}
-					>
-						{t(entry.labelKey)}
-					</button>
-				))}
-			</div>
+				<nav className="dps-nav" aria-label={t("title")}>
+					{NAV_GROUPS.map((group) => (
+						<div className="dps-navGroup" key={group.labelKey}>
+							<div className="dps-navGroupTitle">{t(group.labelKey)}</div>
+							{group.tabs.map((entry) => {
+								const index = TABS.indexOf(entry);
+								const active = tab === entry.id;
+								const badge = entry.id === "scopes" && orphanCount > 0 ? orphanCount : undefined;
+								return (
+									<button
+										key={entry.id}
+										ref={(node) => {
+											tabRefs.current.set(entry.id, node);
+										}}
+										type="button"
+										aria-current={active ? "page" : undefined}
+										className={active ? "dps-navItem dps-navItemActive" : "dps-navItem"}
+										onClick={() => setTab(entry.id)}
+										onKeyDown={(event) => moveTabFocus(event, index)}
+									>
+										<span className="dps-navIcon"><Icon name={entry.icon} size={15} /></span>
+										<span className="dps-navLabel">{t(entry.labelKey)}</span>
+										{badge === undefined ? null : (
+											<span
+												className="dps-navBadge dps-navBadgeWarn"
+												title={t("overview.orphan", { count: badge })}
+											>
+												{badge}
+											</span>
+										)}
+									</button>
+								);
+							})}
+						</div>
+					))}
+				</nav>
 
-			<div className="dps-notice dps-tabIntro" role="note">{t(activeTab.introKey)}</div>
+				<div className="dps-sidebarFoot">
+					<SidebarMetrics t={t} data={data} onOpenScopes={() => setTab("scopes")} />
+					<div className="dps-dataDir" title={dataDir}>
+						<Icon name="folder" size={13} />
+						<span className="dps-dataDirValue">{shortDataDir}</span>
+						<IconButton icon="copy" label={t("copy")} size={12} onClick={copyDataDir} />
+					</div>
+				</div>
+			</aside>
 
-			{tab === "prompts" ? <PromptLibrary t={t} /> : null}
-			{tab === "plans" ? <PlanEditor t={t} /> : null}
-			{tab === "scopes" ? (
-				<ScopeManager
-					t={t}
-					sessions={sessions}
-					workspaces={workspaces}
-					openSession={openSession}
-					openWorkspace={openWorkspace}
-				/>
-			) : null}
-			{tab === "agents" ? <AgentsSources t={t} /> : null}
-			{tab === "sources" ? <SkillSources t={t} /> : null}
-			{tab === "mcp" ? <McpSources t={t} /> : null}
-			{tab === "trash" ? <TrashView t={t} /> : null}
+			<main className="dps-main" ref={mainRef}>
+				<header className="dps-pageHead">
+					<div className="dps-pageHeadMain">
+						<h2 className="dps-pageTitle">{t(activeTab.labelKey)}</h2>
+						<p className="dps-pageDesc">{t(activeTab.introKey)}</p>
+					</div>
+					<div className="dps-pageMeta">
+						<Badge
+							tone={isLocked ? "warn" : "ok"}
+							title={isLocked ? t("settings.locked") : t("settings.writable")}
+						>
+							<span className="dps-dot" aria-hidden="true" />
+							{isLocked ? t("settings.locked") : t("settings.writable")}
+						</Badge>
+						<Button
+							size="small"
+							disabled={overviewState.loading}
+							onClick={() => setRevision((value) => value + 1)}
+						>
+							<Icon name="refresh" size={13} />
+							{t("refresh")}
+						</Button>
+					</div>
+				</header>
+
+				{overviewState.error === undefined ? null : (
+					<div className="dps-pageContent" style={{ marginBottom: 12 }}>
+						<ErrorNotice message={overviewState.error} />
+					</div>
+				)}
+
+				<div className="dps-pageContent">
+					{tab === "prompts" ? <PromptLibrary t={t} /> : null}
+					{tab === "plans" ? <PlanEditor t={t} /> : null}
+					{tab === "scopes" ? (
+						<ScopeManager
+							t={t}
+							sessions={sessions}
+							workspaces={workspaces}
+							openSession={openSession}
+							openWorkspace={openWorkspace}
+						/>
+					) : null}
+					{tab === "agents" ? <AgentsSources t={t} /> : null}
+					{tab === "sources" ? <SkillSources t={t} /> : null}
+					{tab === "mcp" ? <McpSources t={t} /> : null}
+					{tab === "trash" ? <TrashView t={t} /> : null}
+				</div>
+			</main>
+			<Toast message={toast} />
 		</div>
 	);
 }
@@ -204,7 +333,18 @@ function ManagementView(props: {
 function CardPage(props: SlotProps): ReactNode {
 	return (
 		<div className="dps-root dps-settings">
-			<p className="dps-empty">{props.t("settings.sidebarHint")}</p>
+			<div className="dps-card dps-cardAccent">
+				<div className="dps-cardBody dps-stack">
+					<div className="dps-brand">
+						<span className="dps-brandMark"><Icon name="skill" size={17} /></span>
+						<div className="dps-brandText">
+							<h3 className="dps-cardTitle">{props.t("title")}</h3>
+							<p className="dps-cardSub">{props.t("description")}</p>
+						</div>
+					</div>
+					<p className="dps-hint" style={{ margin: 0 }}>{props.t("settings.sidebarHint")}</p>
+				</div>
+			</div>
 		</div>
 	);
 }

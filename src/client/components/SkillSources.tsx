@@ -14,11 +14,15 @@ import { UNKNOWN_SOURCE_RANK } from "../skill-groups.ts";
 import type { SkillRootInfo, SkillSettingsValues, SkillSourcesInfo, SkillSummary, Translate } from "../types.ts";
 import { PathListSection } from "./PathList.tsx";
 import {
+	Badge,
 	Button,
 	Checkbox,
+	Disclosure,
 	ErrorNotice,
+	Icon,
 	Loading,
 	TabPage,
+	Toast,
 	callApi,
 	failureText,
 	isAbsolutePath,
@@ -59,47 +63,52 @@ function SourceRow(props: {
 	const { root, skills, t, extra, trailing } = props;
 	// 当前有技能来自该来源时高亮整张卡片：这是「这个分组真的在提供技能」的直接信号。
 	const classes = skills.length > 0 ? "dps-card dps-sourceCardActive" : "dps-card";
+	const inUse = skills.length > 0;
 	return (
 		<div className={classes}>
 			<div className="dps-cardBody dps-stack">
 				<div className="dps-rowWrap">
-					<span className="dps-faint">
+					<Badge tone="brand">
 						{root.rank === UNKNOWN_SOURCE_RANK
 							? t("sources.rankUnknown")
 							: t("sources.rank", { rank: root.rank })}
-					</span>
-					<span className="dps-mono">{root.source}</span>
-					<span className="dps-mono">{root.path}</span>
+					</Badge>
+					<span className="dps-mono dps-listName">{root.source}</span>
+					<Badge tone={inUse ? "ok" : "default"}>{inUse ? t("sources.inUse") : t("sources.notInUse")}</Badge>
+					<span className="dps-grow" />
 					{trailing}
 					{extra}
 				</div>
-				{root.resolvedPath === undefined ? (
-					skills.length > 0 ? (
-						<div className="dps-faint">{t("sources.noSingleDir", { count: skills.length })}</div>
+				<div className="dps-rowWrap">
+					<span className="dps-mono dps-faint">{root.path}</span>
+					<Icon name="chevron" size={11} className="dps-chevronForward" />
+					{root.resolvedPath === undefined ? (
+						skills.length > 0 ? (
+							<span className="dps-faint">{t("sources.noSingleDir", { count: skills.length })}</span>
+						) : (
+							<span className="dps-faint">
+								{t("sources.unresolved")}：{root.unresolved ?? t("sources.unresolvedUnknown")}
+							</span>
+						)
 					) : (
-						<div className="dps-faint">
-							{t("sources.unresolved")}：{root.unresolved ?? t("sources.unresolvedUnknown")}
-						</div>
-					)
-				) : (
-					<div className="dps-rowWrap">
-						<span className="dps-faint">{t("sources.realPath")}</span>
 						<span className="dps-mono">{root.resolvedPath}</span>
-						<span className="dps-faint">
-							{root.exists === true ? t("sources.exists") : t("sources.missing")}
-						</span>
-					</div>
-				)}
-				<div className="dps-faint">{root.note}</div>
-				<details className="dps-details">
-					<summary className="dps-summary">{t("sources.skillsTitle", { count: skills.length })}</summary>
+					)}
+					<Badge tone={root.exists === true ? "ok" : "warn"}>
+						{root.exists === true ? t("sources.exists") : t("sources.missing")}
+					</Badge>
+				</div>
+				<div className="dps-hint">{root.note}</div>
+				<Disclosure
+					label={t("sources.skillsTitle", { count: skills.length })}
+					title={t("sources.skillsTitle", { count: skills.length })}
+				>
 					{skills.length === 0 ? (
-						<div className="dps-faint">{t("sources.skillsEmpty")}</div>
+						<div className="dps-hint">{t("sources.skillsEmpty")}</div>
 					) : (
-						<div className="dps-detailsBody dps-stack">
+						<div className="dps-popoverStack">
 							{skills.map((skill) => (
-								<div key={skill.name} className="dps-rowWrap">
-									<span className="dps-mono">{skill.name}</span>
+								<div key={skill.name} className="dps-popoverStack">
+									<span className="dps-tag dps-tagAccent dps-mono">{skill.name}</span>
 									{typeof skill.path === "string" && skill.path !== "" ? (
 										<span className="dps-faint dps-mono dps-skillPath">{skill.path}</span>
 									) : null}
@@ -107,7 +116,7 @@ function SourceRow(props: {
 							))}
 						</div>
 					)}
-				</details>
+				</Disclosure>
 			</div>
 		</div>
 	);
@@ -236,14 +245,21 @@ export function SkillSources(props: { t: Translate }): ReactNode {
 			{state.data === undefined || draft === undefined ? null : (
 				<>
 					<div className="dps-panelSection">
-						<h3 className="dps-panelSectionTitle">{t("sources.all")}</h3>
-						<div className="dps-hint">{t("sources.allHint")}</div>
-						<div className="dps-hint">
-							{t("sources.summary", {
-								skills: state.data.catalogSkills.length,
-								sources: [...skillsBySource.keys()].filter((source) => source !== "").length,
-							})}
-						</div>
+						<h3 className="dps-panelSectionTitle">
+							<span>
+								<span className="dps-sectionIcon"><Icon name="skill" size={15} /></span>
+								{t("sources.all")}
+							</span>
+							<span className="dps-sectionCount">
+								{t("sources.summary", {
+									skills: state.data.catalogSkills.length,
+									sources: [...skillsBySource.keys()].filter((source) => source !== "").length,
+								})}
+							</span>
+						</h3>
+						<Disclosure label={t("rules.title")} title={t("rules.title")} icon="info">
+							<div className="dps-hint">{t("sources.allHint")}</div>
+						</Disclosure>
 						<div className="dps-stack">
 							{sourceOptions.map((source) => {
 								const info = state.data?.sourceRoots[source] ?? {
@@ -254,7 +270,6 @@ export function SkillSources(props: { t: Translate }): ReactNode {
 									unresolved: t("sources.unresolvedUnknown"),
 								};
 								const skills = skillsBySource.get(source) ?? [];
-								const inUse = skills.length > 0;
 								const ownedByDsh = DSH_SOURCES.has(source);
 								return (
 									<SourceRow
@@ -263,22 +278,17 @@ export function SkillSources(props: { t: Translate }): ReactNode {
 										skills={skills}
 										t={t}
 										extra={(
-											<>
-												<span className="dps-faint">
-													{inUse ? t("sources.inUse") : t("sources.notInUse")}
-												</span>
-												<Checkbox
-													checked={draft.disabledSkillSources.includes(source)}
-													disabled={locked}
-													label={t("sources.exclude")}
-													onChange={(checked) => toggleSource(source, checked)}
-												/>
-											</>
+											<Checkbox
+												checked={draft.disabledSkillSources.includes(source)}
+												disabled={locked}
+												label={t("sources.exclude")}
+												onChange={(checked) => toggleSource(source, checked)}
+											/>
 										)}
 										trailing={(
-											<span className="dps-faint">
+											<Badge>
 												{ownedByDsh ? t("sources.fromDsh") : t("sources.fromPlugin")}
-											</span>
+											</Badge>
 										)}
 									/>
 								);
@@ -303,12 +313,13 @@ export function SkillSources(props: { t: Translate }): ReactNode {
 						input={{ value: newSkillRoot, onChange: setNewSkillRoot }}
 					/>
 
-					<div className="dps-rowWrap">
+					<div className="dps-rowWrap" style={{ justifyContent: "flex-end" }}>
 						<Button variant="primary" disabled={locked || saving} onClick={() => void save()}>
+							<Icon name="check" size={14} />
 							{saving ? t("saving") : t("save")}
 						</Button>
 					</div>
-					{toast === undefined ? null : <div className="dps-toast">{toast}</div>}
+					<Toast message={toast} />
 				</>
 			)}
 		</TabPage>

@@ -17,10 +17,14 @@ import { settings as settingsApi } from "../api.ts";
 import type { InstructionSourceInfo, SkillSourcesInfo, Translate } from "../types.ts";
 import { PathListSection } from "./PathList.tsx";
 import {
+	Badge,
 	Button,
+	Disclosure,
 	ErrorNotice,
+	Icon,
 	Loading,
 	TabPage,
+	Toast,
 	callApi,
 	failureText,
 	isAbsolutePath,
@@ -43,28 +47,29 @@ function InstructionSourceRow(props: { source: InstructionSourceInfo; t: Transla
 		<div className={classes}>
 			<div className="dps-cardBody dps-stack">
 				<div className="dps-rowWrap">
-					<span className="dps-faint">{t("agents.step", { step: source.step })}</span>
-					<span className="dps-mono">{source.source}</span>
-					<span className="dps-mono">{source.path}</span>
+					<Badge tone="brand">{t("agents.step", { step: source.step })}</Badge>
+					<span className="dps-mono dps-listName">{source.source}</span>
+					<span className="dps-grow" />
+					<Badge tone={source.exists === true ? "ok" : "warn"}>
+						{source.exists === true ? t("agents.exists") : t("agents.missing")}
+					</Badge>
 					<span className="dps-faint">
 						{source.owner === "host" ? t("agents.fromDsh") : t("agents.fromPlugin")}
 					</span>
 				</div>
-				{source.resolvedPath === undefined ? (
-					<div className="dps-faint">
-						{t("agents.unresolved")}：{source.unresolved ?? t("agents.unresolvedUnknown")}
-					</div>
-				) : (
-					<div className="dps-rowWrap">
-						<span className="dps-faint">{t("agents.realPath")}</span>
-						<span className="dps-mono">{source.resolvedPath}</span>
+				<div className="dps-rowWrap">
+					<span className="dps-mono dps-faint">{source.path}</span>
+					<Icon name="chevron" size={11} className="dps-chevronForward" />
+					{source.resolvedPath === undefined ? (
 						<span className="dps-faint">
-							{source.exists === true ? t("agents.exists") : t("agents.missing")}
+							{t("agents.unresolved")}：{source.unresolved ?? t("agents.unresolvedUnknown")}
 						</span>
-					</div>
-				)}
-				<div className="dps-faint">{t("agents.files", { files: source.files.join(" · ") })}</div>
-				<div className="dps-faint">{source.note}</div>
+					) : (
+						<span className="dps-mono">{source.resolvedPath}</span>
+					)}
+				</div>
+				<div className="dps-hint">{t("agents.files", { files: source.files.join(" · ") })}</div>
+				<div className="dps-hint">{source.note}</div>
 			</div>
 		</div>
 	);
@@ -146,8 +151,15 @@ export function AgentsSources(props: { t: Translate }): ReactNode {
 			{state.data === undefined || draft === undefined ? null : (
 				<>
 					<div className="dps-panelSection">
-						<h3 className="dps-panelSectionTitle">{t("agents.sourcesTitle")}</h3>
-						<div className="dps-hint">{t("agents.sourcesHint")}</div>
+						<h3 className="dps-panelSectionTitle">
+							<span>
+								<span className="dps-sectionIcon"><Icon name="instruction" size={15} /></span>
+								{t("agents.sourcesTitle")}
+							</span>
+						</h3>
+						<Disclosure label={t("rules.title")} title={t("rules.title")} icon="info">
+							<div className="dps-hint">{t("agents.sourcesHint")}</div>
+						</Disclosure>
 						<div className="dps-stack">
 							{(state.data.instructionSources ?? []).map((source) => (
 								<InstructionSourceRow key={source.source} source={source} t={t} />
@@ -172,12 +184,13 @@ export function AgentsSources(props: { t: Translate }): ReactNode {
 						input={{ value: newRoot, onChange: setNewRoot }}
 					/>
 
-					<div className="dps-rowWrap">
+					<div className="dps-rowWrap" style={{ justifyContent: "flex-end" }}>
 						<Button variant="primary" disabled={locked || saving} onClick={() => void save()}>
+							<Icon name="check" size={14} />
 							{saving ? t("saving") : t("save")}
 						</Button>
 					</div>
-					{toast === undefined ? null : <div className="dps-toast">{toast}</div>}
+					<Toast message={toast} />
 				</>
 			)}
 		</TabPage>
