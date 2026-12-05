@@ -72,6 +72,29 @@ export const CSS = `
 	--dps-shadow-pop: var(--dsw-elevation-panel, 0 18px 48px rgba(16, 24, 40, 0.18));
 	--dps-ring: 0 0 0 3px color-mix(in srgb, var(--dps-brand) 22%, transparent);
 
+	/*
+	 * 玻璃选中态：中间深、边缘浅的水晶质感——径向深蓝为底，浮一层底部绿光
+	 * （只一点点），再用内侧白光带与顶部高光做出边缘透亮的玻璃感。
+	 * 填充 / 文字 / 描边 / 外发光都拆成变量，调色不牵动品牌主按钮。
+	 */
+	--dps-glass-fill:
+		radial-gradient(120% 130% at 50% 118%, rgba(96, 226, 196, 0.6) 0%, rgba(96, 226, 196, 0) 50%),
+		radial-gradient(92% 92% at 50% 42%, #3a72d0 0%, #5a8ce4 42%, #98c1f2 74%, #e8f4ff 100%);
+	--dps-glass-ink: #ffffff;
+	--dps-glass-ink-shadow: 0 1px 2px rgba(12, 36, 92, 0.55);
+	--dps-glass-border: rgba(222, 246, 255, 0.95);
+	--dps-glass-glow: rgba(40, 90, 210, 0.42);
+	--dps-glass-sheen:
+		radial-gradient(105% 125% at 50% 48%, rgba(255, 255, 255, 0) 44%, rgba(168, 255, 222, 0.78) 94%, rgba(168, 255, 222, 0.9) 100%),
+		linear-gradient(180deg, rgba(255, 255, 255, 0.7) 0%, rgba(255, 255, 255, 0.06) 42%, rgba(255, 255, 255, 0) 58%);
+	--dps-glass-shadow:
+		inset 0 1px 1px rgba(255, 255, 255, 1),
+		inset 0 0 0 1px rgba(255, 255, 255, 0.34),
+		inset 0 -2px 10px rgba(206, 255, 244, 0.58),
+		0 3px 10px var(--dps-glass-glow);
+	--dps-glass-chip-bg: rgba(255, 255, 255, 0.92);
+	--dps-glass-chip-ink: #1f4aa8;
+
 	/* 旧的别名保留给历史类名使用。 */
 	--dps-muted: var(--dps-text-2);
 	--dps-faint: var(--dps-text-3);
@@ -113,6 +136,23 @@ body[data-ds-dark-theme] .dps-root {
 	--dps-info: #60a5fa;
 	--dps-shadow-card: 0 1px 2px rgba(0, 0, 0, 0.22);
 	--dps-shadow-hover: 0 2px 6px rgba(0, 0, 0, 0.28), 0 12px 28px -14px rgba(0, 0, 0, 0.5);
+	--dps-glass-fill:
+		radial-gradient(120% 120% at 50% 112%, rgba(96, 226, 196, 0.48) 0%, rgba(96, 226, 196, 0) 44%),
+		radial-gradient(92% 92% at 50% 42%, #153a86 0%, #2b56b4 44%, #6c98d6 76%, #d3e8ff 100%);
+	--dps-glass-ink: #ffffff;
+	--dps-glass-ink-shadow: 0 1px 2px rgba(3, 10, 30, 0.65);
+	--dps-glass-border: rgba(178, 215, 255, 0.88);
+	--dps-glass-glow: rgba(20, 60, 150, 0.55);
+	--dps-glass-sheen:
+		radial-gradient(105% 125% at 50% 48%, rgba(255, 255, 255, 0) 44%, rgba(150, 255, 210, 0.68) 94%, rgba(150, 255, 210, 0.84) 100%),
+		linear-gradient(180deg, rgba(255, 255, 255, 0.62) 0%, rgba(255, 255, 255, 0.05) 42%, rgba(255, 255, 255, 0) 58%);
+	--dps-glass-shadow:
+		inset 0 1px 1px rgba(255, 255, 255, 0.9),
+		inset 0 0 0 1px rgba(255, 255, 255, 0.26),
+		inset 0 -2px 10px rgba(196, 250, 240, 0.42),
+		0 3px 10px var(--dps-glass-glow);
+	--dps-glass-chip-bg: rgba(255, 255, 255, 0.9);
+	--dps-glass-chip-ink: #1f4aa8;
 }
 body[data-ds-dark-theme] .dps-root { color-scheme: dark; }
 .dps-root *, .dps-root *::before, .dps-root *::after { box-sizing: border-box; }
@@ -573,17 +613,30 @@ button.dps-metricMini:hover { border-color: var(--dps-brand-line); box-shadow: v
 	display: inline-flex; flex-wrap: wrap; gap: 2px; padding: 3px;
 	border: 1px solid var(--dps-border); border-radius: var(--dps-radius-sm);
 	background: var(--dps-surface-2); align-self: flex-start;
+	box-shadow: inset 0 1px 2px rgba(16, 24, 40, 0.05);
 }
 .dps-segBtn {
 	appearance: none; border: 1px solid transparent; background: transparent;
 	color: var(--dps-text-2); font: inherit; font-size: 12.5px; font-weight: 500;
 	padding: 4px 11px; border-radius: calc(var(--dps-radius-sm) - 2px); cursor: pointer;
-	transition: background-color 140ms ease, color 140ms ease, box-shadow 140ms ease;
+	transition: background-color 140ms ease, color 140ms ease, box-shadow 140ms ease, filter 140ms ease;
 }
-.dps-segBtn:hover:not(:disabled) { color: var(--dps-text); }
-.dps-segBtnOn { background: var(--dps-surface); color: var(--dps-text); box-shadow: var(--dps-shadow-card); font-weight: 600; }
-.dps-segBtnOn:hover:not(:disabled) { color: var(--dps-brand); }
+.dps-segBtn:hover:not(:disabled) { color: var(--dps-text); background: var(--dps-surface); }
+.dps-segBtn.dps-segBtnOn {
+	background: var(--dps-glass-sheen), var(--dps-glass-fill);
+	border-color: var(--dps-glass-border);
+	color: var(--dps-glass-ink); font-weight: 600;
+	text-shadow: var(--dps-glass-ink-shadow);
+	box-shadow: var(--dps-glass-shadow);
+}
+.dps-segBtn.dps-segBtnOn:hover:not(:disabled) {
+	background: var(--dps-glass-sheen), var(--dps-glass-fill);
+	color: var(--dps-glass-ink);
+	filter: saturate(1.12) brightness(1.04);
+}
+.dps-segBtn.dps-segBtnOn:active:not(:disabled) { filter: brightness(0.96); }
 .dps-segBtn:disabled { opacity: 0.5; cursor: not-allowed; }
+.dps-segBtn.dps-segBtnOn:disabled { opacity: 0.55; }
 
 .dps-skillGroups {
 	display: flex; flex-direction: column; gap: 10px; max-height: 360px; overflow: auto;
@@ -614,24 +667,31 @@ button.dps-metricMini:hover { border-color: var(--dps-brand-line); box-shadow: v
 	display: flex; flex-wrap: wrap; gap: 2px; padding: 3px;
 	border: 1px solid var(--dps-border); border-radius: var(--dps-radius-sm);
 	background: var(--dps-surface-2); align-self: flex-start;
+	box-shadow: inset 0 1px 2px rgba(16, 24, 40, 0.05);
 }
 .dps-scopeTab {
 	appearance: none; border: 1px solid transparent; background: transparent;
 	color: var(--dps-text-2); font: inherit; font-size: 12.5px; font-weight: 500;
 	padding: 5px 11px; border-radius: calc(var(--dps-radius-sm) - 2px);
 	cursor: pointer; display: inline-flex; align-items: center; gap: 6px; white-space: nowrap;
-	transition: background-color 140ms ease, color 140ms ease, box-shadow 140ms ease;
+	transition: background-color 140ms ease, color 140ms ease, box-shadow 140ms ease, filter 140ms ease;
 }
 .dps-scopeTab:hover { color: var(--dps-text); }
-.dps-scopeTabActive { background: var(--dps-surface); color: var(--dps-text); font-weight: 600; box-shadow: var(--dps-shadow-card); }
+.dps-scopeTab.dps-scopeTabActive {
+	background: var(--dps-glass-sheen), var(--dps-glass-fill);
+	border-color: var(--dps-glass-border);
+	color: var(--dps-glass-ink); font-weight: 600;
+	text-shadow: var(--dps-glass-ink-shadow);
+	box-shadow: var(--dps-glass-shadow);
+}
+.dps-scopeTab.dps-scopeTabActive:hover { color: var(--dps-glass-ink); }
 .dps-scopeTabCount {
 	padding: 0 6px; border-radius: 999px; background: var(--dps-surface-3); color: var(--dps-text-3);
 	font-size: 10.5px; line-height: 16px; font-variant-numeric: tabular-nums;
 }
-.dps-scopeTabActive .dps-scopeTabCount { color: var(--dps-brand); background: var(--dps-brand-soft); }
-.dps-scopeTabCountOrphan, .dps-scopeTabActive .dps-scopeTabCountOrphan {
-	color: var(--dps-danger); background: var(--dps-danger-soft);
-}
+.dps-scopeTab.dps-scopeTabActive .dps-scopeTabCount { color: var(--dps-glass-chip-ink); background: var(--dps-glass-chip-bg); }
+.dps-scopeTabCountOrphan { color: var(--dps-danger); background: var(--dps-danger-soft); }
+.dps-scopeTab.dps-scopeTabActive .dps-scopeTabCountOrphan { color: var(--dps-danger); background: var(--dps-glass-chip-bg); }
 .dps-globalCreate {
 	display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px;
 	width: 100%; padding: 46px 20px;
@@ -912,9 +972,10 @@ button.dps-metricMini:hover { border-color: var(--dps-brand-line); box-shadow: v
 	display: flex; flex-direction: column; gap: 9px; padding: 13px 14px;
 	border: 1px solid var(--dps-border); border-radius: var(--dps-radius);
 	background: var(--dps-surface);
-	transition: border-color 140ms ease, opacity 140ms ease;
+	transition: border-color 140ms ease;
 }
-.dps-slotCardMuted { opacity: 0.7; }
+.dps-slotCardMuted { border-color: var(--dps-border-subtle); }
+.dps-slotCardMuted .dps-slotTitle { color: var(--dps-text-2); }
 .dps-slotCard:hover { border-color: var(--dps-border-strong); }
 .dps-slotHead { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
 .dps-slotTitle { font-size: 13.5px; font-weight: 620; color: var(--dps-text); }
