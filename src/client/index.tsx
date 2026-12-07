@@ -98,12 +98,49 @@ function shortenDir(path: string): string {
 	return `…/${parts.slice(-2).join("/")}`;
 }
 
+/**
+ * 插件 artwork：与包根 `icon.svg` 完全同几何，DSH 插件列表、插件详情页和本管理页
+ * 品牌区展示同一个图形。管理页此前用的星形与「技能来源」页签图标重复。
+ *
+ * 几何改动必须同步 `icon.svg`；两处都不是主题色图标，固定色板在深浅主题下均可读。
+ * 语义：三条滑杆 = 会话级可调的三类输入（系统提示词 / 技能 / MCP），滑块位置 = 该会话的
+ * 开关与取舍，青色滑块 = 本会话单独指定的那一项。
+ */
+function PluginMark(props: { size?: number }): ReactNode {
+	const size = props.size ?? 32;
+	return (
+		<svg width={size} height={size} viewBox="0 0 36 36" fill="none" aria-hidden="true">
+			<defs>
+				<linearGradient id="dps-plugin-mark" x1="8" y1="8" x2="28" y2="28" gradientUnits="userSpaceOnUse">
+					<stop stopColor="#8FB0FF" />
+					<stop offset="1" stopColor="#5D7BF5" />
+				</linearGradient>
+			</defs>
+			<g stroke="url(#dps-plugin-mark)" strokeWidth="2.2" strokeLinecap="round">
+				<path d="M8 10H18.4" />
+				<path d="M23.6 10H28" />
+				<path d="M8 18H11.4" />
+				<path d="M16.6 18H28" />
+				<path d="M8 26H19.4" />
+				<path d="M24.6 26H28" />
+			</g>
+			<circle cx="21" cy="10" r="2.6" stroke="#4463E8" strokeWidth="2.2" />
+			<circle cx="14" cy="18" r="2.6" stroke="#2BC9B1" strokeWidth="2.2" />
+			<circle cx="22" cy="26" r="2.6" stroke="#4463E8" strokeWidth="2.2" />
+		</svg>
+	);
+}
+
 /** 列表里的一句话简介。 */
 function Summary(props: SlotProps): string {
 	return props.t("description");
 }
 
-/** 左侧栏入口图标：宿主负责按钮、标签与选中态，这里只提供行内图标。 */
+/**
+ * 左侧栏入口图标：宿主负责按钮、标签与选中态，这里只提供行内图标。
+ * 图形与插件 artwork 同构（三条滑杆），此处是 16×16 单色线条版：按 16px 网格单独绘制，
+ * 线宽 1.5，不缩放彩色版（缩放会让线宽变糊）。
+ */
 function PanelIcon(props: SlotProps): ReactNode {
 	const size = props.size ?? 16;
 	return (
@@ -115,10 +152,14 @@ function PanelIcon(props: SlotProps): ReactNode {
 			aria-hidden="true"
 			style={{ opacity: props.active === true ? 1 : 0.85 }}
 		>
-			<path d="M2.5 4h11M2.5 8h11M2.5 12h11" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" />
-			<circle cx="6" cy="4" r="1.6" stroke="currentColor" strokeWidth="1.2" />
-			<circle cx="11" cy="8" r="1.6" stroke="currentColor" strokeWidth="1.2" />
-			<circle cx="7.5" cy="12" r="1.6" stroke="currentColor" strokeWidth="1.2" />
+			<g stroke="currentColor" strokeWidth="1.3" strokeLinecap="round">
+				<path d="M2.5 4H8" />
+				<path d="M7.5 8H13.5" />
+				<path d="M2.5 12H8.5" />
+				<circle cx="9.5" cy="4" r="1.5" />
+				<circle cx="6" cy="8" r="1.5" />
+				<circle cx="10" cy="12" r="1.5" />
+			</g>
 		</svg>
 	);
 }
@@ -221,7 +262,7 @@ function ManagementView(props: {
 		<div className="dps-root dps-management">
 			<aside className="dps-sidebar">
 				<div className="dps-brand">
-					<span className="dps-brandMark"><Icon name="skill" size={19} /></span>
+					<span className="dps-brandMark"><PluginMark /></span>
 					<div className="dps-brandText">
 						<h1 className="dps-brandTitle">{t("title")}</h1>
 						<p className="dps-brandSub">{t("description")}</p>

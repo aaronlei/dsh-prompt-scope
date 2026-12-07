@@ -195,8 +195,9 @@ body[data-ds-dark-theme] .dps-root { color-scheme: dark; }
 .dps-brandMark {
 	display: inline-flex; align-items: center; justify-content: center;
 	flex: none; width: 38px; height: 38px; border-radius: 12px;
-	background: var(--dps-brand-grad); color: #fff;
-	box-shadow: 0 6px 16px -6px color-mix(in srgb, var(--dps-brand) 60%, transparent);
+	background: var(--dps-surface);
+	border: 1px solid var(--dps-border);
+	box-shadow: 0 6px 16px -10px color-mix(in srgb, var(--dps-brand) 45%, transparent);
 }
 .dps-brandText { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
 .dps-brandTitle {
