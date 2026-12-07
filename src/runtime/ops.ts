@@ -13,7 +13,7 @@ import { OpError, type OpRegistry } from "../http.ts";
 import { hostSkillRoots, skillSourceLabels, skillSourceList, skillSourceRoots } from "./host-roots.ts";
 import { instructionSourceList } from "./instruction-roots.ts";
 import { mcpCatalog, previewPrompt, skillsCatalog } from "./inspect.ts";
-import { pluginToolSources } from "./plugin-inventory.ts";
+import { listInstalledPlugins, pluginToolSources } from "./plugin-inventory.ts";
 import { SessionRuntime } from "./session-runtime.ts";
 import { markOrphanSessionLayers } from "./session-presence.ts";
 import type { EffectiveConfigRecord, LayerRecord, OverridesRecord, PreviewResult, StoreLike } from "./types.ts";
@@ -361,7 +361,11 @@ export function registerRuntimeOps(registry: OpRegistry, deps: RuntimeOpDeps): v
 
 	// op 名受 `createOpRegistry()` 的 `/^[a-z][a-z0-9]*(?:\.[a-z][a-z0-9-]*)*$/` 约束：
 	// 段内只能小写字母、数字与连字符，不能驼峰。
-	registry.register("catalog.plugin-tools", () => ({ items: pluginToolSources(runtime) }));
+	registry.register("catalog.plugin-tools", async () => ({
+		// 全集（全局 + 所有预设 + 存活 Agent）：管理页、能力方案与会话面板共用同一张归属表，
+		// 否则核心工具只会在会话里出现；会话面板据此把本会话拿不到的小组标成「当前会话未提供」。
+		items: pluginToolSources(runtime, listInstalledPlugins(), await runtime.allToolDefinitions()),
+	}));
 
 	registry.register("catalog.mcp", async (args) => {
 		const sessionId = readString(args, "sessionId", { max: 200 });
@@ -371,7 +375,8 @@ export function registerRuntimeOps(registry: OpRegistry, deps: RuntimeOpDeps): v
 		}
 		// 管理页（无会话）要看到已被全局排除的组才能取消排除；会话面板不展示它们。
 		const servers = await mcpCatalog(runtime, agent, { includeExcluded: agent === undefined });
-		return { servers };
+		// PTC 根下模型只能直接调用 run_code：面板据此提示「其余工具在程序里调用」。
+		return { servers, ptc: agent !== undefined && runtime.isPtcSession(agent) };
 	});
 
 	registry.register("catalog.agents", async (args) => {

@@ -9,7 +9,7 @@
  *
  * @module dsh-prompt-scope/client/session-draft
  */
-import type { AgentSession, AgentsFileInfo, EffectiveConfig, McpServerInfo, Overrides, Plan, PreparedSelection, PromptProfile, ScopeLayer, SessionStateResult, SkillRootInfo, SkillSummary } from "./types.ts";
+import type { AgentSession, AgentsFileInfo, EffectiveConfig, McpServerInfo, Overrides, Plan, PluginToolSourceInfo, PreparedSelection, PromptProfile, ScopeLayer, SessionStateResult, SkillRootInfo, SkillSummary } from "./types.ts";
 
 /** 面板加载到的全部数据。 */
 export interface PanelData {
@@ -20,10 +20,17 @@ export interface PanelData {
 	/** 技能来源表：分组排序取这里（旧版 Host 缺省时为空）。 */
 	sources: SkillRootInfo[];
 	servers: McpServerInfo[];
+	/** 会话是否运行在 PTC 根注册表下（`catalog.mcp` 的 `ptc`）。 */
+	mcpPtc?: boolean;
 	pending: PreparedSelection[];
 	agents: AgentSession[];
 	/** AGENTS.md 等指令文件清单。 */
 	instructionFiles: AgentsFileInfo[];
+	/**
+	 * 插件工具来源表（`catalog.plugin-tools`）：只用于把伪 server `plugin:<组名>`
+	 * 按插件归并成卡，不参与勾选与保存；取不到时缺省，面板退回一组一卡。
+	 */
+	pluginSources?: PluginToolSourceInfo[];
 	skillsError?: string;
 	mcpError?: string;
 	pendingError?: string;

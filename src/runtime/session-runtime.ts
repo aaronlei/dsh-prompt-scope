@@ -19,10 +19,11 @@ import { zstdDecompressSync } from "node:zlib";
 import { resolveAgentsHome, resolveDshHome } from "@deepseek-ai/dsh-home-paths";
 import type { Context } from "@deepseek-ai/cordis";
 import type { Agent, PreStepDecision } from "@deepseek-ai/dsh-agent";
+import { RUN_CODE_NAME } from "@deepseek-ai/dsh-tools";
 
 /** `enter` 决策里的消息类型（从 `PreStepDecision` 推导，避免额外依赖 dsh-llm）。 */
 type StepMessage = Extract<PreStepDecision, { kind: "enter" }>["messages"][number];
-import { createScope, scopeOf, scopeParentOf, type Scope, type ScopeKey } from "@deepseek-ai/dsh-scope";
+import { createScope, scopeChainOf, scopeOf, scopeParentOf, type Scope, type ScopeKey } from "@deepseek-ai/dsh-scope";
 import type { SkillCandidate, SkillDefinition, SkillSummary } from "@deepseek-ai/dsh-skill";
 import {
 	PERSONA_PREFIX_SECTION,
@@ -70,6 +71,7 @@ import {
 } from "./openai-skills.ts";
 import { mergeSkillSources } from "./settings.ts";
 import { resolveSessionPresence, SESSION_PRESENCE_TTL_MS, type SessionPresence } from "./session-presence.ts";
+import { toolViewOf, unionToolViews, type ToolsViewSource } from "./tool-view.ts";
 import type {
 	AgentsFileItem,
 	EffectiveConfigRecord,
@@ -79,6 +81,7 @@ import type {
 	PendingSelection,
 	PromptRecord,
 	StoreLike,
+	ToolDefinitionLike,
 } from "./types.ts";
 import type { LayerSnapshot } from "../store/types.ts";
 import { nowIso, workspaceKey } from "../shared.ts";
@@ -263,6 +266,9 @@ export interface EffectiveContext {
 	cwd: string;
 }
 
+/** 全集工具定义的缓存时长。 */
+const ALL_TOOLS_TTL_MS = 30_000;
+
 /**
  * 预设注册表的最小形状。
  *
@@ -270,7 +276,9 @@ export interface EffectiveContext {
  * 也没有 `acquireScope()`。两者都按「无法读取预设层」降级，不写进 `inject`。
  */
 interface PresetRegistryLike {
-	acquireScope?: () => Promise<PresetScopeLease>;
+	acquireScope?: (id?: string) => Promise<PresetScopeLease>;
+	/** 全部已声明预设（含激活失败的）；旧版宿主没有该方法时只读默认预设。 */
+	list?: () => Promise<readonly { id: string }[]>;
 }
 
 /** 一次预设 scope 租约；`[Symbol.asyncDispose]` 释放引用计数。 */
@@ -413,6 +421,8 @@ export class SessionRuntime {
 	 * 保存设置时经 `refreshAllSkillCatalogs()` 失效。
 	 */
 	private pluginToolSourceCache: readonly string[] | undefined;
+	/** 全集工具定义的短缓存：枚举会挂载预设子树，不必每次打开页面都重扫。 */
+	private allToolsCache: { at: number; items: readonly ToolDefinitionLike[] } | undefined;
 	/**
 	 * 读不到会话历史时的兜底标记：这种宿主上只能保证「每个会话注入一次」，
 	 * 否则每个 pre-step 都会重复下发同一条指令消息。
@@ -1561,22 +1571,116 @@ export class SessionRuntime {
 		return key === undefined ? undefined : scopeParentOf(key);
 	}
 
+	/** 宿主 `ctx.tools` 的工具视图形状；`selectRoot` 在宿主类型里是私有的，只能在这里放宽。 */
+	private get toolsView(): ToolsViewSource {
+		return this.deps.ctx.tools as unknown as ToolsViewSource;
+	}
+
 	/**
-	 * agent 可见的工具名（global + Agent 预设层的父 scope 视图）。
+	 * 会话面板用的工具视图：agent 实际能调用的工具。
 	 *
-	 * 不能用 `tools.getAll(agent)`：插件自己的 agent scope key 就是 `agent` 对象，
-	 * 传入它会读到本插件注册的工具 restrict——刷新 deny 名单时等于「用自己的上一版结果
-	 * 推断这一版」，被禁工具会从视图里消失，恢复启用后反而算不出需要撤销的限制。
+	 * = 父 scope 视图 ∪ agent 自身 scope 视图。父视图覆盖 global + 预设层；agent 视图补上
+	 * 只在 agent scope 可见的注册（Team 任务板、联网工具等按 Agent 注册的工具）与 PTC 根
+	 * 在程序里绑定的工具。agent 视图会读到本插件自己的 restrict，但被隐藏的名字仍在父
+	 * 视图里，所以并集不受影响——刷新 deny 名单用的是 {@link mcpToolNames}（只看父视图）。
+	 *
+	 * @param agent - 目标会话。
+	 * @returns 工具定义列表（名字唯一）。
+	 */
+	mcpToolDefinitions(agent: Agent): readonly ToolDefinitionLike[] {
+		const key = scopeOf(agent.ctx as unknown as Context);
+		return unionToolViews([
+			toolViewOf(this.toolsView, this.hostSkillScope(agent)),
+			toolViewOf(this.toolsView, key),
+		]);
+	}
+
+	/**
+	 * agent 继承到的工具名（global + Agent 预设层的父 scope 视图，含 PTC 根的程序绑定）。
+	 *
+	 * 刷新 deny 名单只能用这个视图：插件自己的 agent scope key 就是 `agent` 对象，
+	 * 传入它会读到本插件注册的工具 restrict——等于「用自己的上一版结果推断这一版」，
+	 * 被禁工具会从视图里消失，恢复启用后反而算不出需要撤销的限制。
 	 *
 	 * @param agent - 目标会话。
 	 * @returns 工具名列表；父 scope 不可解析时退回全局视图。
 	 */
 	mcpToolNames(agent: Agent): readonly string[] {
-		const scope = this.hostSkillScope(agent);
-		const definitions = scope === undefined
-			? this.deps.ctx.tools.getAll()
-			: this.deps.ctx.tools.getAll(scope);
-		return definitions.map((definition) => definition.name);
+		return toolViewOf(this.toolsView, this.hostSkillScope(agent)).definitions.map((definition) => definition.name);
+	}
+
+	/**
+	 * 会话是否运行在 PTC 根注册表下（模型只能直接调用 `run_code`）。
+	 *
+	 * @param agent - 目标会话。
+	 * @returns 是否 PTC 根；读不到根注册表时按否处理。
+	 */
+	isPtcSession(agent: Agent): boolean {
+		return toolViewOf(this.toolsView, scopeOf(agent.ctx as unknown as Context)).ptc;
+	}
+
+	/**
+	 * 宿主上「所有」工具定义：全局 + 每个已声明预设的当前版本 + 存活 Agent 的 scope 链。
+	 *
+	 * 管理页与能力方案要列全集（否则核心工具只在会话里看得见、无法全局排除）；具体会话
+	 * 用 {@link mcpToolDefinitions} 取所选预设的交集。预设可能尚未被任何会话挂载，
+	 * `agentPresets.acquireScope(id)` 会给出该预设当前版本的 scope key（冷读租约，读完即释放）。
+	 *
+	 * 结果按名字去重并缓存一小段时间：枚举会挂载预设子树，频繁重扫没有意义。
+	 *
+	 * @returns 工具定义列表（名字唯一）。
+	 */
+	async allToolDefinitions(): Promise<readonly ToolDefinitionLike[]> {
+		if (this.allToolsCache !== undefined && Date.now() - this.allToolsCache.at < ALL_TOOLS_TTL_MS) {
+			return this.allToolsCache.items;
+		}
+		const byName = new Map<string, ToolDefinitionLike>();
+		/** 单个视图读失败（名字有多份定义等）时跳过该视图，不影响其余视图。 */
+		const collect = (scope?: ScopeKey): void => {
+			try {
+				for (const definition of toolViewOf(this.toolsView, scope).definitions) {
+					if (!byName.has(definition.name)) byName.set(definition.name, definition);
+				}
+			}
+			catch (error) {
+				this.deps.logger.warn(`[prompt-scope] 读取工具视图失败：${errorMessage(error)}`);
+			}
+		};
+		collect();
+		for (const agent of this.liveAgents()) {
+			for (const key of scopeChainOf(scopeOf(agent.ctx as unknown as Context))) collect(key);
+		}
+		// 预设服务不在本插件的依赖里：宿主没有该服务或版本较旧时，只取上面的视图。
+		const presets = this.deps.ctx.get("agentPresets") as PresetRegistryLike | undefined;
+		if (presets !== undefined && typeof presets.acquireScope === "function") {
+			try {
+				// 逐个预设冷读一次（租约读完即释放）；`list()` 不可用时至少读默认预设。
+				const ids = typeof presets.list === "function"
+					? (await presets.list()).map((preset) => preset.id)
+					: [undefined];
+				for (const id of ids) {
+					// 单个预设激活失败（broken）不应中断其余预设的枚举。
+					try {
+						const lease = await presets.acquireScope(id);
+						try {
+							collect(lease.key);
+						}
+						finally {
+							await releasePresetScope(lease);
+						}
+					}
+					catch (error) {
+						this.deps.logger.warn(`[prompt-scope] 读取预设 ${String(id)} 的工具视图失败：${errorMessage(error)}`);
+					}
+				}
+			}
+			catch (error) {
+				this.deps.logger.warn(`[prompt-scope] 枚举预设工具视图失败：${errorMessage(error)}`);
+			}
+		}
+		const items = [...byName.values()];
+		this.allToolsCache = { at: Date.now(), items };
+		return items;
 	}
 
 	/** 宿主可见的技能目录（global + Agent 预设层，不含本插件 mask）。 */
@@ -2079,7 +2183,8 @@ export class SessionRuntime {
 	/**
 	 * 当前配置下应隐藏的 MCP 工具 public 名（供 scope restrict 使用）。
 	 *
-	 * 用 agent 视图而非全局视图：预设层与祖先 scope 里的 MCP client 才看得见。
+	 * 用父 scope 视图而非全局视图：预设层与祖先 scope 里的 MCP client 才看得见；
+	 * PTC 根下父视图还要带上程序绑定，否则被禁的工具仍会出现在 SDK 声明里。
 	 * `tools.restrict()` 只接受它自己那份 restrictableNames（global + inherited），
 	 * 传进去一个不在其中的名字会抛错，因此这里只保留"全局视图里也存在"的名字；
 	 * agent 自有 scope 里的注册（如 on-demand loader 加载的工具）交给 `tools.guard()` 兜底。
@@ -2099,6 +2204,8 @@ export class SessionRuntime {
 			// 插件工具：deny 名单不校验名字，可以直接写父 scope 里看不到的更深层注册
 			//（例如 agent scope 的 on-demand 工具）；没被 restrict 拦住的由 guard 兜底。
 			if (pluginToolGroupOf(name) === undefined) continue;
+			// `run_code` 是 PTC 根保留的程序入口：宿主拒绝把它写进 restrict，由 guard 兜底。
+			if (name === RUN_CODE_NAME) continue;
 			if (!SessionRuntime.isToolEnabled(config, name, excluded)) names.push(name);
 		}
 		return names.sort();

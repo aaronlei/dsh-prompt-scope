@@ -15,6 +15,8 @@
 import { useCallback, useState } from "react";
 import type { ReactNode } from "react";
 import { catalog, settings as settingsApi } from "../api.ts";
+import { sourceBadge, sourceTitle, sourceTotals, toolCountOf } from "../plugin-groups.ts";
+import { PluginToolList } from "./ServerCards.tsx";
 import type { PluginToolSourceInfo, PluginToolsInfo, PluginToolGroupInfo, Translate } from "../types.ts";
 import {
 	Badge,
@@ -34,40 +36,6 @@ import {
 	useLocked,
 	useToast,
 } from "./shared.tsx";
-
-/** 来源徽章：插件 / DSH 内建（醒目警示色）/ 运行时注册。 */
-function sourceBadge(item: PluginToolSourceInfo, t: Translate): { label: string; tone: "brand" | "warn" | "default" } {
-	if (item.plugin === undefined) return { label: t("pluginTools.runtime"), tone: "default" };
-	return item.plugin.origin === "dsh"
-		? { label: t("pluginTools.fromDsh"), tone: "warn" }
-		: { label: t("pluginTools.fromPlugin"), tone: "brand" };
-}
-
-/** 来源标题：插件用包名，运行时注册用小组名。 */
-function sourceTitle(item: PluginToolSourceInfo): string {
-	return item.plugin?.packageName ?? item.groups[0]?.group ?? item.key;
-}
-
-/** 统计工具数。 */
-function toolCountOf(item: PluginToolSourceInfo): number {
-	return item.groups.reduce((total, group) => total + group.tools.length, 0);
-}
-
-/** 工具清单（浮层内容）：名称 + 说明。 */
-function ToolList(props: { tools: PluginToolGroupInfo["tools"]; t: Translate }): ReactNode {
-	const { tools, t } = props;
-	if (tools.length === 0) return <div className="dps-hint">{t("pluginTools.noTools")}</div>;
-	return (
-		<div className="dps-popoverStack">
-			{tools.map((tool) => (
-				<div key={tool.name} className="dps-popoverStack">
-					<span className="dps-tag dps-tagAccent dps-mono">{tool.name}</span>
-					{tool.description === "" ? null : <span className="dps-faint dps-skillPath">{tool.description}</span>}
-				</div>
-			))}
-		</div>
-	);
-}
 
 /** 一个工具小组：一行铺开（排除勾选 + 组名 + 计数 + 展开工具浮层）。 */
 function GroupRow(props: {
@@ -93,7 +61,7 @@ function GroupRow(props: {
 					label={t("pluginTools.toolCount", { count: group.tools.length })}
 					title={t("pluginTools.toolsTitle", { count: group.tools.length })}
 				>
-					<ToolList tools={group.tools} t={t} />
+					<PluginToolList tools={group.tools} t={t} />
 				</Disclosure>
 			</div>
 		</div>
@@ -139,7 +107,7 @@ function SourceCard(props: {
 				) : (
 					<>
 						<div className="dps-rowWrap">
-							<span className="dps-mono dps-faint">{plugin.path}</span>
+							<span className="dps-mono dps-faint dps-pathText" title={plugin.path}>{plugin.path}</span>
 							{plugin.version === undefined
 								? null
 								: <Badge tone="default">{t("pluginTools.version", { version: plugin.version })}</Badge>}
@@ -171,7 +139,7 @@ function SourceCard(props: {
 						label={t("pluginTools.toolsTitle", { count: toolCount })}
 						title={t("pluginTools.toolsTitle", { count: toolCount })}
 					>
-						<ToolList tools={item.groups.flatMap((group) => group.tools)} t={t} />
+						<PluginToolList tools={item.groups.flatMap((group) => group.tools)} t={t} />
 					</Disclosure>
 				) : null}
 			</div>
@@ -184,8 +152,14 @@ export function PluginTools(props: { t: Translate }): ReactNode {
 	const { t } = props;
 	const locked = useLocked();
 	const [toast, showToast] = useToast();
-	/** 待确认的 DSH 内建插件排除：排除会影响 DSH 自身功能，必须先说明后果。 */
-	const [pendingExclude, setPendingExclude] = useState<PluginToolSourceInfo | undefined>(undefined);
+	/**
+	 * 待确认的 DSH 内建排除：排除会影响 DSH 自身功能，必须先说明后果。
+	 *
+	 * 插件级（`group` 缺省）与组级都要确认——只提示其中一种等于默许另一种悄悄关掉核心功能。
+	 */
+	const [pendingExclude, setPendingExclude] = useState<
+		{ item: PluginToolSourceInfo; group?: PluginToolGroupInfo } | undefined
+	>(undefined);
 
 	const load = useCallback(async (): Promise<PluginToolsInfo> => {
 		const result = await catalog.pluginTools();
@@ -221,7 +195,7 @@ export function PluginTools(props: { t: Translate }): ReactNode {
 	/** 插件级勾选：DSH 内建的排除先弹确认（会影响 DSH 自身功能）。 */
 	const requestTogglePlugin = (item: PluginToolSourceInfo, checked: boolean): void => {
 		if (checked && item.plugin?.origin === "dsh") {
-			setPendingExclude(item);
+			setPendingExclude({ item });
 			return;
 		}
 		togglePlugin(item, checked);
@@ -234,9 +208,17 @@ export function PluginTools(props: { t: Translate }): ReactNode {
 		void saveExclusions([...next]);
 	};
 
+	/** 组级勾选：DSH 内建的组同样先弹确认。 */
+	const requestToggleGroup = (item: PluginToolSourceInfo, group: PluginToolGroupInfo, checked: boolean): void => {
+		if (checked && item.plugin?.origin === "dsh") {
+			setPendingExclude({ item, group });
+			return;
+		}
+		toggleGroup(item, group, checked);
+	};
+
 	const items = state.data?.items ?? [];
-	const groupCount = items.reduce((total, item) => total + item.groups.length, 0);
-	const toolCount = items.reduce((total, item) => total + toolCountOf(item), 0);
+	const totals = sourceTotals(items);
 
 	return (
 		<TabPage>
@@ -257,7 +239,10 @@ export function PluginTools(props: { t: Translate }): ReactNode {
 							{t("tab.tools")}
 						</span>
 						<span className="dps-sectionCount">
-							{t("pluginTools.summary", { sources: items.length, groups: groupCount, tools: toolCount })}
+							{t("pluginTools.summary", { plugins: totals.plugins, groups: totals.groupCount, tools: totals.toolCount })}
+							{totals.unattributed === 0
+								? null
+								: ` · ${t("pluginTools.summaryUnattributed", { count: totals.unattributed })}`}
 						</span>
 					</h3>
 					<Disclosure label={t("pluginTools.rules")} title={t("pluginTools.rules")} icon="info">
@@ -276,7 +261,7 @@ export function PluginTools(props: { t: Translate }): ReactNode {
 									t={t}
 									locked={locked}
 									onTogglePlugin={requestTogglePlugin}
-									onToggleGroup={toggleGroup}
+									onToggleGroup={requestToggleGroup}
 								/>
 							))}
 						</div>
@@ -287,18 +272,26 @@ export function PluginTools(props: { t: Translate }): ReactNode {
 			<ConfirmDialog
 				open={pendingExclude !== undefined}
 				title={t("pluginTools.dshExcludeTitle")}
-				message={t("pluginTools.dshExcludeMessage", {
-					name: pendingExclude?.plugin?.packageName ?? "",
-					count: pendingExclude === undefined ? 0 : toolCountOf(pendingExclude),
-				})}
+				message={pendingExclude?.group === undefined
+					? t("pluginTools.dshExcludeMessage", {
+						name: pendingExclude?.item.plugin?.packageName ?? "",
+						count: pendingExclude === undefined ? 0 : toolCountOf(pendingExclude.item),
+					})
+					: t("pluginTools.dshExcludeGroupMessage", {
+						name: pendingExclude.item.plugin?.packageName ?? "",
+						group: pendingExclude.group.group,
+						count: pendingExclude.group.tools.length,
+					})}
 				confirmLabel={t("pluginTools.dshExcludeConfirm")}
 				cancelLabel={t("cancel")}
 				danger
 				onCancel={() => setPendingExclude(undefined)}
 				onConfirm={() => {
-					const item = pendingExclude;
+					const pending = pendingExclude;
 					setPendingExclude(undefined);
-					if (item !== undefined) togglePlugin(item, true);
+					if (pending === undefined) return;
+					if (pending.group === undefined) togglePlugin(pending.item, true);
+					else toggleGroup(pending.item, pending.group, true);
 				}}
 			/>
 			<Toast message={toast} />

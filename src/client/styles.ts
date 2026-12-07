@@ -312,6 +312,8 @@ button.dps-metricMini:hover { border-color: var(--dps-brand-line); box-shadow: v
 .dps-grow { flex: 1 1 auto; min-width: 0; }
 .dps-muted { color: var(--dps-text-2); }
 .dps-faint { color: var(--dps-text-3); }
+/* 安装目录等长路径：占满剩余宽度并省略，右侧徽章留在同一行；完整路径在 title 里。 */
+.dps-pathText { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .dps-hint { font-size: 12px; line-height: 1.6; color: var(--dps-text-3); }
 .dps-mono { font-family: var(--dps-font-mono); font-size: 12px; font-variant-ligatures: none; }
 .dps-divider { height: 1px; background: var(--dps-border-subtle); margin: 14px 0; border: 0; }
@@ -387,7 +389,11 @@ button.dps-metricMini:hover { border-color: var(--dps-brand-line); box-shadow: v
 .dps-search { max-width: 320px; }
 .dps-check { display: inline-flex; gap: 8px; align-items: center; font-size: 13px; cursor: pointer; min-width: 0; }
 .dps-check input { accent-color: var(--dps-brand); width: 15px; height: 15px; margin: 0; flex: none; cursor: pointer; }
-.dps-checkName { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dps-checkName { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+/* 复选框标签内容保持一行：名字过长省略（完整名在 title 里），徽章不压缩、不换行 */
+.dps-checkInline { display: flex; align-items: center; gap: 6px; min-width: 0; flex-wrap: nowrap; }
+.dps-checkInline > .dps-mono { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.dps-checkInline > .dps-badge { flex: none; }
 
 /* 工具栏与搜索 */
 .dps-toolbar {
@@ -504,6 +510,8 @@ button.dps-metricMini:hover { border-color: var(--dps-brand-line); box-shadow: v
 }
 .dps-panelSectionTitle > span:first-child { display: inline-flex; align-items: center; gap: 7px; min-width: 0; }
 .dps-sectionCount { color: var(--dps-text-3); font-weight: 500; font-size: 12px; }
+/* 窄抽屉里长计数不溢出标题：允许在自身宽度内换行并保持右对齐。 */
+.dps-panelSectionTitle > .dps-sectionCount { min-width: 0; text-align: right; }
 
 .dps-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
 .dps-listItem {

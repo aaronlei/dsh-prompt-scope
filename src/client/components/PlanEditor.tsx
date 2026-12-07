@@ -15,17 +15,18 @@ import type {
 	Plan,
 	PlanMcp,
 	PlanSaveInput,
+	PluginToolSourceInfo,
 	PromptProfile,
 	SkillRootInfo,
 	SkillSummary,
 	Translate,
 } from "../types.ts";
 import { groupSkills, type SkillGroup } from "../skill-groups.ts";
+import { groupPluginServers, pluginGroupOf, pluginTotals, sourceTitle, type PluginSourceGroup } from "../plugin-groups.ts";
+import { DshDisableConfirm, McpServerCard, PluginSourceCards, type DshDisablePending } from "./ServerCards.tsx";
 import { SkillGroups } from "./SkillGroups.tsx";
 import {
-	Badge,
 	Button,
-	Checkbox,
 	CountChip,
 	ConfirmDialog,
 	EmptyState,
@@ -91,6 +92,8 @@ interface PlanData {
 	/** Host 实际使用的技能解析根（配置页默认是中性根，不取 dsh web 的启动目录）。 */
 	skillCwd?: string;
 	servers: McpServerInfo[];
+	/** 插件工具来源表（全集）：把伪 server 归并成「一个插件一张卡」，并补齐全局视图里没有的小组。 */
+	pluginSources: PluginToolSourceInfo[];
 	skillsError?: string;
 	mcpError?: string;
 }
@@ -261,11 +264,12 @@ export function PlanEditor(props: { t: Translate }): ReactNode {
 	};
 
 	const load = useCallback(async (): Promise<PlanData> => {
-		const [planResult, promptResult, skillResult, mcpResult] = await Promise.all([
+		const [planResult, promptResult, skillResult, mcpResult, pluginResult] = await Promise.all([
 			plans.list(),
 			prompts.list(),
 			catalog.skills(undefined, appliedSkillCwd === "" ? undefined : appliedSkillCwd),
 			catalog.mcp(),
+			catalog.pluginTools(),
 		]);
 		if (!planResult.ok) throw new Error(failureText(planResult, t));
 		if (!promptResult.ok) throw new Error(failureText(promptResult, t));
@@ -276,6 +280,8 @@ export function PlanEditor(props: { t: Translate }): ReactNode {
 			sources: skillResult.ok ? (skillResult.sources ?? []) : [],
 			...(skillResult.ok && skillResult.cwd !== undefined ? { skillCwd: skillResult.cwd } : {}),
 			servers: mcpResult.ok ? mcpResult.servers : [],
+			// 归属表取不到时退回一组一卡，方案仍可按伪 server 名单勾选。
+			pluginSources: pluginResult.ok ? pluginResult.items : [],
 			...(skillResult.ok ? {} : { skillsError: failureText(skillResult, t) }),
 			...(mcpResult.ok ? {} : { mcpError: failureText(mcpResult, t) }),
 		};
@@ -283,11 +289,75 @@ export function PlanEditor(props: { t: Translate }): ReactNode {
 	const state = useAsync(load, [load]);
 
 	const data = state.data;
+	// 插件工具按来源归并成卡；方案不绑定会话，全集里的小组都可以勾选。
+	const pluginGroups = useMemo(
+		() => groupPluginServers(data?.servers ?? [], data?.pluginSources ?? []),
+		[data?.servers, data?.pluginSources],
+	);
+	const pluginTotal = useMemo(() => pluginTotals(pluginGroups), [pluginGroups]);
+	const mcpServers = useMemo(
+		() => (data?.servers ?? []).filter((server) => server.kind !== "plugin"),
+		[data?.servers],
+	);
+	/** 草稿与保存用的 server 清单：真实 MCP server + 全部插件小组（含只在预设层出现的小组）。 */
+	const servers = useMemo(
+		() => [...mcpServers, ...pluginGroups.flatMap((group) => group.groups.map((entry) => entry.server))],
+		[mcpServers, pluginGroups],
+	);
 	const promptNames = useMemo(() => {
 		const names = new Map<string, string>();
 		for (const prompt of data?.prompts ?? []) names.set(prompt.id, prompt.name);
 		return names;
 	}, [data?.prompts]);
+	/** 伪 server → 所属插件来源：判断停用的是不是 DSH 内建插件。 */
+	const pluginSourceOf = useMemo(() => {
+		const map = new Map<string, PluginSourceGroup>();
+		for (const group of pluginGroups) {
+			for (const entry of group.groups) map.set(entry.server.name, group);
+		}
+		return map;
+	}, [pluginGroups]);
+	/** 待确认的 DSH 内建停用：插件级或组级，确认后才写草稿。 */
+	const [pendingDisable, setPendingDisable] = useState<DshDisablePending | undefined>(undefined);
+	/** 勾选/取消一个插件工具小组；停用 DSH 内建的小组先确认。 */
+	const requestPluginGroupToggle = (server: McpServerInfo, checked: boolean): void => {
+		if (draft === null) return;
+		const apply = (): void => setDraft({
+			...draft,
+			serverChecks: { ...draft.serverChecks, [server.name]: checked },
+		});
+		const source = pluginSourceOf.get(server.name)?.source;
+		if (!checked && source !== undefined && source.plugin?.origin === "dsh") {
+			setPendingDisable({
+				name: sourceTitle(source),
+				group: pluginGroupOf(server),
+				count: server.tools.length,
+				apply,
+			});
+			return;
+		}
+		apply();
+	};
+	/** 勾选/取消整个插件；停用 DSH 内建插件先确认。 */
+	const requestPluginSourceToggle = (group: PluginSourceGroup, checked: boolean): void => {
+		if (draft === null) return;
+		const apply = (): void => setDraft({
+			...draft,
+			serverChecks: {
+				...draft.serverChecks,
+				...Object.fromEntries(group.groups.map((entry) => [entry.server.name, checked])),
+			},
+		});
+		if (!checked && group.source !== undefined && group.source.plugin?.origin === "dsh") {
+			setPendingDisable({
+				name: sourceTitle(group.source),
+				count: group.groups.reduce((sum, entry) => sum + entry.server.tools.length, 0),
+				apply,
+			});
+			return;
+		}
+		apply();
+	};
 	// 技能按来源分组：组头可一键全选/取消，组说明来自来源表的 note。
 	const skillGroups = useMemo(
 		() => groupSkills(data?.skills ?? [], data?.sources ?? []),
@@ -317,7 +387,6 @@ export function PlanEditor(props: { t: Translate }): ReactNode {
 			return;
 		}
 		const skills = data?.skills ?? [];
-		const servers = data?.servers ?? [];
 		setSaving(true);
 		setActionError(undefined);
 		const result = await callApi(
@@ -480,55 +549,57 @@ export function PlanEditor(props: { t: Translate }): ReactNode {
 							</h4>
 							<div className="dps-hint">{t("plan.mcpHint")}</div>
 							{data?.mcpError === undefined ? null : <ErrorNotice message={data.mcpError} />}
-							{(data?.servers ?? []).length === 0 ? <div className="dps-muted">{t("plan.mcpEmpty")}</div> : null}
+							{mcpServers.length === 0 ? <div className="dps-muted">{t("plan.mcpEmpty")}</div> : null}
 							<div className="dps-stack">
-								{(data?.servers ?? []).map((server) => {
-									const serverChecked = draft.serverChecks[server.name] !== false;
-									return (
-										<div key={server.name} className="dps-card">
-											<div className="dps-cardBody dps-stack">
-												<Checkbox
-													checked={serverChecked}
-													label={(
-														<span className="dps-rowWrap">
-															<span className="dps-label dps-mono">{server.name}</span>
-															{server.kind === "plugin" ? <Badge tone="brand">{t("mcp.pluginTools")}</Badge> : null}
-														</span>
-													)}
-													onChange={(checked) => setDraft({
-														...draft,
-														serverChecks: { ...draft.serverChecks, [server.name]: checked },
-													})}
-													title={t("plan.serverEnable")}
-												/>
-												{server.tools.length === 0 ? (
-													<div className="dps-faint">{t("plan.noTools")}</div>
-												) : (
-													<div className="dps-checkGrid">
-														{server.tools.map((tool) => (
-															<Checkbox
-																key={tool.name}
-																checked={draft.toolChecks[server.name]?.[tool.name] !== false}
-																disabled={!serverChecked}
-																label={<span className="dps-mono">{tool.name}</span>}
-																title={t("plan.toolEnable", { name: tool.name })}
-																onChange={(checked) => setDraft({
-																	...draft,
-																	toolChecks: {
-																		...draft.toolChecks,
-																		[server.name]: { ...(draft.toolChecks[server.name] ?? {}), [tool.name]: checked },
-																	},
-																})}
-															/>
-														))}
-													</div>
-												)}
-											</div>
-										</div>
-									);
-								})}
+								{mcpServers.map((server) => (
+									<McpServerCard
+										key={server.name}
+										t={t}
+										server={server}
+										checked={draft.serverChecks[server.name] !== false}
+										checkedTool={(tool) => draft.toolChecks[server.name]?.[tool.name] !== false}
+										onToggle={(checked) => setDraft({
+											...draft,
+											serverChecks: { ...draft.serverChecks, [server.name]: checked },
+										})}
+										onToggleTool={(tool, checked) => setDraft({
+											...draft,
+											toolChecks: {
+												...draft.toolChecks,
+												[server.name]: { ...(draft.toolChecks[server.name] ?? {}), [tool.name]: checked },
+											},
+										})}
+									/>
+								))}
 							</div>
 						</div>
+
+						{/* 插件自有工具不是 MCP server：单独成区，按插件归并成卡。 */}
+						{pluginGroups.length === 0 ? null : (
+							<div className="dps-subsection">
+								<h4 className="dps-subTitle">
+									<span className="dps-sectionIcon"><Icon name="sparkle" size={14} /></span>
+									{t("tab.tools")}
+									<span className="dps-sectionCount">
+										{t("pluginTools.summary", {
+											plugins: pluginTotal.plugins,
+											groups: pluginTotal.groupCount,
+											tools: pluginTotal.toolCount,
+										})}
+									</span>
+								</h4>
+								<div className="dps-hint">{t("plan.pluginToolsHint")}</div>
+								<div className="dps-stack">
+									<PluginSourceCards
+										t={t}
+										groups={pluginGroups}
+										checkedOf={(server) => draft.serverChecks[server.name] !== false}
+										onToggleServer={requestPluginGroupToggle}
+										onToggleSource={requestPluginSourceToggle}
+									/>
+								</div>
+							</div>
+						)}
 					</div>
 				</div>
 			)}
@@ -585,7 +656,7 @@ export function PlanEditor(props: { t: Translate }): ReactNode {
 									size="small"
 									onClick={() => {
 										setActionError(undefined);
-										setDraft(draftOf(plan, data?.skills ?? [], data?.servers ?? []));
+										setDraft(draftOf(plan, data?.skills ?? [], servers));
 									}}
 								>
 									<Icon name="edit" size={13} />
@@ -621,6 +692,16 @@ export function PlanEditor(props: { t: Translate }): ReactNode {
 				onCancel={() => setConfirm(undefined)}
 				onConfirm={() => {
 					if (confirm !== undefined) void deletePlan(confirm.id);
+				}}
+			/>
+			<DshDisableConfirm
+				t={t}
+				pending={pendingDisable}
+				onCancel={() => setPendingDisable(undefined)}
+				onConfirm={() => {
+					const pending = pendingDisable;
+					setPendingDisable(undefined);
+					pending?.apply();
 				}}
 			/>
 			<Toast message={toast} />

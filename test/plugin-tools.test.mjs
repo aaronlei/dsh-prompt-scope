@@ -178,6 +178,52 @@ test("plugin-inventory: 来源卡片带插件信息、工具说明与排除态",
 	assert.equal(read.groups[0].excluded, true);
 });
 
+test("plugin-inventory: 传入工具定义时按该视图建表（会话 agent 视图）", () => {
+	const runtime = {
+		disabledPluginToolSources: () => [],
+		context: () => ({
+			tools: {
+				// 全局注册表里只有连接器工具；核心工具注册在 Agent 预设层，不在这里。
+				getAll: () => [{ name: "mcp_connector_tool_search", description: "搜索已连接服务的工具" }],
+			},
+		}),
+	};
+	// 会话面板传入 agent 父 scope 视图：多出来的组必须同样进入归属表，而不是只在面板里显示成未归属。
+	const definitions = [
+		{ name: "mcp_connector_tool_search", description: "搜索已连接服务的工具" },
+		{ name: "list_mcp_resources", description: "列出 MCP 资源" },
+	];
+	const items = pluginToolSources(runtime, PLUGINS, definitions);
+	assert.deepEqual(
+		items.flatMap((item) => item.groups.map((group) => group.group)),
+		["mcp_connector", "list_mcp"],
+		"归属表按传入视图枚举，全局视图里没有的组也要出现",
+	);
+	assert.equal(items.find((item) => item.key === "dsh-mcp-connector")?.builtin, false, "能匹配到包的组照常归属");
+});
+
+test("plugin-inventory: 用户安装的插件在前，DSH 内建其次，运行时注册最后", () => {
+	const packages = [
+		{ packageName: "@deepseek-ai/dsh-timeline", version: "1", path: "/tmp/dsh-timeline", origin: "dsh" },
+		{ packageName: "dsh-mcp-connector", version: "1", path: "/tmp/connector", origin: "profile" },
+	];
+	const runtime = {
+		disabledPluginToolSources: () => [],
+		context: () => ({ tools: { getAll: () => [] } }),
+	};
+	const definitions = [
+		{ name: "timeline_pull" },
+		{ name: "mcp_connector_tool_search" },
+		{ name: "zzz_unknown_tool" },
+	];
+	const items = pluginToolSources(runtime, packages, definitions);
+	assert.deepEqual(items.map((item) => item.key), [
+		"dsh-mcp-connector",
+		"@deepseek-ai/dsh-timeline",
+		"runtime:zzz_unknown",
+	]);
+});
+
 test("store: disabledPluginToolSources 往返、部分更新与非法值", (t) => {
 	const { dataDir, store } = setup(t);
 	const saved = store.saveSkillSettings({ disabledPluginToolSources: ["mcp_connector", "read_file"] });

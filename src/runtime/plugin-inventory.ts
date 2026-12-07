@@ -19,7 +19,7 @@ import { existsSync, readFileSync, readdirSync, realpathSync, statSync } from "n
 import { dirname, join } from "node:path";
 import { resolveDshHome } from "@deepseek-ai/dsh-home-paths";
 import { pluginToolGroupOf } from "../plugin-tools.ts";
-import type { PluginToolItem, PluginToolSourceItem, SessionRuntimeLike } from "./types.ts";
+import type { PluginToolItem, PluginToolSourceItem, SessionRuntimeLike, ToolDefinitionLike } from "./types.ts";
 
 /** 包来源：用户 profile 安装的插件，或 DSH 发行版自带。 */
 export type PluginOrigin = "profile" | "dsh";
@@ -412,10 +412,17 @@ export function matchInstalledPlugin(
 export function pluginToolSources(
 	runtime: Pick<SessionRuntimeLike, "context" | "disabledPluginToolSources">,
 	packages: readonly InstalledPluginInfo[] = listInstalledPlugins(),
+	/**
+	 * 枚举工具定义；缺省用全局注册表。
+	 *
+	 * 会话面板要传 agent 的父 scope 视图：`bash` / `apply_patch` 这类核心工具注册在
+	 * Agent 预设层，全局注册表里没有，只按全局视图建表会让面板里的工具组全部归属不到插件。
+	 */
+	definitions?: readonly ToolDefinitionLike[],
 ): PluginToolSourceItem[] {
 	const excluded = new Set(runtime.disabledPluginToolSources());
 	const groups = new Map<string, PluginToolItem[]>();
-	for (const definition of runtime.context().tools.getAll()) {
+	for (const definition of definitions ?? runtime.context().tools.getAll()) {
 		const name = definition.name;
 		// MCP 工具走 MCP 目录；本插件自己的管理工具不参与自管。
 		if (name.startsWith("mcp__") || name.startsWith("pscope_")) continue;
@@ -446,9 +453,14 @@ export function pluginToolSources(
 		excluded: entry.groups.every((group) => group.excluded),
 		groups: entry.groups.sort((left, right) => left.group.localeCompare(right.group)),
 	}));
-	// 有归属的排前面（按包名），运行时注册按组名排后面，便于发现没覆盖的来源。
+	// 排序：用户安装的插件在前，DSH 内建其次，匹配不到包的运行时注册排最后（便于发现没覆盖的来源）。
+	const rankOf = (item: PluginToolSourceItem): number => {
+		if (item.plugin === undefined) return 2;
+		return item.plugin.origin === "dsh" ? 1 : 0;
+	};
 	return items.sort((left, right) => {
-		if (left.builtin !== right.builtin) return left.builtin ? 1 : -1;
+		const byRank = rankOf(left) - rankOf(right);
+		if (byRank !== 0) return byRank;
 		return left.key.localeCompare(right.key);
 	});
 }

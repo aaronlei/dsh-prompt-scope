@@ -270,7 +270,13 @@ export const catalog = {
 	mcp(sessionId?: string): Promise<ApiResult<McpCatalogInfo>> {
 		return postOp("catalog.mcp", sessionId === undefined ? {} : { sessionId });
 	},
-	/** 插件工具来源：按已安装插件包归属，带工具说明与全局排除态。 */
+	/**
+	 * 插件工具来源：按已安装插件包归属，带工具说明与全局排除态。
+	 *
+	 * 始终是全集（全局 + 所有 DSH 预设 + 存活 Agent）：核心工具注册在 Agent 预设层，
+	 * 只按全局注册表建表会让它们归属不到插件；会话面板再按 `catalog.mcp` 的会话视图
+	 * 标出本会话拿不到的小组。
+	 */
 	pluginTools(): Promise<ApiResult<PluginToolsInfo>> {
 		return postOp("catalog.plugin-tools");
 	},

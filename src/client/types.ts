@@ -460,6 +460,8 @@ export interface SkillSourcesInfo {
 /** `catalog.mcp` 返回。 */
 export interface McpCatalogInfo {
 	servers: McpServerInfo[];
+	/** 会话运行在 PTC 根注册表下：模型只能直接调用 `run_code`，其余工具在程序里调用。 */
+	ptc?: boolean;
 }
 
 /** 一条插件工具。 */

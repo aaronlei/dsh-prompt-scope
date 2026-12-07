@@ -135,18 +135,21 @@ export async function mcpCatalog(
 		entry.group = group;
 		return entry;
 	};
-	// 按 agent 的父 scope 视图列举：预设层与祖先 scope 里的 MCP client 才可见
-	// （无 agent 时退化为全局）。不能直接用 agent 视图：插件自己的 restrict 也是
-	// 注册在该 scope 上，会把「已被本会话禁用」的工具从目录里抹掉，面板就无法再启用它。
+	// 按会话工具视图列举（父 scope ∪ agent scope，含 PTC 根的程序绑定）：预设层与祖先
+	// scope 里的 MCP client、只在 agent scope 注册的工具都看得见（无 agent 时退化为全局）。
+	// 被本插件 restrict 隐藏的名字仍在父视图里，所以目录不会漏掉「已禁用、可再启用」的工具。
 	const toolNames = agent === undefined
 		? ctx.tools.getAll().map((definition) => definition.name)
-		: runtime.mcpToolNames(agent);
+		: runtime.mcpToolDefinitions(agent).map((definition) => definition.name);
 	for (const name of toolNames) {
 		const parsed = SessionRuntime.parseMcpToolName(name);
 		if (parsed !== undefined) {
 			ensure(parsed.server).toolNames.set(parsed.raw, { name: parsed.raw, publicName: name, enabled: true });
 			continue;
 		}
+		// 本插件自己的管理工具不参与自管：与「插件工具」页的归属表同一口径，
+		// 否则面板会多出一批归属表里没有的伪 server。
+		if (name.startsWith("pscope_")) continue;
 		// 插件工具：按名字首段聚成伪 server。工具名保留完整写法——模型看到的就是它，
 		// `disabledTools` 里记录的也是它，两边同一口径才能互相对上。
 		const group = pluginToolGroupOf(name);
@@ -258,4 +261,3 @@ export async function previewPrompt(
 		tokens: estimateTokens(rendered),
 	};
 }
-

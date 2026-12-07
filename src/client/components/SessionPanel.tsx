@@ -15,7 +15,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import type { ReactNode } from "react";
 import { catalog, plans, prompts, sessions } from "../api.ts";
 import { modeLabelKey } from "../modes.ts";
-import type { Translate } from "../types.ts";
+import type { McpServerInfo, McpToolInfo, Translate } from "../types.ts";
 import { draftOf, inheritedPlanOf, isDraftDirty, overridesOf, previewDraft, sessionLayerOf, type PanelData, type PanelDraft } from "../session-draft.ts";
 import {
 	groupInstructionFiles,
@@ -25,9 +25,11 @@ import {
 	type InstructionGroup,
 } from "../instruction-groups.ts";
 import { groupSkills, type SkillGroup } from "../skill-groups.ts";
+import { groupPluginServers, pluginGroupOf, pluginTotals, sourceTitle, type PluginSourceGroup } from "../plugin-groups.ts";
 import { useActivePanel, usePanelOpen } from "../panel-state.ts";
 import { InstructionPreview } from "./InstructionPreview.tsx";
 import { Preview } from "./Preview.tsx";
+import { McpServerCard, PluginSourceCards, DshDisableConfirm, type DshDisablePending } from "./ServerCards.tsx";
 import { SkillGroups } from "./SkillGroups.tsx";
 import {
 	Badge,
@@ -91,6 +93,31 @@ function toggleSkillGroup(current: Record<string, boolean>, group: SkillGroup, c
 	const next = { ...current };
 	for (const skill of group.skills) next[skill.name] = checked;
 	return next;
+}
+
+/** 勾选/取消一个 server：连带把其下工具统一设为同一状态（勾 server 即全选工具）。 */
+function toggleServer(current: PanelDraft, server: McpServerInfo, checked: boolean): PanelDraft {
+	return {
+		...current,
+		serverEnabled: { ...current.serverEnabled, [server.name]: checked },
+		toolEnabled: {
+			...current.toolEnabled,
+			[server.name]: Object.fromEntries(server.tools.map((tool) => [tool.name, checked])),
+		},
+		dirty: { ...current.dirty, mcp: true },
+	};
+}
+
+/** 勾选/取消单个工具。 */
+function toggleTool(current: PanelDraft, server: McpServerInfo, tool: McpToolInfo, checked: boolean): PanelDraft {
+	return {
+		...current,
+		toolEnabled: {
+			...current.toolEnabled,
+			[server.name]: { ...(current.toolEnabled[server.name] ?? {}), [tool.name]: checked },
+		},
+		dirty: { ...current.dirty, mcp: true },
+	};
 }
 
 /**
@@ -188,7 +215,7 @@ function SessionPanelBody(props: { t: Translate; sessionId: string; onClose: () 
 	const [toast, showToast] = useToast();
 
 	const load = useCallback(async (): Promise<PanelData> => {
-		const [stateResult, planResult, promptResult, skillResult, mcpResult, pendingResult, agentResult, instructionsResult] = await Promise.all([
+		const [stateResult, planResult, promptResult, skillResult, mcpResult, pendingResult, agentResult, instructionsResult, pluginResult] = await Promise.all([
 			sessions.state(sessionId),
 			plans.list(),
 			prompts.list(),
@@ -197,6 +224,7 @@ function SessionPanelBody(props: { t: Translate; sessionId: string; onClose: () 
 			sessions.pending(),
 			sessions.agents(),
 			catalog.instructionFiles(sessionId),
+			catalog.pluginTools(),
 		]);
 		if (!stateResult.ok) throw new Error(failureText(stateResult, t));
 		if (!planResult.ok) throw new Error(failureText(planResult, t));
@@ -207,9 +235,13 @@ function SessionPanelBody(props: { t: Translate; sessionId: string; onClose: () 
 			skills: skillResult.ok ? skillResult.items : [],
 			sources: skillResult.ok ? (skillResult.sources ?? []) : [],
 			servers: mcpResult.ok ? mcpResult.servers : [],
+			mcpPtc: mcpResult.ok && mcpResult.ptc === true,
 			pending: pendingResult.ok ? pendingResult.items : [],
 			agents: agentResult.ok ? agentResult.items : [],
 			instructionFiles: instructionsResult.ok ? instructionsResult.items : [],
+			// 归属表是全集（全局 + 所有预设 + 存活 Agent）：面板据此归并成卡，并标出当前预设没带的小组。
+			// 取不到时退回一组一卡，不影响勾选。
+			pluginSources: pluginResult.ok ? pluginResult.items : [],
 			...(skillResult.ok ? {} : { skillsError: failureText(skillResult, t) }),
 			...(mcpResult.ok ? {} : { mcpError: failureText(mcpResult, t) }),
 			...(pendingResult.ok ? {} : { pendingError: failureText(pendingResult, t) }),
@@ -274,6 +306,60 @@ function SessionPanelBody(props: { t: Translate; sessionId: string; onClose: () 
 		: data?.prompts.find((prompt) => prompt.id === previewPlan.promptId)?.name ?? previewPlan.promptId;
 	// 技能按来源分组：组头可一键全选/取消，会话面板不展示组说明。
 	const skillGroups = groupSkills(data?.skills ?? [], data?.sources ?? []);
+	// 真实 MCP server 与插件伪 server 分开渲染：后者按「插件工具」页的来源归属成卡。
+	const mcpServers = useMemo(
+		() => (data?.servers ?? []).filter((server) => server.kind !== "plugin"),
+		[data?.servers],
+	);
+	const pluginGroups = useMemo(
+		() => groupPluginServers(data?.servers ?? [], data?.pluginSources ?? [], { hideExcluded: true }),
+		[data?.servers, data?.pluginSources],
+	);
+	const pluginTotal = useMemo(() => pluginTotals(pluginGroups), [pluginGroups]);
+	/** 伪 server → 所属插件来源：判断停用的是不是 DSH 内建插件。 */
+	const pluginSourceOf = useMemo(() => {
+		const map = new Map<string, PluginSourceGroup>();
+		for (const group of pluginGroups) {
+			for (const entry of group.groups) map.set(entry.server.name, group);
+		}
+		return map;
+	}, [pluginGroups]);
+	/** 待确认的 DSH 内建停用：插件级或组级，确认后才写草稿。 */
+	const [pendingDisable, setPendingDisable] = useState<DshDisablePending | undefined>(undefined);
+	/** 勾选/取消一个插件工具小组；停用 DSH 内建的小组先确认。 */
+	const requestPluginGroupToggle = (server: McpServerInfo, checked: boolean): void => {
+		if (draft === undefined) return;
+		const source = pluginSourceOf.get(server.name)?.source;
+		if (!checked && source !== undefined && source.plugin?.origin === "dsh") {
+			setPendingDisable({
+				name: sourceTitle(source),
+				group: pluginGroupOf(server),
+				count: server.tools.length,
+				apply: () => setDraft(toggleServer(draft, server, false)),
+			});
+			return;
+		}
+		setDraft(toggleServer(draft, server, checked));
+	};
+	/** 勾选/取消整个插件；停用 DSH 内建插件先确认。 */
+	const requestPluginSourceToggle = (group: PluginSourceGroup, checked: boolean): void => {
+		if (draft === undefined) return;
+		const apply = (): void => setDraft(
+			// 当前预设没带的小组不写进草稿：它们不在会话目录里，勾了也不生效。
+			group.groups
+				.filter((entry) => entry.inView)
+				.reduce((next, entry) => toggleServer(next, entry.server, checked), draft),
+		);
+		if (!checked && group.source !== undefined && group.source.plugin?.origin === "dsh") {
+			setPendingDisable({
+				name: sourceTitle(group.source),
+				count: group.groups.reduce((sum, entry) => sum + entry.server.tools.length, 0),
+				apply,
+			});
+			return;
+		}
+		apply();
+	};
 	// 指令文件按读取序号分组（1 用户级 $DSH_HOME、2 $DSH_AGENTS_HOME、3 项目链、5 本插件追加），
 	// 与「指令来源」页同一套序号；不是技能 rank，也不是系统提示词的顺序值。
 	// 合并组只显示实际下发的那一份（首领；组内其它路径收在「合并 N 份」里并标明不单独下发），
@@ -571,63 +657,60 @@ function SessionPanelBody(props: { t: Translate; sessionId: string; onClose: () 
 											<span><span className="dps-sectionIcon"><Icon name="mcp" size={14} /></span>{t("session.mcp")}</span>
 										</h3>
 										<div className="dps-hint">{t("session.mcpHint")}</div>
+										{data.mcpPtc === true ? <div className="dps-hint">{t("session.ptcHint")}</div> : null}
 										{data.mcpError === undefined ? null : <ErrorNotice message={data.mcpError} />}
-										{data.servers.length === 0 ? <EmptyState title={t("session.mcpEmpty")} /> : (
-											<div className="dps-stack">
-												{data.servers.map((server) => {
-													const serverChecked = draft.serverEnabled[server.name] !== false;
-													return (
-														<div key={server.name} className="dps-card">
-															<div className="dps-cardBody dps-stack">
-																<Checkbox
-																	checked={serverChecked}
-																	disabled={configLocked}
-																	label={(
-																		<span className="dps-rowWrap">
-																			<span className="dps-label dps-mono">{server.name}</span>
-																			{server.kind === "plugin" ? <Badge tone="brand">{t("mcp.pluginTools")}</Badge> : null}
-																		</span>
-																	)}
-																	onChange={(checked) => setDraft({
-																		...draft,
-																		serverEnabled: { ...draft.serverEnabled, [server.name]: checked },
-																		// 勾选 server 即全选其下工具；取消则全不选。
-																		toolEnabled: {
-																			...draft.toolEnabled,
-																			[server.name]: Object.fromEntries(
-																				server.tools.map((tool) => [tool.name, checked]),
-																			),
-																		},
-																		dirty: { ...draft.dirty, mcp: true },
-																	})}
-																/>
-																{server.tools.length === 0 ? <div className="dps-faint">{t("plan.noTools")}</div> : (
-																	<div className="dps-checkGrid">
-																		{server.tools.map((tool) => (
-																			<Checkbox
-																				key={tool.name}
-																				checked={draft.toolEnabled[server.name]?.[tool.name] !== false}
-																				disabled={configLocked || !serverChecked}
-																				label={<span className="dps-mono">{tool.name}</span>}
-																				onChange={(checked) => setDraft({
-																					...draft,
-																					toolEnabled: {
-																						...draft.toolEnabled,
-																						[server.name]: { ...(draft.toolEnabled[server.name] ?? {}), [tool.name]: checked },
-																					},
-																					dirty: { ...draft.dirty, mcp: true },
-																				})}
-																			/>
-																		))}
-																	</div>
-																)}
-															</div>
-														</div>
-													);
-												})}
-											</div>
-										)}
+										{mcpServers.length === 0
+											// 下面还有插件工具分区时用一行说明占位，避免大块空状态把分区撑开。
+											? (pluginGroups.length === 0 ? <EmptyState title={t("session.mcpEmpty")} /> : <div className="dps-hint">{t("session.mcpEmpty")}</div>)
+											: (
+												<div className="dps-stack">
+													{mcpServers.map((server) => (
+														<McpServerCard
+															key={server.name}
+															t={t}
+															server={server}
+															checked={draft.serverEnabled[server.name] !== false}
+															checkedTool={(tool) => draft.toolEnabled[server.name]?.[tool.name] !== false}
+															disabled={configLocked}
+															onToggle={(checked) => setDraft(toggleServer(draft, server, checked))}
+															onToggleTool={(tool, checked) => setDraft(toggleTool(draft, server, tool, checked))}
+														/>
+													))}
+												</div>
+											)}
 									</div>
+
+									{/* 插件自有工具不是 MCP server：单独成区，带自己的标题与图标。 */}
+									{pluginGroups.length === 0 ? null : (
+										<div className="dps-panelSection">
+											<h3 className="dps-panelSectionTitle">
+												<span><span className="dps-sectionIcon"><Icon name="sparkle" size={14} /></span>{t("tab.tools")}</span>
+												<span className="dps-sectionCount">
+													{t("pluginTools.summary", {
+														plugins: pluginTotal.plugins,
+														groups: pluginTotal.groupCount,
+														tools: pluginTotal.toolCount,
+													})}
+													{pluginTotal.unattributed === 0
+														? null
+														: ` · ${t("pluginTools.summaryUnattributed", { count: pluginTotal.unattributed })}`}
+												</span>
+											</h3>
+											<div className="dps-hint">{t("session.pluginToolsHint")}</div>
+											{data.mcpPtc === true ? <div className="dps-hint">{t("session.ptcHint")}</div> : null}
+											<div className="dps-stack">
+												<PluginSourceCards
+													t={t}
+													groups={pluginGroups}
+													dimMissing
+													disabled={configLocked}
+													checkedOf={(server) => draft.serverEnabled[server.name] !== false}
+													onToggleServer={requestPluginGroupToggle}
+													onToggleSource={requestPluginSourceToggle}
+												/>
+											</div>
+										</div>
+									)}
 								</>
 							) : (
 								<div className="dps-panelSection">
@@ -767,6 +850,16 @@ function SessionPanelBody(props: { t: Translate; sessionId: string; onClose: () 
 					onConfirm={() => {
 						setConfirmClose(false);
 						onClose();
+					}}
+				/>
+				<DshDisableConfirm
+					t={t}
+					pending={pendingDisable}
+					onCancel={() => setPendingDisable(undefined)}
+					onConfirm={() => {
+						const pending = pendingDisable;
+						setPendingDisable(undefined);
+						pending?.apply();
 					}}
 				/>
 				<Toast message={toast} />

@@ -322,6 +322,8 @@ function stubMcpRuntime({ names, excluded = [], mcp, sections = [] }) {
 	const runtime = fakeRuntime([fakeAgent("session-mcp")], ["session-mcp"]);
 	runtime.disabledPluginToolSources = () => excluded;
 	runtime.mcpToolNames = () => names;
+	runtime.mcpToolDefinitions = () => names.map((name) => ({ name }));
+	runtime.isPtcSession = () => false;
 	runtime.isServerEnabled = (effective, server) => !(effective.mcp.disabled ?? []).includes(server);
 	runtime.effective = (agent) => ({
 		cwd: agent.session.header.cwd,
@@ -392,6 +394,21 @@ test("catalog.mcp: 管理页返回已排除组并标为停用，会话面板不�
 	assert.equal(session.servers.some((server) => server.name === "plugin:read_file"), true);
 });
 
+test("catalog.mcp: 会话视图带上按 Agent 注册的工具，并报告是否 PTC 根", async () => {
+	const runtime = stubMcpRuntime({
+		names: ["read_file"],
+		mcp: { servers: [], disabled: [], disabledTools: {} },
+	});
+	// 会话视图（父 scope ∪ agent scope）比 deny 名单用的父视图多出按 Agent 注册的工具。
+	runtime.mcpToolDefinitions = () => [{ name: "read_file" }, { name: "team_task_create" }];
+	runtime.isPtcSession = () => true;
+
+	const session = await setupOps(runtime)("catalog.mcp", { sessionId: "session-mcp" });
+	assert.equal(session.ptc, true, "PTC 根要告诉面板，好提示「其余工具在程序里调用」");
+	assert.equal(session.servers.some((server) => server.name === "plugin:team_task"), true, "只在 agent scope 注册的工具也要进目录");
+	assert.equal((await setupOps(runtime)("catalog.mcp")).ptc, false, "管理页没有会话，不报 PTC");
+});
+
 test("catalog.plugin-tools: 独立 op 返回来源与工具说明", async () => {
 	const runtime = {
 		context: () => ({
@@ -403,6 +420,10 @@ test("catalog.plugin-tools: 独立 op 返回来源与工具说明", async () => 
 			},
 		}),
 		disabledPluginToolSources: () => [],
+		allToolDefinitions: async () => [
+			{ name: "mcp_connector_tool_search", description: "搜索已连接服务的工具" },
+			{ name: "mcp__github__list_issues", description: "MCP 工具不应出现在这里" },
+		],
 	};
 	const result = await setupOps(runtime)("catalog.plugin-tools");
 	const item = result.items.find((source) => source.groups.some((group) => group.group === "mcp_connector"));
@@ -413,6 +434,22 @@ test("catalog.plugin-tools: 独立 op 返回来源与工具说明", async () => 
 		false,
 		"MCP 工具不得混入插件工具页",
 	);
+});
+
+test("catalog.plugin-tools: 取全集（全局 + 各预设），不按会话收窄", async () => {
+	const runtime = {
+		context: () => ({ tools: { getAll: () => [{ name: "read_file", description: "全局视图" }] } }),
+		disabledPluginToolSources: () => [],
+		// 全集：全局 + 各预设；核心工具只在预设层。
+		allToolDefinitions: async () => [
+			{ name: "read_file", description: "全局视图" },
+			{ name: "list_mcp_resources", description: "预设层" },
+		],
+	};
+	const groupsOf = (result) => result.items.flatMap((item) => item.groups.map((group) => group.group));
+
+	const all = await setupOps(runtime)("catalog.plugin-tools");
+	assert.deepEqual(groupsOf(all).sort(), ["list_mcp", "read_file"], "管理页、能力方案与会话面板共用全集");
 });
 
 test("op 注册: 运行时 op 名全部符合真实注册表的命名约束", () => {
