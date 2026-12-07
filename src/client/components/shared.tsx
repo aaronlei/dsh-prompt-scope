@@ -532,6 +532,8 @@ export function Disclosure(props: {
 	title?: string;
 	wide?: boolean;
 	icon?: IconName;
+	/** 以徽章样式呈现触发按钮：用于「N 个工具」这类计数本身即展开入口。 */
+	badge?: boolean;
 }): ReactNode {
 	const [open, setOpen] = useState(false);
 	const [position, setPosition] = useState<{ left: number; top: number } | undefined>(undefined);
@@ -612,7 +614,7 @@ export function Disclosure(props: {
 			<button
 				ref={button}
 				type="button"
-				className="dps-disclosureBtn"
+				className={props.badge === true ? "dps-disclosureBtn dps-disclosureBtnBadge" : "dps-disclosureBtn"}
 				aria-expanded={open}
 				aria-haspopup="dialog"
 				title={props.label}

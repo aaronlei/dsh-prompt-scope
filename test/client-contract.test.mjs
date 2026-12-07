@@ -82,16 +82,18 @@ test("client 注册: 五处槽位与注册键声明齐全", () => {
 	assert.match(clientSource, /locale:\s*NS/, "槽位未绑定 locale 命名空间");
 });
 
-test("管理页签: 统一容器与七页签介绍", () => {
+test("管理页签: 统一容器与八页签介绍", () => {
 	assert.match(sharedSource, /export function TabPage\(/, "缺少页签共用的容器组件");
 	// 介绍文案从页签下方的灰色横条移到页头描述，仍由统一的 introKey 渲染。
 	assert.match(clientSource, /t\(activeTab\.introKey\)/, "页头未统一渲染当前页签的介绍文案");
-	assert.equal((clientSource.match(/introKey:\s*"/g) ?? []).length, 7, "并非七个页签都配置了介绍文案");
-	for (const key of ["tab.intro.prompts", "tab.intro.plans", "tab.intro.scopes", "agents.hint", "sources.hint", "mcp.hint", "tab.intro.trash"]) {
+	assert.equal((clientSource.match(/introKey:\s*"/g) ?? []).length, 8, "并非八个页签都配置了介绍文案");
+	for (const key of ["tab.intro.prompts", "tab.intro.plans", "tab.intro.scopes", "agents.hint", "sources.hint", "mcp.hint", "pluginTools.hint", "tab.intro.trash"]) {
 		assert.ok(localeSource.includes(`"${key}"`), `缺少介绍文案：${key}`);
 	}
 	// 「指令来源」独立成页：注入的指令文件与技能发现是两件事，页签排在「技能来源」左侧。
 	assert.match(clientSource, /id: "agents"[\s\S]{0,200}?id: "sources"/, "指令来源页签未排在技能来源左侧");
+	// 「插件工具」独立成页，排在 MCP 右侧，不与 MCP 混在一起。
+	assert.match(clientSource, /id: "mcp"[\s\S]{0,200}?id: "tools"/, "插件工具页签未排在 MCP 右侧");
 });
 
 test("指令来源: 列出宿主默认读取位置，且不提供来源级排除", () => {

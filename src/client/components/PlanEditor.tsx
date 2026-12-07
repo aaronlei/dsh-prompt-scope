@@ -23,6 +23,7 @@ import type {
 import { groupSkills, type SkillGroup } from "../skill-groups.ts";
 import { SkillGroups } from "./SkillGroups.tsx";
 import {
+	Badge,
 	Button,
 	Checkbox,
 	CountChip,
@@ -488,7 +489,12 @@ export function PlanEditor(props: { t: Translate }): ReactNode {
 											<div className="dps-cardBody dps-stack">
 												<Checkbox
 													checked={serverChecked}
-													label={<span className="dps-label dps-mono">{server.name}</span>}
+													label={(
+														<span className="dps-rowWrap">
+															<span className="dps-label dps-mono">{server.name}</span>
+															{server.kind === "plugin" ? <Badge tone="brand">{t("mcp.pluginTools")}</Badge> : null}
+														</span>
+													)}
 													onChange={(checked) => setDraft({
 														...draft,
 														serverChecks: { ...draft.serverChecks, [server.name]: checked },

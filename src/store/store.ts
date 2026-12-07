@@ -168,6 +168,8 @@ function isSkillSettings(value: unknown): value is SkillSettings {
 	if (value.openaiSkills !== undefined && typeof value.openaiSkills !== "boolean") return false;
 	// `agentsRoots` 是后加字段：旧文件缺失视为空列表，不是损坏。
 	if (value.agentsRoots !== undefined && !isStringArray(value.agentsRoots)) return false;
+	// `disabledPluginToolSources` 同上：旧文件没有该字段时按空列表处理。
+	if (value.disabledPluginToolSources !== undefined && !isStringArray(value.disabledPluginToolSources)) return false;
 	return isStringArray(value.skillRoots)
 		&& isStringArray(value.disabledSkillSources)
 		&& typeof value.updatedAt === "string";
@@ -716,11 +718,12 @@ export class PromptScopeStore {
 			this.warnCorrupt(file);
 			return null;
 		}
-		// 旧文件缺少 agentsRoots 时补空列表，调用方无需区分版本。
+		// 旧文件缺少后加字段时补空列表，调用方无需区分版本。
 		return {
 			skillRoots: raw.skillRoots,
 			agentsRoots: raw.agentsRoots ?? [],
 			disabledSkillSources: raw.disabledSkillSources,
+			disabledPluginToolSources: raw.disabledPluginToolSources ?? [],
 			updatedAt: raw.updatedAt,
 		};
 	}
@@ -739,6 +742,7 @@ export class PromptScopeStore {
 			skillRoots: clean.skillRoots ?? previous?.skillRoots ?? [],
 			agentsRoots: clean.agentsRoots ?? previous?.agentsRoots ?? [],
 			disabledSkillSources: clean.disabledSkillSources ?? previous?.disabledSkillSources ?? [],
+			disabledPluginToolSources: clean.disabledPluginToolSources ?? previous?.disabledPluginToolSources ?? [],
 			updatedAt: nowIso(),
 		};
 		this.writeJson(this.settingsFile(), item);

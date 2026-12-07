@@ -570,6 +570,17 @@ button.dps-metricMini:hover { border-color: var(--dps-brand-line); box-shadow: v
 }
 .dps-disclosureBtn:hover { background: var(--dps-surface-2); color: var(--dps-text); }
 .dps-disclosureBtn[aria-expanded="true"] { color: var(--dps-brand); background: var(--dps-brand-soft); }
+/* 计数本身即展开入口：外观与 .dps-badge 一致，只多了展开箭头与 hover/展开态。 */
+.dps-disclosureBtnBadge {
+	padding: 1px 8px; border-radius: 999px;
+	border-color: var(--dps-border); background: var(--dps-surface-2); color: var(--dps-text-2);
+	font-size: 11.5px; font-weight: 500; line-height: 18px; white-space: nowrap;
+}
+.dps-disclosureBtnBadge:hover { background: var(--dps-surface); color: var(--dps-text); }
+.dps-disclosureBtnBadge[aria-expanded="true"] {
+	color: var(--dps-brand); background: var(--dps-brand-soft);
+	border-color: color-mix(in srgb, var(--dps-brand) 30%, transparent);
+}
 .dps-disclosurePanel {
 	position: fixed; z-index: 1310; width: 360px; max-width: calc(100vw - 16px);
 	max-height: min(320px, 60vh); overflow: auto; overscroll-behavior: contain;
@@ -655,6 +666,19 @@ button.dps-metricMini:hover { border-color: var(--dps-brand-line); box-shadow: v
 .dps-skillGroupBody { display: flex; flex-wrap: wrap; gap: 2px 14px; padding: 4px 0 1px 23px; }
 .dps-skillGroupBody .dps-check { padding: 1px 0; }
 .dps-skillPath { font-size: 11px; word-break: break-all; }
+
+/* 插件工具页：一个插件一张卡，工具小组按内容宽度并排，放不下才换行 */
+.dps-toolGroups { display: flex; flex-wrap: wrap; gap: 8px; }
+.dps-toolGroup {
+	display: flex; align-items: center; max-width: 100%; min-width: 0;
+	padding: 5px 10px; border: 1px solid var(--dps-border-subtle);
+	border-radius: var(--dps-radius-sm); background: var(--dps-surface-2);
+}
+.dps-toolGroupHead {
+	display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px;
+}
+.dps-toolGroupTitle { display: inline-flex; align-items: center; gap: 7px; font-weight: 550; }
+.dps-toolGroupName { font-weight: 550; }
 .dps-checkGrid {
 	display: flex; flex-wrap: wrap; gap: 4px 14px; max-height: 240px; overflow: auto;
 	padding: 9px 11px; border: 1px solid var(--dps-border); border-radius: var(--dps-radius-sm);

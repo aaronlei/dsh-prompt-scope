@@ -1,0 +1,203 @@
+/**
+ * 插件工具治理测试：自动分组、伪 server 命名、会话级启停判定与设置持久化。
+ *
+ * 运行：node --test test/plugin-tools.test.mjs（或 pnpm test）。
+ */
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { matchInstalledPlugin, pluginKeyOf, pluginToolSources } from "../src/runtime/plugin-inventory.ts";
+import { pluginToolGroupOf, pluginToolServer, pluginToolServerOf } from "../src/plugin-tools.ts";
+import { SessionRuntime } from "../src/runtime/session-runtime.ts";
+import { PromptScopeStore } from "../src/store/store.ts";
+
+/** 最小生效配置。 */
+function effective(mcp) {
+	return {
+		promptId: null,
+		promptAppend: "",
+		skills: { enabled: [], disabled: [] },
+		mcp,
+		agentsMd: { disabled: [] },
+		sources: { planId: null, sessionLayer: false, workspaceLayer: false, globalLayer: false },
+	};
+}
+
+/** 建临时数据目录与 store。 */
+function setup(t) {
+	const dataDir = mkdtempSync(join(tmpdir(), "pscope-plugin-tools-"));
+	t.after(() => rmSync(dataDir, { recursive: true, force: true }));
+	const store = new PromptScopeStore(dataDir, {
+		storageDir: "",
+		promptMode: "append",
+		exposeTools: false,
+		maxBackups: 5,
+		locked: false,
+		ignoreAgentsMd: true,
+	});
+	return { dataDir, store };
+}
+
+test("plugin-tools: 按工具名前两段自动分组，MCP 命名空间不参与", () => {
+	assert.equal(pluginToolGroupOf("mcp_connector_tool_search"), "mcp_connector");
+	assert.equal(pluginToolGroupOf("mcp_connector_session_tools"), "mcp_connector");
+	assert.equal(pluginToolGroupOf("mcp_connector_status"), "mcp_connector");
+	assert.equal(pluginToolGroupOf("read_file"), "read_file");
+	assert.equal(pluginToolGroupOf("write_file"), "write_file");
+	assert.equal(pluginToolGroupOf("shell"), "shell");
+	assert.equal(pluginToolGroupOf("mcp__github__list_issues"), undefined);
+	assert.equal(pluginToolGroupOf(""), undefined);
+});
+
+test("plugin-tools: 组名派生伪 server 名", () => {
+	assert.equal(pluginToolServer("mcp_connector"), "plugin:mcp_connector");
+	assert.equal(pluginToolServerOf("mcp_connector_tool_search"), "plugin:mcp_connector");
+	assert.equal(pluginToolServerOf("shell"), "plugin:shell");
+	assert.equal(pluginToolServerOf("mcp__github__list_issues"), undefined);
+});
+
+test("SessionRuntime.isToolEnabled: 全局排除优先，其余可按会话配置停用", () => {
+	const name = "mcp_connector_tool_search";
+
+	assert.equal(SessionRuntime.isToolEnabled(effective({ servers: [], disabled: [], disabledTools: {} }), name), true);
+	assert.equal(
+		SessionRuntime.isToolEnabled(effective({ servers: [], disabled: [], disabledTools: {} }), name, ["mcp_connector"]),
+		false,
+		"全局排除的组应整组停用",
+	);
+	assert.equal(
+		SessionRuntime.isToolEnabled(
+			effective({ servers: [], disabled: [], disabledTools: { "plugin:mcp_connector": [name] } }),
+			name,
+		),
+		false,
+		"tool 级黑名单只停用命中的工具",
+	);
+	assert.equal(
+		SessionRuntime.isToolEnabled(
+			effective({ servers: [], disabled: ["plugin:mcp_connector"], disabledTools: {} }),
+			name,
+		),
+		false,
+		"server 级黑名单应停用整组",
+	);
+	assert.equal(
+		SessionRuntime.isToolEnabled(effective({ servers: [], disabled: [], disabledTools: {} }), "mcp_connector_status", ["mcp_connector"]),
+		false,
+		"同组其它工具同样被全局排除",
+	);
+	assert.equal(
+		SessionRuntime.isToolEnabled(effective({ servers: [], disabled: [], disabledTools: {} }), "read_file", ["mcp_connector"]),
+		true,
+		"排除一个组不影响另一个组",
+	);
+});
+
+test("SessionRuntime.isToolEnabled: MCP 工具判定不受插件分组影响", () => {
+	const config = effective({ servers: [], disabled: [], disabledTools: { github: ["list_issues"] } });
+	assert.equal(SessionRuntime.isToolEnabled(config, "mcp__github__list_issues", ["mcp_connector"]), false);
+	assert.equal(SessionRuntime.isToolEnabled(config, "mcp__github__create_issue", ["mcp_connector"]), true);
+});
+
+/** 已安装插件清单桩件：与 `listInstalledPlugins()` 的返回形状一致。 */
+const PLUGINS = [
+	{
+		packageName: "dsh-mcp-connector",
+		version: "0.2.125",
+		description: "MCP Connector",
+		path: "/tmp/node_modules/dsh-mcp-connector",
+		origin: "profile",
+	},
+	{
+		packageName: "@wxg-prc-cpg/browser-skill-dsh-plugin",
+		version: "0.6.0",
+		description: "Browser skill",
+		path: "/tmp/node_modules/@wxg-prc-cpg/browser-skill-dsh-plugin",
+		origin: "profile",
+	},
+];
+
+test("plugin-inventory: 包名与工具组按规范化键匹配", () => {
+	assert.equal(pluginKeyOf("dsh-mcp-connector"), "mcpconnector");
+	assert.equal(pluginKeyOf("mcp_connector"), "mcpconnector");
+	assert.equal(matchInstalledPlugin("mcp_connector", ["mcp_connector_tool_search"], PLUGINS)?.packageName, "dsh-mcp-connector");
+	assert.equal(matchInstalledPlugin("browserskill", ["browserskill_click"], PLUGINS)?.packageName, "@wxg-prc-cpg/browser-skill-dsh-plugin");
+	assert.equal(matchInstalledPlugin("read_file", ["read_file"], PLUGINS), undefined, "通用工具名不得误配到不相关的包");
+});
+
+test("plugin-inventory: 包名对不上时按包内 JS 文本归属（DSH 内建）", (t) => {
+	const dir = mkdtempSync(join(tmpdir(), "pscope-dsh-pkg-"));
+	t.after(() => rmSync(dir, { recursive: true, force: true }));
+	mkdirSync(join(dir, "lib"), { recursive: true });
+	writeFileSync(join(dir, "lib", "index.js"), "export const tool = { name: 'list_mcp', description: '列出 MCP server' };", "utf8");
+	const pkg = {
+		packageName: "@deepseek-ai/dsh-tool-mcp",
+		version: "0.2.3",
+		path: dir,
+		origin: "dsh",
+	};
+	const matched = matchInstalledPlugin("list_mcp", ["list_mcp"], [pkg]);
+	assert.equal(matched?.packageName, "@deepseek-ai/dsh-tool-mcp", "核心工具名在 DSH 包内是字面量，应能归属");
+	assert.equal(matched?.origin, "dsh");
+});
+
+test("plugin-inventory: 来源卡片带插件信息、工具说明与排除态", () => {
+	const runtime = {
+		disabledPluginToolSources: () => ["read_file"],
+		context: () => ({
+			tools: {
+				getAll: () => [
+					{ name: "mcp_connector_tool_search", description: "搜索已连接服务的工具" },
+					{ name: "read_file", description: "读取文件" },
+					{ name: "mcp__github__list_issues", description: "MCP 工具" },
+					{ name: "pscope_save", description: "本插件管理工具" },
+				],
+			},
+		}),
+	};
+	const items = pluginToolSources(runtime, PLUGINS);
+	assert.deepEqual(items.map((item) => item.key), ["dsh-mcp-connector", "runtime:read_file"]);
+
+	const connector = items.find((item) => item.key === "dsh-mcp-connector");
+	assert.equal(connector.builtin, false);
+	assert.equal(connector.plugin?.packageName, "dsh-mcp-connector");
+	assert.equal(connector.plugin?.version, "0.2.125");
+	assert.equal(connector.plugin?.origin, "profile");
+	assert.deepEqual(connector.groups, [{
+		group: "mcp_connector",
+		excluded: false,
+		tools: [{ name: "mcp_connector_tool_search", description: "搜索已连接服务的工具" }],
+	}]);
+
+	const read = items.find((item) => item.key === "runtime:read_file");
+	assert.equal(read.builtin, true, "匹配不到包时标为运行时注册");
+	assert.equal(read.plugin, undefined);
+	assert.equal(read.excluded, true, "排除态来自全局设置");
+	assert.equal(read.groups[0].excluded, true);
+});
+
+test("store: disabledPluginToolSources 往返、部分更新与非法值", (t) => {
+	const { dataDir, store } = setup(t);
+	const saved = store.saveSkillSettings({ disabledPluginToolSources: ["mcp_connector", "read_file"] });
+	assert.deepEqual(saved.disabledPluginToolSources, ["mcp_connector", "read_file"]);
+
+	// 新实例从磁盘读取：字段缺失的旧文件按空列表处理。
+	const reopened = new PromptScopeStore(dataDir, {
+		storageDir: "",
+		promptMode: "append",
+		exposeTools: false,
+		maxBackups: 5,
+		locked: false,
+		ignoreAgentsMd: true,
+	});
+	assert.deepEqual(reopened.getSkillSettings()?.disabledPluginToolSources, ["mcp_connector", "read_file"]);
+
+	// 只提交其它字段时不清空排除名单。
+	const partial = store.saveSkillSettings({ disabledSkillSources: [] });
+	assert.deepEqual(partial.disabledPluginToolSources, ["mcp_connector", "read_file"]);
+
+	assert.throws(() => store.saveSkillSettings({ disabledPluginToolSources: ["mcp__x"] }), /非法工具组/);
+	assert.throws(() => store.saveSkillSettings({ disabledPluginToolSources: [""] }), /非法工具组/);
+});

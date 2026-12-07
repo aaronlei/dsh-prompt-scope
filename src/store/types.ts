@@ -216,6 +216,13 @@ export interface SkillSettings {
 	agentsRoots: string[];
 	/** 从目录与模型可见技能中排除的来源标签。 */
 	disabledSkillSources: string[];
+	/**
+	 * 全局排除的插件工具组（按工具名首段聚合，如 `mcp_connector`、`read`）。
+	 *
+	 * 这类工具不是 MCP server 工具（名字没有 `mcp__` 前缀），但注册在宿主工具表里；
+	 * 未排除的组会以伪 server `plugin:<组名>` 出现在会话面板，可继续按会话/方案启停。
+	 */
+	disabledPluginToolSources: string[];
 	updatedAt: string;
 }
 
@@ -224,6 +231,7 @@ export interface SkillSettingsInput {
 	skillRoots: string[];
 	agentsRoots: string[];
 	disabledSkillSources: string[];
+	disabledPluginToolSources: string[];
 }
 
 /** 回收站对象种类；`layer` 是已删除会话留下的作用域层。 */

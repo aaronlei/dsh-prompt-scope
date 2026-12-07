@@ -294,6 +294,10 @@ export interface McpServerInfo {
 	name: string;
 	enabled?: boolean;
 	tools: McpToolInfo[];
+	/** `plugin` 表示按工具名首段聚合的插件工具伪 server（名字形如 `plugin:<组名>`）。 */
+	kind?: "mcp" | "plugin";
+	/** 伪 server 的工具名分组；`kind === "plugin"` 时提供。 */
+	group?: string;
 }
 
 /** 预览段落：段顺序值、来源、字数与 token 估算。 */
@@ -423,6 +427,8 @@ export interface SkillSettingsValues {
 	agentsRoots: string[];
 	/** 排除的来源标签。 */
 	disabledSkillSources: string[];
+	/** 全局排除的插件工具组（如 `mcp_connector`、`read`）。 */
+	disabledPluginToolSources: string[];
 }
 
 /** `settings.get` 返回。 */
@@ -454,6 +460,50 @@ export interface SkillSourcesInfo {
 /** `catalog.mcp` 返回。 */
 export interface McpCatalogInfo {
 	servers: McpServerInfo[];
+}
+
+/** 一条插件工具。 */
+export interface PluginToolInfo {
+	/** 宿主工具名（模型看到的完整名字）。 */
+	name: string;
+	/** 工具说明；宿主没有时为空串。 */
+	description: string;
+}
+
+/** 插件下的一个工具小组（对应会话面板里的伪 server `plugin:<group>`）。 */
+export interface PluginToolGroupInfo {
+	/** 工具名分组。 */
+	group: string;
+	/** 该组是否被全局排除。 */
+	excluded: boolean;
+	tools: PluginToolInfo[];
+}
+
+/** 一个插件工具来源：一个插件包一张卡，卡内再按工具小组展开。 */
+export interface PluginToolSourceInfo {
+	/** 来源键：插件包名，或 `runtime:<group>`（运行时动态注册）。 */
+	key: string;
+	/** 匹配到的已安装包。 */
+	plugin?: {
+		packageName: string;
+		version?: string;
+		description?: string;
+		/** 包目录。 */
+		path: string;
+		/** 来源：用户 profile 安装的插件，或 DSH 发行版自带。 */
+		origin: "profile" | "dsh";
+	};
+	/** 未匹配到插件包（运行时动态注册）。 */
+	builtin: boolean;
+	/** 插件级排除：该来源下所有组都被排除。 */
+	excluded: boolean;
+	/** 卡内的工具小组，按组名排序。 */
+	groups: PluginToolGroupInfo[];
+}
+
+/** `catalog.pluginTools` 返回。 */
+export interface PluginToolsInfo {
+	items: PluginToolSourceInfo[];
 }
 
 /**

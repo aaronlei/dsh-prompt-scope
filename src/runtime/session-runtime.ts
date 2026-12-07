@@ -37,6 +37,7 @@ import type {} from "@deepseek-ai/dsh-skill";
 import type {} from "@deepseek-ai/dsh-system-prompt";
 import type {} from "@deepseek-ai/dsh-tools";
 import type { Config } from "../config.ts";
+import { pluginToolGroupOf, pluginToolServer } from "../plugin-tools.ts";
 import { isMcpServerEnabled, isMcpToolEnabled, isSkillEnabled, mergeEffective } from "./merge.ts";
 import {
 	filterMcpResourceSection,
@@ -406,6 +407,13 @@ export class SessionRuntime {
 	/** 会话清单对账缓存；`overview` 与清理共用，避免每次刷新都扫盘。 */
 	private presenceCache: { at: number; presence: SessionPresence } | undefined;
 	/**
+	 * 全局排除的插件工具组缓存。
+	 *
+	 * 该名单在每次工具调用前都会被 `deniedToolReason` 读取，不能每次都读磁盘；
+	 * 保存设置时经 `refreshAllSkillCatalogs()` 失效。
+	 */
+	private pluginToolSourceCache: readonly string[] | undefined;
+	/**
 	 * 读不到会话历史时的兜底标记：这种宿主上只能保证「每个会话注入一次」，
 	 * 否则每个 pre-step 都会重复下发同一条指令消息。
 	 */
@@ -686,6 +694,25 @@ export class SessionRuntime {
 	}
 
 	/**
+	 * 全局排除的插件工具组（`settings.json` 的 `disabledPluginToolSources`）。
+	 *
+	 * 与 {@link skillSources} 不同：这个名单在工具调用的热路径上被读取，必须缓存。
+	 * 设置保存后 `refreshAllSkillCatalogs()` 会让缓存失效。
+	 */
+	disabledPluginToolSources(): readonly string[] {
+		if (this.pluginToolSourceCache !== undefined) return this.pluginToolSourceCache;
+		let sources: string[] = [];
+		try {
+			sources = [...(this.deps.store.getSkillSettings()?.disabledPluginToolSources ?? [])];
+		}
+		catch (error) {
+			this.deps.logger.warn(`[prompt-scope] 读取插件工具排除名单失败：${errorMessage(error)}`);
+		}
+		this.pluginToolSourceCache = sources;
+		return sources;
+	}
+
+	/**
 	 * 配置变化后刷新全部派生注册。
 	 *
 	 * 用于技能来源设置变化，以及能力方案 / 作用域层 / 人设档案的写入：这些都会改变
@@ -694,6 +721,7 @@ export class SessionRuntime {
 	 */
 	refreshAllSkillCatalogs(): void {
 		resetSkillCache();
+		this.pluginToolSourceCache = undefined;
 		for (const binding of this.bindings.values()) {
 			if (!binding.ready) continue;
 			binding.refresh();
@@ -1209,20 +1237,44 @@ export class SessionRuntime {
 		return { server: rest.slice(0, separator), raw: rest.slice(separator + 2) };
 	}
 
-	/** 判断 public 工具名当前是否启用。 */
-	isToolEnabled(config: EffectiveConfigRecord, publicName: string): boolean {
+	/**
+	 * 判断 public 工具名当前是否启用。
+	 *
+	 * 两类工具共用同一套 `McpSelection`：`mcp__<server>__<tool>` 按解析出的 server/tool
+	 * 判定；插件工具按伪 server `plugin:<组名>` 判定。全局排除的插件工具组优先于会话配置。
+	 *
+	 * @param config - 生效配置。
+	 * @param publicName - 宿主工具名。
+	 * @param disabledPluginToolSources - 全局排除的插件工具组（缺省视为未排除）。
+	 */
+	static isToolEnabled(
+		config: EffectiveConfigRecord,
+		publicName: string,
+		disabledPluginToolSources: readonly string[] = [],
+	): boolean {
 		const parsed = SessionRuntime.parseMcpToolName(publicName);
-		if (parsed === undefined) return true;
-		return isMcpToolEnabled(config.mcp, parsed.server, parsed.raw);
+		if (parsed !== undefined) return isMcpToolEnabled(config.mcp, parsed.server, parsed.raw);
+		const group = pluginToolGroupOf(publicName);
+		if (group === undefined) return true;
+		if (disabledPluginToolSources.includes(group)) return false;
+		return isMcpToolEnabled(config.mcp, pluginToolServer(group), publicName);
 	}
 
 	/** 被禁用工具的拒绝原因；未禁用返回 undefined。 */
 	deniedToolReason(publicName: string, agent: Agent): string | undefined {
-		const parsed = SessionRuntime.parseMcpToolName(publicName);
-		if (parsed === undefined) return undefined;
 		const { config } = this.effective(agent);
-		if (this.isToolEnabled(config, publicName)) return undefined;
-		return `[prompt-scope] 本会话已禁用 MCP 工具 ${publicName}（server：${parsed.server}）；如需使用请在会话能力面板中启用。`;
+		const parsed = SessionRuntime.parseMcpToolName(publicName);
+		if (parsed !== undefined) {
+			if (SessionRuntime.isToolEnabled(config, publicName)) return undefined;
+			return `[prompt-scope] 本会话已禁用 MCP 工具 ${publicName}（server：${parsed.server}）；如需使用请在会话能力面板中启用。`;
+		}
+		const excluded = this.disabledPluginToolSources();
+		const group = pluginToolGroupOf(publicName);
+		if (group === undefined || SessionRuntime.isToolEnabled(config, publicName, excluded)) return undefined;
+		if (excluded.includes(group)) {
+			return `[prompt-scope] 插件工具组 ${group} 已在「MCP → 插件工具」中被排除；如需使用请取消排除。`;
+		}
+		return `[prompt-scope] 本会话已禁用插件工具 ${publicName}（组：${group}）；如需使用请在会话能力面板中启用。`;
 	}
 
 	/**
@@ -2034,13 +2086,20 @@ export class SessionRuntime {
 	 */
 	private disabledMcpToolNames(agent: Agent, config: EffectiveConfigRecord): string[] {
 		const restritable = new Set(this.deps.ctx.tools.getAll().map((definition) => definition.name));
+		const excluded = this.disabledPluginToolSources();
 		const names: string[] = [];
 		// 用父 scope 视图：避免读到本插件自己的 restrict（那会漏掉上一次被禁、这次要重新启用的工具）。
 		for (const name of this.mcpToolNames(agent)) {
-			if (!restritable.has(name)) continue;
 			const parsed = SessionRuntime.parseMcpToolName(name);
-			if (parsed === undefined) continue;
-			if (!isMcpToolEnabled(config.mcp, parsed.server, parsed.raw)) names.push(name);
+			if (parsed !== undefined) {
+				if (!restritable.has(name)) continue;
+				if (!isMcpToolEnabled(config.mcp, parsed.server, parsed.raw)) names.push(name);
+				continue;
+			}
+			// 插件工具：deny 名单不校验名字，可以直接写父 scope 里看不到的更深层注册
+			//（例如 agent scope 的 on-demand 工具）；没被 restrict 拦住的由 guard 兜底。
+			if (pluginToolGroupOf(name) === undefined) continue;
+			if (!SessionRuntime.isToolEnabled(config, name, excluded)) names.push(name);
 		}
 		return names.sort();
 	}

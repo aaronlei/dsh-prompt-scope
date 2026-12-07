@@ -582,7 +582,12 @@ function SessionPanelBody(props: { t: Translate; sessionId: string; onClose: () 
 																<Checkbox
 																	checked={serverChecked}
 																	disabled={configLocked}
-																	label={<span className="dps-label dps-mono">{server.name}</span>}
+																	label={(
+																		<span className="dps-rowWrap">
+																			<span className="dps-label dps-mono">{server.name}</span>
+																			{server.kind === "plugin" ? <Badge tone="brand">{t("mcp.pluginTools")}</Badge> : null}
+																		</span>
+																	)}
 																	onChange={(checked) => setDraft({
 																		...draft,
 																		serverEnabled: { ...draft.serverEnabled, [server.name]: checked },

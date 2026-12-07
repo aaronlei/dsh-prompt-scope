@@ -8,7 +8,7 @@
  * @module dsh-prompt-scope/client/api
  */
 import { API_URL } from "./consts.ts";
-import type { AgentSession, AgentsFileInfo, EffectiveConfig, InstructionPreviewResult, LayerSetInput, McpCatalogInfo, OverviewInfo, PingInfo, Plan, PlanSaveInput, PreparedSelection, PreviewResult, PromptCreateInput, PromptPatch, PromptProfile, ScopeKind, ScopeLayer, SessionSetInput, SessionStateResult, SkillCatalogInfo, SkillSourcesInfo, SkillSourcesSaveInput, SkillSourcesSaveResult, TrashEntry } from "./types.ts";
+import type { AgentSession, AgentsFileInfo, EffectiveConfig, InstructionPreviewResult, LayerSetInput, McpCatalogInfo, OverviewInfo, PingInfo, Plan, PlanSaveInput, PluginToolsInfo, PreparedSelection, PreviewResult, PromptCreateInput, PromptPatch, PromptProfile, ScopeKind, ScopeLayer, SessionSetInput, SessionStateResult, SkillCatalogInfo, SkillSourcesInfo, SkillSourcesSaveInput, SkillSourcesSaveResult, TrashEntry } from "./types.ts";
 
 /** 统一失败结构。 */
 export interface ApiFailure {
@@ -269,6 +269,10 @@ export const catalog = {
 	},
 	mcp(sessionId?: string): Promise<ApiResult<McpCatalogInfo>> {
 		return postOp("catalog.mcp", sessionId === undefined ? {} : { sessionId });
+	},
+	/** 插件工具来源：按已安装插件包归属，带工具说明与全局排除态。 */
+	pluginTools(): Promise<ApiResult<PluginToolsInfo>> {
+		return postOp("catalog.plugin-tools");
 	},
 	/** AGENTS.md 等指令文件清单（与 AGENTS.md 的"会话 agent 列表"无关）。 */
 	instructionFiles(sessionId?: string): Promise<ApiResult<{ items: AgentsFileInfo[] }>> {

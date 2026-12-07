@@ -13,7 +13,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { registerRuntimeOps } from "../src/runtime/ops.ts";
-import { OpError } from "../src/http.ts";
+import { OpError, createOpRegistry } from "../src/http.ts";
 
 const BASE_CONFIG = {
 	storageDir: "",
@@ -310,4 +310,123 @@ test("session.state: 冻结与会话活性无关，不存活时也返回 frozen"
 	const result = call("session.state", { sessionId: "session-done" });
 	assert.equal(result.active, false);
 	assert.equal(result.frozen, true, "会话已结束，但冻结状态必须保留");
+});
+
+/**
+ * 给 runtime 桩件补上 catalog.mcp 需要的表面：context / 排除名单 / 工具名 / 生效配置。
+ *
+ * 这些方法只服务于 `mcpCatalog`，加在这个用例里而不是全局桩件上，避免其它 op 测试
+ * 被无关字段干扰。
+ */
+function stubMcpRuntime({ names, excluded = [], mcp, sections = [] }) {
+	const runtime = fakeRuntime([fakeAgent("session-mcp")], ["session-mcp"]);
+	runtime.disabledPluginToolSources = () => excluded;
+	runtime.mcpToolNames = () => names;
+	runtime.isServerEnabled = (effective, server) => !(effective.mcp.disabled ?? []).includes(server);
+	runtime.effective = (agent) => ({
+		cwd: agent.session.header.cwd,
+		prompt: undefined,
+		config: {
+			promptId: null,
+			promptAppend: "",
+			skills: { enabled: [], disabled: [] },
+			mcp,
+			agentsMd: { disabled: [] },
+			sources: { planId: null, sessionLayer: true, workspaceLayer: false, globalLayer: false },
+		},
+	});
+	runtime.context = () => ({
+		tools: { getAll: () => names.map((name) => ({ name })) },
+		systemPrompt: { assemble: async () => ({ sections }) },
+	});
+	return runtime;
+}
+
+test("catalog.mcp: 非 mcp__ 工具自动按首段聚成伪 server，停用态随配置", async () => {
+	const names = ["mcp__github__list_issues", "mcp_connector_tool_search", "mcp_connector_status", "read_file"];
+	const runtime = stubMcpRuntime({
+		names,
+		mcp: {
+			servers: [],
+			disabled: ["plugin:mcp_connector"],
+			disabledTools: { "plugin:mcp_connector": ["mcp_connector_status"] },
+		},
+		sections: [{ name: "mcp:github" }],
+	});
+	const result = await setupOps(runtime)("catalog.mcp", { sessionId: "session-mcp" });
+
+	const plugin = result.servers.find((server) => server.name === "plugin:mcp_connector");
+	assert.ok(plugin !== undefined, "插件工具应自动出现，无需登记");
+	assert.equal(plugin.kind, "plugin");
+	assert.equal(plugin.group, "mcp_connector");
+	assert.deepEqual(plugin.tools.map((tool) => tool.name), ["mcp_connector_status", "mcp_connector_tool_search"]);
+	assert.equal(plugin.enabled, false, "server 级停用应反映到目录");
+	assert.equal(plugin.tools.every((tool) => tool.enabled === false), true, "server 停用时其下工具也视为停用");
+
+	const read = result.servers.find((server) => server.name === "plugin:read_file");
+	assert.deepEqual(read.tools.map((tool) => tool.name), ["read_file"], "两段名自成一组，不与其它工具混排");
+	assert.equal(read.enabled, true);
+
+	const github = result.servers.find((server) => server.name === "github");
+	assert.equal(github.kind, undefined, "真实 MCP server 不携带插件字段");
+	assert.deepEqual(github.tools.map((tool) => tool.publicName), ["mcp__github__list_issues"]);
+	assert.equal(github.tools[0].enabled, true);
+});
+
+test("catalog.mcp: 管理页返回已排除组并标为停用，会话面板不返回", async () => {
+	const names = ["mcp_connector_tool_search", "read_file"];
+	const runtime = stubMcpRuntime({
+		names,
+		excluded: ["mcp_connector"],
+		mcp: { servers: [], disabled: [], disabledTools: {} },
+	});
+
+	const admin = await setupOps(runtime)("catalog.mcp", {});
+	const excludedGroup = admin.servers.find((server) => server.name === "plugin:mcp_connector");
+	assert.ok(excludedGroup !== undefined, "管理页要能看到已排除的组，否则无法取消排除");
+	assert.equal(excludedGroup.enabled, false);
+	assert.equal(excludedGroup.tools.every((tool) => tool.enabled === false), true);
+
+	const session = await setupOps(runtime)("catalog.mcp", { sessionId: "session-mcp" });
+	assert.equal(session.servers.some((server) => server.name === "plugin:mcp_connector"), false, "已排除的组不进入会话目录");
+	assert.equal(session.servers.some((server) => server.name === "plugin:read_file"), true);
+});
+
+test("catalog.plugin-tools: 独立 op 返回来源与工具说明", async () => {
+	const runtime = {
+		context: () => ({
+			tools: {
+				getAll: () => [
+					{ name: "mcp_connector_tool_search", description: "搜索已连接服务的工具" },
+					{ name: "mcp__github__list_issues", description: "MCP 工具不应出现在这里" },
+				],
+			},
+		}),
+		disabledPluginToolSources: () => [],
+	};
+	const result = await setupOps(runtime)("catalog.plugin-tools");
+	const item = result.items.find((source) => source.groups.some((group) => group.group === "mcp_connector"));
+	assert.ok(item !== undefined, "插件工具应出现在独立 op 的返回里");
+	assert.deepEqual(item.groups[0].tools, [{ name: "mcp_connector_tool_search", description: "搜索已连接服务的工具" }]);
+	assert.equal(
+		result.items.some((source) => source.groups.some((group) => group.tools.some((tool) => tool.name.startsWith("mcp__")))),
+		false,
+		"MCP 工具不得混入插件工具页",
+	);
+});
+
+test("op 注册: 运行时 op 名全部符合真实注册表的命名约束", () => {
+	// `setupOps` 用的是不校验名字的桩件；真实 `createOpRegistry()` 只接受
+	// `/^[a-z][a-z0-9]*(?:\.[a-z][a-z0-9-]*)*$/`，驼峰会在插件加载期直接抛错。
+	const registry = createOpRegistry();
+	assert.doesNotThrow(
+		() => registerRuntimeOps(registry, {
+			runtime: fakeRuntime([], []),
+			config: BASE_CONFIG,
+			store: EMPTY_STORE,
+			dataDir: "/tmp/pscope",
+		}),
+		"新增 op 名含大写或非法字符会在 DSH 启动时打不开管理界面",
+	);
+	assert.ok(registry.list().includes("catalog.plugin-tools"));
 });

@@ -486,6 +486,14 @@ export function validatePromptPatch(value: unknown): PromptPatch {
 /** 技能来源标签：小写字母开头，允许数字与连字符。 */
 const SKILL_SOURCE_LABEL = /^[a-z][a-z0-9-]{0,63}$/;
 
+/**
+ * 插件工具组名：由宿主工具名首段派生，字母/数字开头，允许 `_` `-` `.` `:`，最长 64。
+ *
+ * 不允许 `mcp__` 开头：那是 MCP server 工具的命名空间，不属于插件自有工具；
+ * 混进来会让同一批工具同时按两种方式归类。
+ */
+const TOOL_SOURCE_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}$/;
+
 /** 技能来源设置的数量上限。 */
 const SKILL_SETTINGS_LIMITS = {
 	/** 自定义根个数。 */
@@ -494,6 +502,8 @@ const SKILL_SETTINGS_LIMITS = {
 	rootLength: 4096,
 	/** 排除来源个数。 */
 	sources: 64,
+	/** 排除的插件工具组个数。 */
+	toolSources: 64,
 } as const;
 
 /** 路径列表的校验规则。 */
@@ -554,7 +564,11 @@ function validatePathList(value: unknown, rule: PathListRule): string[] {
 export function validateSkillSettingsInput(value: unknown): Partial<SkillSettingsInput> {
 	const record = assertRecord(value, "技能来源设置");
 	// `openaiSkills` 是已废弃字段：旧客户端仍可能传，接受但忽略，不参与生效计算。
-	assertKnownKeys(record, ["openaiSkills", "skillRoots", "agentsRoots", "disabledSkillSources"], "技能来源设置");
+	assertKnownKeys(
+		record,
+		["openaiSkills", "skillRoots", "agentsRoots", "disabledSkillSources", "disabledPluginToolSources"],
+		"技能来源设置",
+	);
 	if (record.openaiSkills !== undefined && typeof record.openaiSkills !== "boolean") {
 		throw badRequest("openaiSkills 必须是布尔值");
 	}
@@ -584,6 +598,25 @@ export function validateSkillSettingsInput(value: unknown): Partial<SkillSetting
 			sources.push(item);
 		}
 		result.disabledSkillSources = sources;
+	}
+
+	if (record.disabledPluginToolSources !== undefined) {
+		const rawSources = record.disabledPluginToolSources;
+		if (!Array.isArray(rawSources)) throw badRequest("disabledPluginToolSources 必须是字符串数组");
+		if (rawSources.length > SKILL_SETTINGS_LIMITS.toolSources) {
+			throw badRequest(`disabledPluginToolSources 最多 ${String(SKILL_SETTINGS_LIMITS.toolSources)} 项`);
+		}
+		const sources: string[] = [];
+		const seenSources = new Set<string>();
+		for (const item of rawSources) {
+			if (typeof item !== "string" || !TOOL_SOURCE_PATTERN.test(item) || item.startsWith("mcp__")) {
+				throw badRequest(`disabledPluginToolSources 含非法工具组：${String(item)}`);
+			}
+			if (seenSources.has(item)) continue;
+			seenSources.add(item);
+			sources.push(item);
+		}
+		result.disabledPluginToolSources = sources;
 	}
 	return result;
 }

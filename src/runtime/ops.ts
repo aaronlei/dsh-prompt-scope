@@ -13,6 +13,7 @@ import { OpError, type OpRegistry } from "../http.ts";
 import { hostSkillRoots, skillSourceLabels, skillSourceList, skillSourceRoots } from "./host-roots.ts";
 import { instructionSourceList } from "./instruction-roots.ts";
 import { mcpCatalog, previewPrompt, skillsCatalog } from "./inspect.ts";
+import { pluginToolSources } from "./plugin-inventory.ts";
 import { SessionRuntime } from "./session-runtime.ts";
 import { markOrphanSessionLayers } from "./session-presence.ts";
 import type { EffectiveConfigRecord, LayerRecord, OverridesRecord, PreviewResult, StoreLike } from "./types.ts";
@@ -358,13 +359,18 @@ export function registerRuntimeOps(registry: OpRegistry, deps: RuntimeOpDeps): v
 		return { items, cwd, sources: skillSourceList() };
 	});
 
+	// op 名受 `createOpRegistry()` 的 `/^[a-z][a-z0-9]*(?:\.[a-z][a-z0-9-]*)*$/` 约束：
+	// 段内只能小写字母、数字与连字符，不能驼峰。
+	registry.register("catalog.plugin-tools", () => ({ items: pluginToolSources(runtime) }));
+
 	registry.register("catalog.mcp", async (args) => {
 		const sessionId = readString(args, "sessionId", { max: 200 });
 		const agent = sessionId === undefined ? undefined : runtime.liveAgentOf(sessionId);
 		if (sessionId !== undefined && agent === undefined) {
 			throw new OpError("not-active", `会话不在运行中：${sessionId}`);
 		}
-		const servers = await mcpCatalog(runtime, agent);
+		// 管理页（无会话）要看到已被全局排除的组才能取消排除；会话面板不展示它们。
+		const servers = await mcpCatalog(runtime, agent, { includeExcluded: agent === undefined });
 		return { servers };
 	});
 

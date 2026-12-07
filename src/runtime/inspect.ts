@@ -8,6 +8,7 @@
  */
 import type { Agent } from "@deepseek-ai/dsh-agent";
 import { renderPrompt } from "@deepseek-ai/dsh-system-prompt";
+import { pluginToolGroupOf, pluginToolServer } from "../plugin-tools.ts";
 import { isSkillEnabled } from "./merge.ts";
 import {
 	PROFILE_SECTION,
@@ -96,19 +97,42 @@ export async function skillsCatalog(
 /**
  * MCP 目录：从全局工具名与全局装配的 instructions 段推断 server 与工具。
  *
+ * 非 `mcp__` 的宿主工具按名字首段聚成伪 server `plugin:<组名>`：宿主不提供
+ * 「工具属于哪个插件」的元数据，首段是唯一能自动推导的分组依据
+ *（`mcp_connector_*` 一组、`read_file` 一组、无下划线的 `shell` 自成一组）。
+ *
  * @param runtime - 会话运行时。
  * @param agent - 查看者；缺省时按“全部启用”展示。
+ * @param options.includeExcluded - 是否返回已被全局排除的组（管理页需要，会话面板不需要）。
  * @returns server 列表。
  */
-export async function mcpCatalog(runtime: SessionRuntime, agent: Agent | undefined): Promise<McpServerItem[]> {
+export async function mcpCatalog(
+	runtime: SessionRuntime,
+	agent: Agent | undefined,
+	options: { includeExcluded?: boolean } = {},
+): Promise<McpServerItem[]> {
 	const ctx = runtime.context();
-	const servers = new Map<string, { toolNames: Map<string, McpToolItem>; hasSection: boolean }>();
+	const excluded = runtime.disabledPluginToolSources();
+	const includeExcluded = options.includeExcluded === true;
+	const servers = new Map<string, {
+		toolNames: Map<string, McpToolItem>;
+		hasSection: boolean;
+		kind?: "plugin";
+		group?: string;
+	}>();
 	const ensure = (server: string) => {
 		let entry = servers.get(server);
 		if (entry === undefined) {
 			entry = { toolNames: new Map(), hasSection: false };
 			servers.set(server, entry);
 		}
+		return entry;
+	};
+	/** 伪 server：由工具名首段聚合出的插件工具组（没有 instructions 段）。 */
+	const ensurePlugin = (server: string, group: string) => {
+		const entry = ensure(server);
+		entry.kind = "plugin";
+		entry.group = group;
 		return entry;
 	};
 	// 按 agent 的父 scope 视图列举：预设层与祖先 scope 里的 MCP client 才可见
@@ -119,9 +143,17 @@ export async function mcpCatalog(runtime: SessionRuntime, agent: Agent | undefin
 		: runtime.mcpToolNames(agent);
 	for (const name of toolNames) {
 		const parsed = SessionRuntime.parseMcpToolName(name);
-		if (parsed === undefined) continue;
-		const entry = ensure(parsed.server);
-		entry.toolNames.set(parsed.raw, { name: parsed.raw, publicName: name, enabled: true });
+		if (parsed !== undefined) {
+			ensure(parsed.server).toolNames.set(parsed.raw, { name: parsed.raw, publicName: name, enabled: true });
+			continue;
+		}
+		// 插件工具：按名字首段聚成伪 server。工具名保留完整写法——模型看到的就是它，
+		// `disabledTools` 里记录的也是它，两边同一口径才能互相对上。
+		const group = pluginToolGroupOf(name);
+		if (group === undefined) continue;
+		// 会话面板不展示已被全局排除的组：否则勾上也不会生效（全局排除优先）。
+		if (!includeExcluded && excluded.includes(group)) continue;
+		ensurePlugin(pluginToolServer(group), group).toolNames.set(name, { name, publicName: name, enabled: true });
 	}
 	try {
 		const assembly = agent === undefined
@@ -140,14 +172,28 @@ export async function mcpCatalog(runtime: SessionRuntime, agent: Agent | undefin
 	const effective: EffectiveConfigRecord | undefined = agent === undefined ? undefined : runtime.effective(agent).config;
 	const items: McpServerItem[] = [];
 	for (const [server, entry] of servers) {
-		const serverEnabled = effective === undefined ? true : runtime.isServerEnabled(effective, server);
+		// 全局排除的组：管理页仍要列出来（否则无法取消排除），但一律显示为停用。
+		const groupExcluded = entry.group !== undefined && excluded.includes(entry.group);
+		const serverEnabled = groupExcluded
+			? false
+			: (effective === undefined ? true : runtime.isServerEnabled(effective, server));
 		const tools: McpToolItem[] = [...entry.toolNames.values()]
 			.map((tool) => ({
 				...tool,
-				enabled: effective === undefined ? true : runtime.isToolEnabled(effective, tool.publicName),
+				enabled: groupExcluded
+					? false
+					: (effective === undefined ? true : SessionRuntime.isToolEnabled(effective, tool.publicName, excluded)),
 			}))
 			.sort((left, right) => left.name.localeCompare(right.name));
-		items.push({ name: server, enabled: serverEnabled, connected: entry.hasSection || tools.length > 0, tools });
+		items.push({
+			name: server,
+			enabled: serverEnabled,
+			connected: entry.hasSection || tools.length > 0,
+			tools,
+			// 真实 server 不带这两个字段：既有输出保持不变，面板按 `kind === "plugin"` 区分。
+			...(entry.kind === undefined ? {} : { kind: entry.kind }),
+			...(entry.group === undefined ? {} : { group: entry.group }),
+		});
 	}
 	return items.sort((left, right) => left.name.localeCompare(right.name));
 }

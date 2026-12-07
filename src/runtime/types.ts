@@ -156,6 +156,8 @@ export interface SkillSettingsRecord {
 	skillRoots: string[];
 	agentsRoots: string[];
 	disabledSkillSources: string[];
+	/** 全局排除的插件工具组；旧文件缺失时为空列表。 */
+	disabledPluginToolSources: string[];
 	updatedAt: string;
 }
 
@@ -214,6 +216,57 @@ export interface AgentsFileItem {
 	mergedWith?: string[];
 }
 
+/** 只读工具定义的最小形状（插件工具来源只需要名字与说明）。 */
+export interface ToolDefinitionLike {
+	name: string;
+	description?: string;
+}
+
+/** 一条插件工具。 */
+export interface PluginToolItem {
+	/** 宿主工具名（模型看到的完整名字）。 */
+	name: string;
+	/** 工具说明；宿主没有时为空串。 */
+	description: string;
+}
+
+/** 插件下的一个工具小组（对应会话面板里的伪 server `plugin:<group>`）。 */
+export interface PluginToolGroupItem {
+	/** 工具名分组。 */
+	group: string;
+	/** 该组是否被全局排除。 */
+	excluded: boolean;
+	tools: PluginToolItem[];
+}
+
+/** 一个插件工具来源：一个插件包一张卡，卡内再按工具小组展开。 */
+export interface PluginToolSourceItem {
+	/** 来源键：插件包名，或 `runtime:<group>`（运行时动态注册）。 */
+	key: string;
+	/** 匹配到的已安装包。 */
+	plugin?: {
+		packageName: string;
+		version?: string;
+		description?: string;
+		/** 包目录。 */
+		path: string;
+		/** 来源：用户 profile 安装的插件，或 DSH 发行版自带。 */
+		origin: "profile" | "dsh";
+	};
+	/** 未匹配到插件包（运行时动态注册）。 */
+	builtin: boolean;
+	/** 插件级排除：该来源下所有组都被排除。 */
+	excluded: boolean;
+	/** 卡内的工具小组，按组名排序。 */
+	groups: PluginToolGroupItem[];
+}
+
+/** 采集插件工具来源所需的运行时表面。 */
+export interface SessionRuntimeLike {
+	context(): { tools: { getAll(): readonly ToolDefinitionLike[] } };
+	disabledPluginToolSources(): readonly string[];
+}
+
 /** MCP 工具目录项。 */
 export interface McpToolItem {
 	/** MCP 原始工具名。 */
@@ -230,6 +283,13 @@ export interface McpServerItem {
 	/** 是否有可见工具或 instructions 段。 */
 	connected: boolean;
 	tools: McpToolItem[];
+	/**
+	 * 条目种类：`mcp` 是宿主装载的 MCP server（缺省值）；`plugin` 是按工具名首段
+	 * 聚合出的插件工具伪 server（`plugin:<组名>`）。
+	 */
+	kind?: "mcp" | "plugin";
+	/** 伪 server 对应的工具名分组；`kind === "plugin"` 时提供。 */
+	group?: string;
 }
 
 /** 指令分段动作：首次下发 / 内容变化 / 撤回（与宿主的 changes 同义）。 */
