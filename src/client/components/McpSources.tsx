@@ -1,7 +1,7 @@
 /**
  * MCP 页签：只读展示宿主已接入的 MCP server 与工具。
  *
- * 连接与授权由 DSH / dsh-mcp-connector 管理；是否在本会话启用某个 server 或工具，
+ * 连接与授权由宿主的 MCP 接入方管理；是否在本会话启用某个 server 或工具，
  * 在会话面板里勾选。插件自有工具（非 `mcp__` 命名）单独在「插件工具」页签管理，
  * 这里只保留 `kind !== "plugin"` 的条目。
  *
@@ -74,7 +74,6 @@ export function McpSources(props: { t: Translate }): ReactNode {
 								))}
 							</div>
 						)}
-						<div className="dps-hint">{t("mcp.pluginToolsMoved")}</div>
 					</div>
 				</>
 			)}
