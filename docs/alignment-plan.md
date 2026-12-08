@@ -109,6 +109,10 @@ MCP 例外：无 rank，同一 scope 内重名直接报错。
 进入模型三处：工具 schema（`mcp__<server>__<tool>`）、提示词段 `mcp:<server>` 与
 `mcp:<server>:tools`（on-demand 目录，order 3100）、资源工具段。
 
+接入方不止一种：本插件不假定 server 来自哪一方——可能是宿主配置、任意插件（含官方连接器插件）、
+预设行或 ACP 会话，将来也可能是本插件自身的直接接入。本插件只按「宿主当前可见的 server 与工具」
+工作，对来源没有假设；界面与文档也不把某一种接入方写死。
+
 `on-demand` 时真实工具由 `McpToolLoader` 注册在每个 agent 独立的 scope，模型先看到 `load_tools` 与目录段。
 
 ## 3. 本插件当前实现
@@ -145,9 +149,28 @@ MCP 例外：无 rank，同一 scope 内重名直接报错。
 - server 名单：`servers` 非空为白名单、空表示不限，`disabled` 为停用名单且优先；「停用全部 server」
   写成 `disabled`，不能写成 `servers: []`（后者语义是「不限」）。目录始终列出已注册工具，
   含本会话已禁用的（`enabled=false`），便于重新勾选恢复。
-- 插件**不新增 server、不按会话挂载或卸载连接、不管理 OAuth/token 刷新**，也不读取
-  `dsh-mcp-connector` 的 storage；连接与授权归宿主与 `dsh-mcp-connector`。
+- 插件**不新增 server、不按会话挂载或卸载连接、不管理 OAuth/token 刷新**，也不读取任何接入方的
+  storage；连接与授权归宿主侧的 MCP 接入方（可能是任意插件、官方连接器，或将来的本插件自身接入）。
 - `on-demand` 已加载工具注册在 loader 自建 scope，`tools.restrict` 管不到，靠 `tools.guard()` 兜底调用。
+
+### 3.4 插件工具
+
+- **范围**：宿主工具表里名字不以 `mcp__` 开头的工具，即插件注册的那部分（含插件在运行时按连接
+  动态注册的）；MCP server 的工具不在此列。
+- **归属**：宿主不提供「工具由哪个插件注册」的元数据，按三层还原——profile 的 `dsh.profile.bundles`
+  包清单 → DSH 发行版自带的包 → 包名与工具组规范化匹配、包内 JS 文本里的工具名字面量；匹配不到
+  静态包的组标「运行时注册」。
+- **分组**：工具名首段聚合（`mcp_connector_tool_search` 与 `mcp_connector_status` 同组，两段名如
+  `read_file` 保留整名），以伪 server `plugin:<组名>` 复用 server/工具启停语义。
+- **目录范围**：`catalog.plugin-tools` 取全集（全局 + 所有 DSH 预设 + 存活 Agent），管理页、能力方案
+  与会话面板共用同一张归属表；会话面板再按会话视图（父 scope ∪ agent scope ∪ PTC 绑定）过滤，
+  本会话拿不到的组标「当前会话未提供」并只读展示。
+- **工具视图补两处宿主差异**（`runtime/tool-view.ts`）：按 Agent 注册的工具（Team 任务板、联网工具等）
+  只出现在 agent scope 视图里；PTC 根把除 `run_code` 外的工具绑在程序里（`bindings`），`getAll()`
+  看不到。两者都补进同一视图，使目录与实际可用一致。
+- **排除**：全局设置 `settings.json` 的 `disabledPluginToolSources`（按工具小组）；会话级启停与全局
+  排除都折算成工具名写进 `tools.restrict({ deny })`，`tools.guard()` 兜底拒绝；PTC 根保留的
+  `run_code` 不写进 restrict，由 guard 兜底。
 
 ## 4. 关键约束
 
@@ -164,5 +187,7 @@ MCP 例外：无 rank，同一 scope 内重名直接报错。
 - 单测与契约：`pnpm run typecheck`、`pnpm test`、`pnpm run test:client`。
 - 真机：`pnpm run accept`（隔离临时 `DSH_HOME` / `DSH_AGENTS_HOME`，不触碰用户实例）。
   与 MCP 相关的检查是 `real-assembly`（段过滤）、`catalog.mcp`（只读目录）、`mcp-all-off`
-  （全部停用用 `disabled` 名单表达）与会话面板的开关隔离；`catalog` 断言无会话解析根为 `$DSH_HOME`
+  （全部停用用 `disabled` 名单表达）与会话面板的开关隔离；插件工具相关的检查是
+  `catalog.plugin-tools`（归属与工具小组）、全局排除名单落 `settings.json` 与会话面板/能力方案的
+  按组启停；`catalog` 断言无会话解析根为 `$DSH_HOME`
   且带 `path` 的技能指向真实文件；`extra-roots` 只覆盖指令目录。

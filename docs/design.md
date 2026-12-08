@@ -31,7 +31,7 @@
 
 ```
 浏览器 Client (src/client/**)                 Host (src/**)
-  ├─ 管理页：左侧分组导航 + 七个页面            ├─ 状态存储 (store) → $DSH_HOME/prompt-scope/
+  ├─ 管理页：左侧分组导航 + 八个页面            ├─ 状态存储 (store) → $DSH_HOME/prompt-scope/
   ├─ 会话按钮 + 右侧抽屉                        ├─ 作用域合并 → EffectiveConfig
   └─ 预览 / 确认弹窗                            ├─ scoped 运行时：agent scope 注册/过滤
         │  POST /api/prompt-scope {op,args}     │   ├─ systemPrompt.section()
@@ -147,6 +147,7 @@ interface SkillSettings {
   skillRoots: string[]         // 用户追加的绝对路径根（追加到 config.extraSkillRoots）
   agentsRoots: string[]        // 追加的指令文件目录（读取顶层 AGENTS.md / CLAUDE.md）
   disabledSkillSources: string[] // 覆盖 config.disabledSkillSources
+  disabledPluginToolSources: string[] // 全局排除的插件工具组（插件工具页勾选排除的组）
   updatedAt: string
 }
 ```
@@ -188,17 +189,19 @@ $DSH_HOME/prompt-scope/          # config.storageDir 可覆盖，必须绝对路
   layers/<scope>-<key>.json      # global-global.json / workspace-<hash>.json / session-<id>.json
   trash/<kind>-<id>-<ts>.json    # 软删除对象快照
   backups/<path-hash>/<ts>.json  # 每文件最近 maxBackups 份
-  settings.json                  # 来源设置（skillRoots / agentsRoots / disabledSkillSources）
+  settings.json                  # 来源设置（skillRoots / agentsRoots / disabledSkillSources / disabledPluginToolSources）
   state.json                     # 插件级元数据（version、lastCleanup）
 ```
 
 写入：`tmp + rename` 原子替换；写前备份；`readJson` 损坏时回退并记录警告。
 路径安全：所有 id 先校验 slug，`..`/`/`/`\\`/NUL 一律拒绝；读文件前 `resolve` 后必须仍在数据目录内。
 
-`settings.json` 的三个字段都是「提供才更新」：技能来源页提交 `skillRoots` / `disabledSkillSources`，
-指令来源页提交 `agentsRoots`；未提交的字段沿用已有值，避免整份替换清空另一项。
+`settings.json` 的字段都是「提供才更新」：技能来源页提交 `skillRoots` / `disabledSkillSources`，
+指令来源页提交 `agentsRoots`，插件工具页提交 `disabledPluginToolSources`；未提交的字段沿用已有值，
+避免整份替换清空另一项。
 
-本插件不接入 MCP：server 定义、连接与 OAuth 归宿主与 `dsh-mcp-connector`；插件只对宿主已注册的
+本插件当前不接入 MCP：server 定义、连接与 OAuth 归宿主侧的 MCP 接入方——接入方可能是任意插件、
+官方连接器，也可能是将来本插件自身的直接接入，插件不假定其中任何一种。插件只对宿主已注册的
 MCP 做会话级过滤（见 §4 的 MCP 过滤项）。
 
 ## 4. Host scoped 运行时机制（核心）
@@ -351,6 +354,10 @@ persona 等），可以整体增减。本插件注册在 **agent scope**，只�
    ——agent 对象正是本插件注册的 agent scope key，传它会把插件自己的 restrict 读回来，导致被禁工具
    从目录消失、恢复启用时算不出要撤销的限制。restrict 的注册/移除会同步触发 `tools/change`，
    `refresh()` 用重入防护避免嵌套刷新，并先更新签名再移除旧限制。
+   **插件工具**（非 `mcp__` 前缀）走同一条 deny 通道：会话级启停与全局排除
+   （`settings.json` 的 `disabledPluginToolSources`）都折算成工具名写进 `tools.restrict({ deny })`，
+   `tools.guard()` 兜底拒绝；deny 名单对 agent 自有 scope 的注册不做限制性校验（restrict 只接受
+   全局可限制的名字），PTC 根保留的 `run_code` 不写进 restrict（宿主拒绝），两者都由 guard 兜底。
 5. **预览（保存前预演）**：预览展示「保存后会是什么样」，不是保存后的复核。会话抽屉把当前
    草稿（能力方案 + 三层覆盖算出的会话覆盖）随 `preview.prompt` 一起提交，Host 用
    `SessionRuntime.withDraftConfig()` 在装配期把 `effective()` 临时指向草稿配置：段文本、
@@ -448,7 +455,7 @@ HTTP 200 承载业务错误，400=非法请求，500=内部错误。所有 op �
    `order: 50` 排在插件(0)、自动化任务(10)、上下文洞察(20)、MCP连接器(40) 之后，「更多」之前。
 2. `main`（key `dsh-prompt-scope`）：与左侧栏 id 对应的主内容面板，展示**完整管理界面**。左侧是
    按「内容 / 分发 / 维护」分组的导航——内容（人设档案、能力方案）、分发（作用域、指令来源、
-   技能来源、MCP）、维护（回收站）；右侧是当前页标题、说明与内容。侧栏底部常驻指标（配置层 /
+   技能来源、MCP、插件工具）、维护（回收站）；右侧是当前页标题、说明与内容。侧栏底部常驻指标（配置层 /
    已接管 / 待清理）与数据目录（可复制完整路径），页头显示磁盘可写状态与刷新入口。
    指令来源（`agentsRoots`）与技能来源（补充发现的根、来源可见性）分开成页：前者决定往提示词里补
    哪些指令文件，后者决定模型能看到哪些技能；两者共用同一套「追加路径列表」区块（`PathList`）。
@@ -469,6 +476,23 @@ HTTP 200 承载业务错误，400=非法请求，500=内部错误。所有 op �
    同组文件**勾选联动**（`toggleLinkedInstruction()`），行尾「合并 N 份」可点开悬浮面板查看
    「实际下发」的那一份与组内其它「不单独下发」的路径——本插件不改变宿主「只发一份」的事实，
    只把它解释清楚。
+
+   **插件工具页**（管理页「插件工具」）：按已安装插件归属列出宿主上的插件自有工具（名字不以 `mcp__`
+   开头的那部分），一个插件一张卡，卡内按工具小组排列，工具清单收进浮层。归属推导分三层：① 用户
+   profile 的 `dsh.profile.bundles` 里的插件包；② DSH 发行版自带的包；③ 包名与工具组规范化匹配
+   （如 `dsh-mcp-connector` ↔ `mcp_connector`），对不上时在包内 JS 文本里找工具名字面量。宿主不提供
+   「工具由哪个插件注册」的元数据，推导是启发式的，因此卡片同时给出包名、版本、安装目录与工具清单，
+   让用户能自己判断来源；匹配不到静态包的标为「运行时注册」。
+   工具小组由工具名首段聚合（`mcp_connector_tool_search` 与 `mcp_connector_status` 同组，两段名如
+   `read_file` 保留整名），并以伪 server `plugin:<组名>` 复用能力方案与会话面板的 server/工具启停语义。
+   排除是全局设置（`settings.json` 的 `disabledPluginToolSources`）：勾插件级排除其下所有组，勾组级只
+   排除该组；排除 DSH 发行版自带的插件或组前弹确认框说明影响（这些工具对应 DSH 自身功能）。
+   目录取**全集**（全局 + 所有 DSH 预设 + 存活 Agent）：管理页、能力方案与会话面板共用同一张归属表，
+   否则核心工具只会在会话里出现；会话面板再按会话视图（父 scope ∪ agent scope ∪ PTC 绑定）过滤，
+   本会话拿不到的组标「当前会话未提供」并只读展示。工具视图补两处宿主差异（`runtime/tool-view.ts`）：
+   按 Agent 注册的工具（Team 任务板、联网工具等）只出现在 agent scope 视图里；PTC 根把除 `run_code`
+   外的工具绑在程序里（`bindings`），`getAll()` 看不到——两者都补进同一视图，使目录与实际可用一致。
+
 3. `plugins.bundle.config`（key `dsh-prompt-scope`）：插件卡片列表摘要与引导卡；卡片页提示从
    左侧栏进入，不承载管理页面（来源管理、人设档案等都在 `main` 面板里）。
 
@@ -584,9 +608,10 @@ UI 只用 baseline 的 `react` 与原生 HTML 元素（不引入 `@deepseek-ai/d
 | 目录 / 文件 | 职责 |
 |---|---|
 | `src/index.ts`、`src/config.ts`、`src/http.ts`、`src/storage.ts` | 插件装配、配置校验、管理路由分发与数据目录 |
-| `src/runtime/**` | SessionRuntime（Agent 接管：agent scope 注册、提示词/技能/MCP 过滤；活性取自宿主注册表）、op 注册、技能来源表（`host-roots.ts`）与指令来源表（`instruction-roots.ts`）、补充发现、装配预览 |
+| `src/runtime/**` | SessionRuntime（Agent 接管：agent scope 注册、提示词/技能/MCP 过滤；活性取自宿主注册表）、op 注册、技能来源表（`host-roots.ts`）与指令来源表（`instruction-roots.ts`）、补充发现、装配预览、插件工具来源推导（`plugin-inventory.ts`）与工具视图补齐（`tool-view.ts`） |
+| `src/plugin-tools.ts` | 插件工具的命名规则：工具名 → 工具小组 → 伪 server `plugin:<组名>`（纯函数，store 校验与运行时采集共用） |
 | `src/store/**`、`src/ops/**` | 数据模型与校验、文件存储、CRUD op |
-| `src/client/**` | Web Client 槽位与组件、locale、样式、会话草稿推导、技能分组 |
+| `src/client/**` | Web Client 槽位与组件、locale、样式、会话草稿推导、技能分组、插件工具分组（`plugin-groups.ts`） |
 | `scripts/verify-client.mjs`、`scripts/acceptance/**` | Client 产物契约校验与真机验收 |
 | `test/**` | 单元与契约测试 |
 

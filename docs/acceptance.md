@@ -129,6 +129,7 @@ node scripts/acceptance/assembly-check.mjs   # 单独跑装配专项（17 项断
 | `real-session-api` | 存活会话的 `session.state` 合并结果（`active` 与 `bound` 均为 `true`）、子 Agent 的 `session.state` 继承父会话层、`preview.prompt({sessionId})` 与真实装配一致（段落集合/顺序/文本）、会话 B 无泄漏、编辑预演 `{sessionId,promptId,append}`、保存前草稿预演 `{sessionId,planId,draft}`（草稿按 `withDraftConfig()` 临时装配，结果等于保存后配置且不写会话层）、`session.agents` | §7-3、§7-6 |
 | `catalog` | `catalog.skills` 返回条目结构、`sources` 来源表（按 rank 升序、覆盖技能出现的每个来源）、显式 `cwd` 原样回显、无会话时解析根为 `$DSH_HOME`、所有带 `path` 的技能指向真实文件（含 `bundled` 等无单一目录来源）；`catalog.mcp` 返回 `servers` 数组 | FR-1/FR-2 |
 | `mcp-all-off` | `servers: []` 表示「不限」，全部停用必须写 `disabled` 名单：保存后 `session.state` 生效配置与 `catalog.mcp` 的 server/工具都显示停用，再恢复探针覆盖 | FR-2 |
+| `plugin-tools`（脚本待补） | `catalog.plugin-tools` 返回插件来源与工具小组：一个插件一张卡、卡内按工具小组，组名取工具名首段，匹配不到静态包的组标「运行时注册」；全局排除名单写入 `settings.json` 的 `disabledPluginToolSources` 并在目录里反映为已排除。当前仅有单测覆盖（`test/plugin-tools`、`test/plugin-groups`、`test/tool-view`） | FR-12 |
 | `settings-sources` | `settings.get` 结构（`hostRoots` / `knownSources` / `sourceRoots`）；保存存在的自定义根后 `catalog.skills` 发现 `openai-custom` 技能；排除该来源后目录隐藏；相对路径返回 `bad-request`；清理设置 | FR-1、FR-11 |
 | `client-bundle` | index HTML 模块图含本插件条目（id/url/`inject`），client bundle 可 200 服务且 loader id 等于包名 | §7-1、TR-1 |
 | `overview` | 汇总接口返回 plugin/dataDir/locked/promptMode/agents/layers；`bound` 为数字且不超过 `agents.length`，每个 `agents[].bound` 为布尔 | FR-8、TR-6 |
@@ -153,7 +154,7 @@ node scripts/acceptance/assembly-check.mjs   # 单独跑装配专项（17 项断
 
 | # | 验收条目 | 自动化 | 手动 | 当前状态（2026-11-25） |
 |---|---|---|---|---|
-| 1 | `dsh plugin --profile web add <包名>` 安装、重启，插件卡片与输入框按钮出现 | `plugin-add`、`boot`、`ping`、`client-bundle`（模块图含本插件并注入 locale） | 浏览器打开 `--serve` 打印的 URL：主界面左侧栏「提示词与能力作用域」（MCP连接器下方）打开完整管理界面（左侧「内容 / 分发 / 维护」分组导航，七个页面），插件卡片页只显示摘要与引导，输入框工具栏按钮可打开右侧会话抽屉 | 自动化 PASS（安装/装载/模块图）；UI 视觉手动待做 |
+| 1 | `dsh plugin --profile web add <包名>` 安装、重启，插件卡片与输入框按钮出现 | `plugin-add`、`boot`、`ping`、`client-bundle`（模块图含本插件并注入 locale） | 浏览器打开 `--serve` 打印的 URL：主界面左侧栏「提示词与能力作用域」（MCP连接器下方）打开完整管理界面（左侧「内容 / 分发 / 维护」分组导航，八个页面），插件卡片页只显示摘要与引导，输入框工具栏按钮可打开右侧会话抽屉 | 自动化 PASS（安装/装载/模块图）；UI 视觉手动待做 |
 | 2 | `--dump-config` 只多出本插件一行，无覆盖、无警告 | `dump-baseline` + `dump-delta` | — | PASS |
 | 3 | 新会话选能力方案 → 系统提示词含能力方案提示词，另一会话不含 | `real-assembly` + `assembly-check`（真实 `assemble` 两会话对比）、`real-session-api`、`layer-scope`、`preview-modes`、`pending-selection` | 真实模型请求下再核对 `system/message` 日志（见 §6.2） | PASS（装配级自动化）；含模型请求的端到端手动 |
 | 4 | 会话 A 禁用技能 → `skill` 目录无 X、调用被拒；B 不受影响 | `real-assembly` + `assembly-check`（A/B `modelInvocable/userInvocable`、`catalog.skills.enabled`）、`catalog` | UI 面板勾选后跑一次真实 `skill` 调用（见 §6.3） | PASS（装配级自动化）；UI 手动待做 |
@@ -168,6 +169,7 @@ node scripts/acceptance/assembly-check.mjs   # 单独跑装配专项（17 项断
 | 13 | 技能来源设置 | `settings-sources`、`catalog` | 来源页点开浮层核对技能与真实路径 | PASS（API 级）；UI 手动 |
 | 14 | MCP 取消保存生效 | `mcp-all-off`、`catalog.mcp` | 会话面板取消全部 server 后核对 | PASS（API 级）；UI 手动 |
 | 15 | 技能来源与分组（解析根、真实路径、分组顺序） | `catalog`（中性根、path 存在）、`test/skill-groups.test.mjs` | 配置页/会话面板分组与来源页对照 | PASS |
+| 16 | 插件工具（按插件归并、按组排除与启停） | `test/plugin-tools.test.mjs`、`test/plugin-groups.test.mjs`、`test/tool-view.test.mjs`；真机检查项 `plugin-tools` 待补 | 「插件工具」页核对归属与工具小组；排除某组后确认工具不再出现在模型工具清单、调用被拒；会话面板取消某组只影响本会话 | 单测 PASS；真机 UI 手动待做 |
 
 ## 6. 手动验收步骤
 
