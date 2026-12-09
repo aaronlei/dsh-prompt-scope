@@ -70,7 +70,7 @@ const SETUP_CHECK_IDS = ["preflight", "profile", "dump-baseline", "plugin-add", 
 /** 需要 `ping` 就绪的 API 检查 id。 */
 const API_CHECK_IDS = new Set([
 	"real-assembly", "real-session-api",
-	"catalog", "mcp-all-off", "plugin-tools", "settings-sources", "client-bundle", "overview", "prompt-crud", "plan-crud", "layer-scope",
+	"catalog", "mcp-all-off", "plugin-tools", "project-mcp", "settings-sources", "client-bundle", "overview", "prompt-crud", "plan-crud", "layer-scope",
 	"session-isolation", "preview-guard", "preview-modes", "pending-selection",
 	"request-validation", "data-purge", "data-schema",
 ]);
@@ -1265,6 +1265,153 @@ async function checkPluginTools(ctx) {
 }
 
 // ---------------------------------------------------------------------------
+// 检查 10c：项目 .mcp.json 的发现、显式连接与信任
+// ---------------------------------------------------------------------------
+
+/**
+ * 项目 MCP 检查。
+ *
+ * 在探针会话 A 的 workDir 写一份 `.mcp.json`（最小 stdio MCP server + 冲突/不支持项），
+ * 验证：发现只展示不执行、显式连接后工具进入会话、信任记录按文件 hash 失效、
+ * 断开后工具消失、撤销信任清空记录。检查结束删除声明并恢复设置。
+ */
+async function checkProjectMcp(ctx) {
+	const { state } = ctx;
+	requireHost(ctx);
+	const call = (op, args) => postOp(state.origin, state.cookie, op, args);
+	// 单独跑 `--only project-mcp` 时 real-assembly 不在链里，需补等探针结果。
+	if (state.probeResult === undefined) state.probeResult = await waitForProbeResult(state);
+	const sessionId = state.probeResult?.sessionA;
+	const workDir = state.probe.workDir;
+	assert(typeof sessionId === "string" && sessionId !== "", "项目 MCP 检查需要探针会话 A");
+	const file = join(workDir, ".mcp.json");
+	const fixture = join(PROJECT_ROOT, "scripts", "acceptance", "fixtures", "minimal-mcp.mjs");
+	assert(existsSync(fixture), `缺少最小 MCP server 夹具：${fixture}`);
+
+	const before = expectOk(await call("settings.get", {}), "settings.get(project-mcp)");
+	const original = before.settings?.projectMcp ?? { enabled: false, trusted: [] };
+	try {
+		expectOk(await call("settings.save", { projectMcp: { enabled: true } }), "settings.save(项目 MCP 开关)");
+		writeFileSync(
+			file,
+			JSON.stringify({
+				mcpServers: {
+					minimal: {
+						command: process.execPath,
+						args: [fixture],
+						env: { MINIMAL_MCP_PREFIX: "project_mcp" },
+					},
+					// 与宿主夹具的 fake server 同名：应是冲突，不挂载。
+					fake: { command: process.execPath, args: [fixture] },
+					// 不支持的 transport 与变量展开：只展示原因，不挂载。
+					"sse-server": { type: "sse", url: "https://example.com/sse" },
+					templated: { command: process.execPath, args: ["${TOKEN}"] },
+				},
+			}, null, 2),
+			"utf8",
+		);
+
+		const discovered = expectOk(await call("mcp.discovery", { sessionId }), "mcp.discovery");
+		const view = asRecord(discovered.discovery, "mcp.discovery.discovery");
+		assert(view.enabled === true, "项目 MCP 开关应已打开");
+		assert(view.file === file, `发现文件应为 ${file}，实际 ${String(view.file)}`);
+		assert(view.root === workDir, `项目根应为 ${workDir}，实际 ${String(view.root)}`);
+		assert(typeof view.fileHash === "string" && /^[0-9a-f]{64}$/u.test(view.fileHash), "项目 MCP 文件应计算 sha256");
+		const items = new Map((view.items ?? []).map((raw) => {
+			const item = asRecord(raw, "mcp.discovery item");
+			return [String(item.name), item];
+		}));
+		assert(items.get("minimal")?.status === "pending", "发现后 minimal 应处于待连接状态（不自动执行）");
+		assert(items.get("fake")?.status === "conflict", "与宿主同名 server 应标记冲突");
+		assert(items.get("sse-server")?.status === "unsupported", "sse transport 应标记不支持");
+		assert(items.get("templated")?.status === "unsupported", "${...} 变量展开应标记不支持");
+
+		// 显式连接：只有 minimal 应成功，冲突/不支持项不挂载。
+		const connected = expectOk(
+			await call("mcp.discovery.connect", { sessionId, names: ["minimal"] }),
+			"mcp.discovery.connect",
+		);
+		const connectedItems = new Map((connected.discovery?.items ?? []).map((raw) => {
+			const item = asRecord(raw, "mcp.discovery.connect item");
+			return [String(item.name), item];
+		}));
+		const minimal = connectedItems.get("minimal");
+		assert(minimal?.status === "connected", `minimal 应连接成功：${JSON.stringify(minimal)}`);
+		assert(Number(minimal?.toolCount) >= 1, "连接后应至少有 1 个工具");
+
+		// 信任记录：按 root + 文件 hash 记住 minimal。
+		const trustedSettings = expectOk(await call("settings.get", {}), "settings.get(信任)");
+		const trusted = trustedSettings.settings?.projectMcp?.trusted ?? [];
+		assert(
+			trusted.some((entry) => asRecord(entry, "信任记录").root === workDir
+				&& asRecord(entry, "信任记录").fileHash === view.fileHash
+				&& (asRecord(entry, "信任记录").servers ?? []).includes("minimal")),
+			"连接成功后应写入项目信任记录",
+		);
+
+		// 真实会话目录里出现 minimal server 与工具。
+		const catalog = expectOk(await call("catalog.mcp", { sessionId }), "catalog.mcp(项目 MCP)");
+		const server = (catalog.servers ?? []).map((raw) => asRecord(raw, "catalog.mcp server")).find((item) => item.name === "minimal");
+		assert(server !== undefined, "连接后 catalog.mcp 应列出 minimal");
+		assert(server.enabled === true && server.connected === true, "minimal 在会话中应启用且已连接");
+		assert(
+			(server.tools ?? []).some((raw) => {
+				const tool = asRecord(raw, "catalog.mcp tool");
+				return tool.publicName === "mcp__minimal__project_mcp_echo" && tool.enabled === true;
+			}),
+			"minimal 的工具 mcp__minimal__project_mcp_echo 应进入会话",
+		);
+
+		// 文件内容变化：旧信任按 hash 失效，需要重新确认。
+		writeFileSync(
+			file,
+			JSON.stringify({
+				mcpServers: {
+					minimal: {
+						command: process.execPath,
+						args: [fixture],
+						env: { MINIMAL_MCP_PREFIX: "project_mcp_v2" },
+					},
+				},
+			}, null, 2),
+			"utf8",
+		);
+		const changed = expectOk(await call("mcp.discovery", { sessionId }), "mcp.discovery(文件变化)");
+		assert(changed.discovery?.trusted === false, "文件内容变化后旧信任应失效");
+		assert(
+			(changed.discovery?.items ?? []).every((raw) => asRecord(raw, "变更后 item").trusted === false),
+			"变更后所有发现项都不应再标记为已信任",
+		);
+
+		// 断开后工具从会话消失。
+		expectOk(await call("mcp.discovery.disconnect", { sessionId, names: ["minimal"] }), "mcp.discovery.disconnect");
+		const afterDisconnect = expectOk(await call("catalog.mcp", { sessionId }), "catalog.mcp(断开后)");
+		assert(
+			!(afterDisconnect.servers ?? []).some((raw) => asRecord(raw, "server").name === "minimal"),
+			"断开后 catalog.mcp 不应再有 minimal",
+		);
+
+		// 撤销项目信任。
+		expectOk(await call("mcp.discovery.forget", { sessionId }), "mcp.discovery.forget");
+		const afterForget = expectOk(await call("settings.get", {}), "settings.get(撤销信任)");
+		assert(
+			!(afterForget.settings?.projectMcp?.trusted ?? []).some((entry) => asRecord(entry, "信任记录").root === workDir),
+			"撤销信任后不应再有该项目的记录",
+		);
+	}
+	finally {
+		try {
+			rmSync(file, { force: true });
+		}
+		catch {
+			// 清理失败不掩盖主体断言。
+		}
+		// 恢复原设置；即使主体失败也要执行。
+		await call("settings.save", { projectMcp: original }).catch(() => undefined);
+	}
+}
+
+// ---------------------------------------------------------------------------
 // 检查 10b：技能来源设置（settings.get/save、热生效与路径校验）
 // ---------------------------------------------------------------------------
 
@@ -2234,6 +2381,7 @@ const CHECKS = [
 	{ id: "catalog", title: "能力目录 skills/mcp", fn: checkCatalog },
 	{ id: "mcp-all-off", title: "MCP server 全部停用（显式 only + 空名单）", fn: checkMcpAllOff },
 	{ id: "plugin-tools", title: "插件工具来源/全局排除/会话级启停", fn: checkPluginTools },
+	{ id: "project-mcp", title: "项目 .mcp.json 发现/显式连接/信任", fn: checkProjectMcp },
 	{ id: "settings-sources", title: "技能来源设置与热生效", fn: checkSettingsSources },
 	{ id: "agents-md", title: "AGENTS.md 会话级禁用", fn: checkAgentsMd },
 	{ id: "extra-roots", title: "追加指令目录", fn: checkExtraRoots },

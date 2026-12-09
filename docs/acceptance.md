@@ -4,7 +4,7 @@
 > 目标宿主：DeepSeek Harness **0.2.2-rc.3 ~ 0.2.3-alpha.2**（安装版 `dsh`，web profile，Node ≥ 22）。
 > 脚本：`scripts/acceptance/run.mjs`（机制层 `scripts/acceptance/harness.mjs`）。
 
-**最近一次全量回归（2026-12-10，dsh 0.2.3-alpha.4）：`pnpm run accept --with-assembly` → `PASS 40 / FAIL 0 / SKIP 0`。**
+**最近一次全量回归（2026-12-10，dsh 0.2.3-alpha.4）：`pnpm run accept --with-assembly` → `PASS 41 / FAIL 0 / SKIP 0`。**
 
 ## 1. 安全边界（先读）
 
@@ -130,6 +130,7 @@ node scripts/acceptance/assembly-check.mjs   # 单独跑装配专项（18 项断
 | `catalog` | `catalog.skills` 返回条目结构、`sources` 来源表（按 rank 升序、覆盖技能出现的每个来源）、显式 `cwd` 原样回显、无会话时解析根为 `$DSH_HOME`、所有带 `path` 的技能指向真实文件（含 `bundled` 等无单一目录来源）；`catalog.mcp` 返回 `servers` 数组 | FR-1/FR-2 |
 | `mcp-all-off` | 全部停用写成 `mode='only'` + 空 `servers` 名单：保存后 `session.state` 生效配置为 `only`/空名单，`catalog.mcp` 的 server/工具都显示停用，再恢复探针覆盖 | FR-2 |
 | `plugin-tools` | `catalog.plugin-tools` 来源表形状：一个插件包一张卡（`plugin.packageName` 唯一）、卡内按工具小组，`key`/`builtin`/`excluded`/`groups[].tools` 字段齐全，组名取工具名公共前缀，未匹配到已安装包的组标「运行时注册」；`settings.save` 写入 `disabledPluginToolSources` 后对应 `group.excluded=true`、会话面板不再列出该组（管理页仍列出且显示停用），`finally` 恢复原值；会话层 `overrides.pluginTools`（`mode='only'` + 指定组）使 `catalog.mcp({sessionId})` 的 `plugin:<组名>` 伪 server/工具 `enabled` 与选择一致，恢复原覆盖；来源全集含而会话视图缺失的组（未被全局排除）即「当前会话未提供」置灰的数据前提，环境默认预设覆盖全集时以说明柔性处理 | FR-12 |
+| `project-mcp` | `settings.save` 打开项目发现开关后，在探针 workDir 写 `.mcp.json`（最小 stdio MCP server + 与宿主同名的 fake + `sse` + `${...}` 项）：`mcp.discovery` 只返回发现结果（minimal 待连接、fake 冲突、sse/变量不支持）；显式 `connect` 后 minimal 工具 `mcp__minimal__project_mcp_echo` 进入 `catalog.mcp`，并按 root+文件 hash 写入信任；改文件后旧信任失效；`disconnect` 后工具消失；`forget` 清空该项目信任。检查结束删除声明并恢复设置 | FR-13 |
 | `settings-sources` | `settings.get` 结构（`hostRoots` / `knownSources` / `sourceRoots`）；保存存在的自定义根后 `catalog.skills` 发现 `openai-custom` 技能；排除该来源后目录隐藏；相对路径返回 `bad-request`；清理设置 | FR-1、FR-11 |
 | `client-bundle` | index HTML 模块图含本插件条目（id/url/`inject`），client bundle 可 200 服务且 loader id 等于包名 | §7-1、TR-1 |
 | `overview` | 汇总接口返回 plugin/dataDir/locked/promptMode/agents/layers；`bound` 为数字且不超过 `agents.length`，每个 `agents[].bound` 为布尔 | FR-8、TR-6 |
@@ -171,6 +172,7 @@ node scripts/acceptance/assembly-check.mjs   # 单独跑装配专项（18 项断
 | 14 | MCP 模式切换保存生效 | `mcp-all-off`、`catalog.mcp` | 会话面板切到「仅启用勾选」并清空名单后核对；切回「全部启用」后新接入的 server 默认可用 | PASS（API 级）；UI 手动 |
 | 15 | 技能来源与分组（解析根、真实路径、分组顺序） | `catalog`（中性根、path 存在）、`test/skill-groups.test.mjs` | 配置页/会话面板分组与来源页对照 | PASS |
 | 16 | 插件工具（按插件归并、按组排除与启停） | `test/plugin-tools.test.mjs`、`test/plugin-groups.test.mjs`、`test/tool-view.test.mjs`；真机检查项 `plugin-tools`（来源表形状、全局排除、会话级组启停、「当前会话未提供」数据前提） | 「插件工具」页核对归属与工具小组；排除某组后确认工具不再出现在模型工具清单、调用被拒；会话面板取消某组只影响本会话 | 单测 PASS；真机 API 级 PASS；真机 UI 手动待做 |
+| 17 | 项目 `.mcp.json` 发现与会话级挂载 | `test/project-mcp.test.mjs`（解析/映射/不支持项）、`test/project-mcp-runtime.test.mjs`（连接/自动连接/信任/hash 失效/冲突）；真机检查项 `project-mcp` | 管理页打开开关；会话面板确认连接后检查工具进入模型工具清单；修改 `.mcp.json` 后重新确认；断开与撤销信任 | 单测 PASS；真机 API 级 PASS；真机 UI 手动待做 |
 
 ## 6. 手动验收步骤
 
@@ -216,6 +218,19 @@ node scripts/acceptance/run.mjs --serve
 
 脚本验证的是「停止 → 卸载 → 重启无残留」。宿主没有 CLI 热卸载入口，
 进程内监听器/scope 释放可在 UI 中移除插件后观察日志（无 dispose 报错）并正常继续使用。
+
+### 6.7 项目 `.mcp.json`（#17）
+
+1. 在 `--serve` 实例的会话工作目录（探针 `probe-work`）放一份 `.mcp.json`，内容可参考
+   `scripts/acceptance/fixtures/minimal-mcp.mjs`（stdio；`command` 用 node 绝对路径），再放一个
+   `sse` 或 `${TOKEN}` 项作为不支持样例。
+2. 管理页「MCP」打开「允许在会话中发现项目 .mcp.json」，回到会话面板：应出现「项目 .mcp.json」
+   区，列出待连接项与不支持原因；此时不应有工具进入会话（发现不执行命令）。
+3. 点某个可用项的「连接」：工具以 `mcp__<name>__<tool>` 进入会话，面板显示「已连接」与工具数；
+   MCP 分区的 server/工具列表与真实装配一致。
+4. 修改 `.mcp.json` 内容：面板的「已信任」消失，需要重新连接确认；点「撤销项目信任」后管理页的
+   信任列表同步删除。
+5. 冻结会话里连接/断开仍可用（配置只读不影响资源管理）；子代理不继承项目 MCP。
 
 ## 7. 宿主机制结论（实现验收时的依据）
 
@@ -274,7 +289,9 @@ node scripts/acceptance/run.mjs --serve
    外观仍需按 §6 手动执行。
 2. **真实 MCP server 进程连接未覆盖**：`real-assembly` / `assembly-check` 用伪 MCP 插件模拟官方
    `mcp:<server>` 段与 `mcp__<server>__<raw>` 工具形状，验证的是过滤机制；真实 MCP server 的
-   连接/进程生命周期与 UI 勾选需手动（§6.4）。
+   连接/进程生命周期与 UI 勾选需手动（§6.4）。项目 `.mcp.json` 的 `project-mcp` 检查使用真实的
+   最小 stdio MCP server（`fixtures/minimal-mcp.mjs`）覆盖了 mcp-client 的 spawn/initialize/
+   tools/list 链路，但不覆盖官方连接器的 OAuth/凭据与 HTTP 认证。
 3. 两条命令的分工与顺序：`run.mjs`（`pnpm run accept`）覆盖安装/启动/门禁/API/CRUD/卸载/隔离 +
    内置真实装配检查；`assembly-check.mjs` 是可单跑的装配专项（18 项断言）。全量一次跑完用
    `pnpm run accept --with-assembly`；定位装配问题时可只跑 `node scripts/acceptance/assembly-check.mjs`。
