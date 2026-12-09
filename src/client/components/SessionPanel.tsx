@@ -316,6 +316,8 @@ function SessionPanelBody(props: { t: Translate; sessionId: string; onClose: () 
 		: data?.prompts.find((prompt) => prompt.id === previewPlan.promptId)?.name ?? previewPlan.promptId;
 	// 技能按来源分组：组头可一键全选/取消，会话面板不展示组说明。
 	const skillGroups = groupSkills(data?.skills ?? [], data?.sources ?? []);
+	/** `only` 模式下当前勾选的技能数：用于提示「空名单=全部停用」。 */
+	const skillCheckedCount = data?.skills.filter((skill) => draft?.skillEnabled[skill.name] !== false).length ?? 0;
 	// 真实 MCP server 与插件伪 server 分开渲染：后者按「插件工具」页的来源归属成卡。
 	const mcpServers = useMemo(
 		() => (data?.servers ?? []).filter((server) => server.kind !== "plugin"),
@@ -336,6 +338,10 @@ function SessionPanelBody(props: { t: Translate; sessionId: string; onClose: () 
 	}, [pluginGroups]);
 	/** 待确认的 DSH 内建停用：插件级或组级，确认后才写草稿。 */
 	const [pendingDisable, setPendingDisable] = useState<DshDisablePending | undefined>(undefined);
+	/** 待确认的「仅启用勾选」切换：MCP / 技能 / 插件工具组共用。 */
+	const [pendingModeOnly, setPendingModeOnly] = useState<
+		{ item: string; empty: boolean; apply: () => void } | undefined
+	>(undefined);
 	/** 勾选/取消一个插件工具小组；停用 DSH 内建的小组先确认。 */
 	const requestPluginGroupToggle = (server: McpServerInfo, checked: boolean): void => {
 		if (draft === undefined) return;
@@ -607,6 +613,33 @@ function SessionPanelBody(props: { t: Translate; sessionId: string; onClose: () 
 										</h3>
 										<div className="dps-hint">{t("session.skillsHint")}</div>
 										{data.skillsError === undefined ? null : <ErrorNotice message={data.skillsError} />}
+										<Field label={t("session.skillMode")} hint={t("session.skillModeHint")}>
+											<Select
+												value={draft.skillMode}
+												disabled={configLocked}
+												onChange={(next) => {
+													if (next !== "only") {
+														setDraft({ ...draft, skillMode: "all", dirty: { ...draft.dirty, skills: true } });
+														return;
+													}
+													setPendingModeOnly({
+														item: t("session.skills"),
+														empty: data.skills.length > 0 && skillCheckedCount === 0,
+														apply: () => setDraft((current) => current === undefined ? current : {
+															...current,
+															skillMode: "only",
+															dirty: { ...current.dirty, skills: true },
+														}),
+													});
+												}}
+											>
+												<option value="all">{t("session.skillModeAll")}</option>
+												<option value="only">{t("session.skillModeOnly")}</option>
+											</Select>
+										</Field>
+										{draft.skillMode === "only" && skillCheckedCount === 0 ? (
+											<div className="dps-notice dps-noticeWarn">{t("session.skillModeEmptyHint")}</div>
+										) : null}
 										<SkillGroups
 											t={t}
 											disabled={configLocked}
@@ -673,11 +706,22 @@ function SessionPanelBody(props: { t: Translate; sessionId: string; onClose: () 
 											<Select
 												value={draft.mcpMode}
 												disabled={configLocked}
-												onChange={(next) => setDraft({
-													...draft,
-													mcpMode: next === "only" ? "only" : "all",
-													dirty: { ...draft.dirty, mcp: true },
-												})}
+												onChange={(next) => {
+													if (next !== "only") {
+														setDraft({ ...draft, mcpMode: "all", dirty: { ...draft.dirty, mcp: true } });
+														return;
+													}
+													setPendingModeOnly({
+														item: t("session.mcp"),
+														empty: mcpServers.length > 0
+															&& mcpServers.every((server) => draft.serverEnabled[server.name] === false),
+														apply: () => setDraft((current) => current === undefined ? current : {
+															...current,
+															mcpMode: "only",
+															dirty: { ...current.dirty, mcp: true },
+														}),
+													});
+												}}
 											>
 												<option value="all">{t("session.mcpModeAll")}</option>
 												<option value="only">{t("session.mcpModeOnly")}</option>
@@ -726,11 +770,23 @@ function SessionPanelBody(props: { t: Translate; sessionId: string; onClose: () 
 												<Select
 													value={draft.pluginMode}
 													disabled={configLocked}
-													onChange={(next) => setDraft({
-														...draft,
-														pluginMode: next === "only" ? "only" : "all",
-														dirty: { ...draft.dirty, pluginTools: true },
-													})}
+													onChange={(next) => {
+														if (next !== "only") {
+															setDraft({ ...draft, pluginMode: "all", dirty: { ...draft.dirty, pluginTools: true } });
+															return;
+														}
+														const pluginServers = data.servers.filter((server) => server.kind === "plugin");
+														setPendingModeOnly({
+															item: t("tab.tools"),
+															empty: pluginServers.length > 0
+																&& pluginServers.every((server) => draft.pluginEnabled[pluginGroupOf(server)] === false),
+															apply: () => setDraft((current) => current === undefined ? current : {
+																...current,
+																pluginMode: "only",
+																dirty: { ...current.dirty, pluginTools: true },
+															}),
+														});
+													}}
 												>
 													<option value="all">{t("session.pluginToolsModeAll")}</option>
 													<option value="only">{t("session.pluginToolsModeOnly")}</option>
@@ -888,6 +944,21 @@ function SessionPanelBody(props: { t: Translate; sessionId: string; onClose: () 
 					onConfirm={() => {
 						setConfirmClose(false);
 						onClose();
+					}}
+				/>
+				<ConfirmDialog
+					open={pendingModeOnly !== undefined}
+					title={t("modeOnly.title")}
+					message={pendingModeOnly === undefined
+						? ""
+						: t(pendingModeOnly.empty ? "modeOnly.empty" : "modeOnly.generic", { item: pendingModeOnly.item })}
+					confirmLabel={t("modeOnly.apply")}
+					cancelLabel={t("cancel")}
+					onCancel={() => setPendingModeOnly(undefined)}
+					onConfirm={() => {
+						const pending = pendingModeOnly;
+						setPendingModeOnly(undefined);
+						pending?.apply();
 					}}
 				/>
 				<DshDisableConfirm

@@ -156,14 +156,20 @@ export interface PromptProfile {
 	deletedAt?: string;
 }
 
-/** 能力方案的技能名单：`enabled` 非空为白名单；`disabled` 为黑名单且优先。 */
+/** 启用模式：`all` 全部启用（新项默认开）；`only` 只启用名单内条目。 */
+export type SelectionMode = "all" | "only";
+
+/**
+ * 能力方案的技能选择：显式 `mode`，与 MCP / 插件工具组对齐。
+ *
+ * `all` 时 `enabled` 为空（不限）；`only` 时 `enabled` 是启用名单，空名单=全部停用。
+ * `disabled` 恒优先。旧版 Host 的方案可能没有 `mode`，界面按 `enabled` 是否非空兜底。
+ */
 export interface PlanSkills {
+	mode: SelectionMode;
 	enabled: string[];
 	disabled: string[];
 }
-
-/** 启用模式：`all` 全部启用（新项默认开）；`only` 只启用名单内条目。 */
-export type SelectionMode = "all" | "only";
 
 /** 能力方案的真实 MCP server 选择。 */
 export interface PlanMcp {
@@ -210,7 +216,7 @@ export type ScopeKind = "global" | "workspace" | "session";
 export interface Overrides {
 	promptId?: string | null;
 	promptAppend?: string | null;
-	skills?: { enabled?: string[]; disabled?: string[] };
+	skills?: { mode?: SelectionMode; enabled?: string[]; disabled?: string[] };
 	mcp?: { mode?: SelectionMode; servers?: string[]; disabled?: string[]; disabledTools?: Record<string, string[]> };
 	pluginTools?: { mode?: SelectionMode; groups?: string[]; disabled?: string[]; disabledTools?: Record<string, string[]> };
 	/** AGENTS.md 等指令文件的会话级禁用（按 displayPath）。 */

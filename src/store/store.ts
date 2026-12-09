@@ -33,6 +33,7 @@ import {
 	assertSlug,
 	badRequest,
 	normalizeLayerKey,
+	normalizeSkillSelection,
 	parseTrashRef,
 	resolveWithin,
 	StoreError,
@@ -134,7 +135,9 @@ function isPlan(value: unknown): value is Plan {
 		&& typeof value.createdAt === "string"
 		&& typeof value.updatedAt === "string"
 		&& (value.deletedAt === undefined || typeof value.deletedAt === "string")
-		&& isPlainObject(skills) && isStringArray(skills.enabled) && isStringArray(skills.disabled)
+		// `skills.mode` 是后加字段：旧方案文件没有，缺失合法（读取时按名单推断模式）。
+		&& isPlainObject(skills) && (skills.mode === undefined || skills.mode === "all" || skills.mode === "only")
+		&& isStringArray(skills.enabled) && isStringArray(skills.disabled)
 		&& isPlainObject(mcp) && (mcp.mode === "all" || mcp.mode === "only")
 		&& isStringArray(mcp.servers) && isStringArray(mcp.disabled) && isToolMap(mcp.disabledTools)
 		&& (mcp.knownTools === undefined || isToolMap(mcp.knownTools))
@@ -182,6 +185,11 @@ function isSkillSettings(value: unknown): value is SkillSettings {
 /** 列表排序：最近更新在前，同时间按 id。 */
 function sortByUpdatedDesc<T extends { id: string; updatedAt: string }>(items: T[]): T[] {
 	return items.sort((left, right) => right.updatedAt.localeCompare(left.updatedAt) || left.id.localeCompare(right.id));
+}
+
+/** 归一化方案：旧数据没有 `skills.mode`，读取时补成显式模式，不写回磁盘。 */
+function normalizePlan(plan: Plan): Plan {
+	return { ...plan, skills: normalizeSkillSelection(plan.skills) };
 }
 
 /** 从层文件名解析作用域；非法名返回 undefined。 */
@@ -458,14 +466,18 @@ export class PromptScopeStore {
 
 	/** 列出能力方案（不含回收站）。 */
 	listPlans(): Plan[] {
-		return sortByUpdatedDesc(this.readRecords(DIRS.plans, isPlan).filter((item) => item.deletedAt === undefined));
+		return sortByUpdatedDesc(
+			this.readRecords(DIRS.plans, isPlan)
+				.map(normalizePlan)
+				.filter((item) => item.deletedAt === undefined),
+		);
 	}
 
 	/** 按 ID 读取能力方案；不存在抛 not-found。 */
 	getPlan(id: string): Plan {
 		const item = this.getRecord(DIRS.plans, assertSlug(id, "id"), isPlan, "能力方案");
 		if (item.deletedAt !== undefined) throw new StoreError("not-found", `能力方案已在回收站：${id}`);
-		return item;
+		return normalizePlan(item);
 	}
 
 	/**
@@ -475,10 +487,7 @@ export class PromptScopeStore {
 		this.assertWritable();
 		const clean = validatePlanInput(input);
 		const timestamp = nowIso();
-		const skills = {
-			enabled: [...(clean.skills?.enabled ?? [])],
-			disabled: [...(clean.skills?.disabled ?? [])],
-		};
+		const skills = normalizeSkillSelection(clean.skills);
 		const mcp = toMcpSelection(clean.mcp);
 		const pluginTools = toPluginToolsSelection(clean.pluginTools);
 		if (clean.id !== undefined) {
@@ -525,7 +534,11 @@ export class PromptScopeStore {
 			description: source.description,
 			tags: [...(source.tags ?? [])],
 			promptId: source.promptId,
-			skills: { enabled: [...source.skills.enabled], disabled: [...source.skills.disabled] },
+			skills: {
+				mode: source.skills.mode,
+				enabled: [...source.skills.enabled],
+				disabled: [...source.skills.disabled],
+			},
 			mcp: cloneMcpSelection(source.mcp),
 			pluginTools: clonePluginToolsSelection(source.pluginTools),
 			createdAt: timestamp,
@@ -991,7 +1004,7 @@ export class PromptScopeStore {
 			description: clean.description ?? "",
 			tags: [...(clean.tags ?? [])],
 			promptId: clean.promptId ?? null,
-			skills: { enabled: [...(clean.skills?.enabled ?? [])], disabled: [...(clean.skills?.disabled ?? [])] },
+			skills: normalizeSkillSelection(clean.skills),
 			mcp: toMcpSelection(clean.mcp),
 			pluginTools: toPluginToolsSelection(clean.pluginTools),
 			createdAt: raw.createdAt,

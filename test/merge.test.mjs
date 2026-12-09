@@ -6,7 +6,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { cloneToolMap } from "../src/store/merge.ts";
-import { isMcpServerEnabled, isMcpToolEnabled, mergeEffective } from "../src/runtime/merge.ts";
+import { isMcpServerEnabled, isMcpToolEnabled, isSkillEnabled, mergeEffective } from "../src/runtime/merge.ts";
 import { isAllowed, workspaceKey } from "../src/shared.ts";
 
 /** 构造一层记录。 */
@@ -31,7 +31,7 @@ function plan(id, overrides = {}) {
 		name: id,
 		description: "",
 		promptId: null,
-		skills: { enabled: [], disabled: [] },
+		skills: { mode: "all", enabled: [], disabled: [] },
 		mcp: mcp(),
 		pluginTools: pluginTools(),
 		createdAt: "2026-01-01T00:00:00.000Z",
@@ -64,7 +64,7 @@ test("merge: 无任何层时返回默认值", () => {
 	assert.deepEqual(result, {
 		promptId: null,
 		promptAppend: "",
-		skills: { enabled: [], disabled: [] },
+		skills: { mode: "all", enabled: [], disabled: [] },
 		mcp: mcp(),
 		pluginTools: pluginTools(),
 		agentsMd: { disabled: [] },
@@ -122,7 +122,7 @@ test("merge: 各层都未绑定方案时结果为空配置", () => {
 test("merge: overrides 逐字段覆盖能力方案，null 显式清空", () => {
 	const base = plan("p1", {
 		promptId: "prompt-base",
-		skills: { enabled: ["base-skill"], disabled: ["skip"] },
+		skills: { mode: "only", enabled: ["base-skill"], disabled: ["skip"] },
 		mcp: mcp({ mode: "only", servers: ["github"], disabledTools: { github: ["create_issue"] } }),
 	});
 	const result = merge(
@@ -140,7 +140,7 @@ test("merge: overrides 逐字段覆盖能力方案，null 显式清空", () => {
 	assert.equal(result.promptId, null);
 	assert.equal(result.promptAppend, "临时补充");
 	// session 覆盖了 skills.disabled，enabled 继续继承能力方案。
-	assert.deepEqual(result.skills, { enabled: ["base-skill"], disabled: ["extra"] });
+	assert.deepEqual(result.skills, { mode: "only", enabled: ["base-skill"], disabled: ["extra"] });
 	// 数组整体替换；disabledTools 未覆盖时继承能力方案。
 	assert.deepEqual(result.mcp.servers, ["filesystem"]);
 	assert.deepEqual(result.mcp.disabledTools, { github: ["create_issue"] });
@@ -148,7 +148,7 @@ test("merge: overrides 逐字段覆盖能力方案，null 显式清空", () => {
 
 test("merge: 覆盖从粗到细累计，mcp 工具映射按 server 合并", () => {
 	const base = plan("p1", {
-		skills: { enabled: [], disabled: ["plan-skill"] },
+		skills: { mode: "all", enabled: [], disabled: ["plan-skill"] },
 		mcp: mcp({ mode: "only", servers: ["github"], disabledTools: { github: ["a"] }, knownTools: { github: ["a", "b"] } }),
 	});
 	const result = merge(
@@ -164,7 +164,7 @@ test("merge: 覆盖从粗到细累计，mcp 工具映射按 server 合并", () =
 		],
 		{ plans: [base] },
 	);
-	assert.deepEqual(result.skills, { enabled: ["global-skill"], disabled: ["session-skill"] });
+	assert.deepEqual(result.skills, { mode: "only", enabled: ["global-skill"], disabled: ["session-skill"] });
 	// 键级取最具体的 servers；disabledTools/knownTools 按 server 合并（后者覆盖同名 server）。
 	assert.deepEqual(result.mcp.servers, ["github"]);
 	assert.deepEqual(result.mcp.disabledTools, { github: ["b"], filesystem: ["y"] });
@@ -183,13 +183,13 @@ test("merge: 能力方案不存在时安全回退，不抛错", () => {
 	const result = merge([layer("session", "s1", "missing")], { plans: [] });
 	assert.equal(result.sources.planId, "missing");
 	assert.equal(result.promptId, null);
-	assert.deepEqual(result.skills, { enabled: [], disabled: [] });
+	assert.deepEqual(result.skills, { mode: "all", enabled: [], disabled: [] });
 });
 
 test("merge: 名单数组不与能力方案共享引用，可安全修改", () => {
 	// skills.enabled / mcp.servers / mcp.disabled 都是拷贝；消费方修改结果不应污染层与方案数据。
 	const base = plan("p1", {
-		skills: { enabled: ["a"], disabled: [] },
+		skills: { mode: "only", enabled: ["a"], disabled: [] },
 		mcp: mcp({ mode: "only", servers: ["github"], disabled: ["alpha"], disabledTools: { github: ["a"] } }),
 	});
 	const result = merge([layer("global", "global", "p1")], { plans: [base] });
@@ -206,10 +206,11 @@ test("merge: 名单数组不与能力方案共享引用，可安全修改", () =
 });
 
 test("merge: overrides 提供新名单时用覆盖值，且不改动层数据", () => {
-	const base = plan("p1", { skills: { enabled: ["a"], disabled: [] } });
+	const base = plan("p1", { skills: { mode: "only", enabled: ["a"], disabled: [] } });
 	const session = layer("session", "s1", "p1", { skills: { enabled: ["b"] } });
 	const result = merge([layer("global", "global", "p1"), session], { plans: [base] });
 	assert.deepEqual(result.skills.enabled, ["b"]);
+	assert.equal(result.skills.mode, "only");
 	assert.notEqual(result.skills.enabled, session.overrides.skills.enabled);
 	result.skills.enabled.push("mutated");
 	assert.deepEqual(session.overrides.skills.enabled, ["b"]);
@@ -229,6 +230,35 @@ test("isAllowed: disabled 优先，enabled 空表示全集", () => {
 	assert.equal(isAllowed("a", { enabled: ["a"], disabled: [] }), true);
 	assert.equal(isAllowed("a", { enabled: ["b"], disabled: [] }), false);
 	assert.equal(isAllowed("a", { enabled: ["a"], disabled: ["a"] }), false);
+});
+
+test("isAllowed: 显式 mode=all 忽略名单、mode=only 只认名单", () => {
+	assert.equal(isAllowed("a", { mode: "all", enabled: ["b"], disabled: [] }), true);
+	assert.equal(isAllowed("a", { mode: "all", enabled: [], disabled: ["a"] }), false);
+	assert.equal(isAllowed("a", { mode: "only", enabled: [], disabled: [] }), false);
+	assert.equal(isAllowed("a", { mode: "only", enabled: ["a"], disabled: [] }), true);
+	assert.equal(isAllowed("a", { mode: "only", enabled: ["a"], disabled: ["a"] }), false);
+});
+
+test("skills: all 模式新技能默认启用，only 空名单=全部停用，disabled 恒优先", () => {
+	assert.equal(isSkillEnabled({ mode: "all", enabled: [], disabled: [] }, "new-skill"), true);
+	assert.equal(isSkillEnabled({ mode: "all", enabled: [], disabled: ["hidden"] }, "hidden"), false);
+	assert.equal(isSkillEnabled({ mode: "only", enabled: [], disabled: [] }, "any"), false);
+	assert.equal(isSkillEnabled({ mode: "only", enabled: ["x"], disabled: [] }, "x"), true);
+	assert.equal(isSkillEnabled({ mode: "only", enabled: ["x"], disabled: [] }, "y"), false);
+});
+
+test("skills: 旧数据没有 mode 时按 enabled 是否非空兜底（不破坏旧语义）", () => {
+	const legacyOnly = plan("p-legacy", { skills: { enabled: ["x"], disabled: [] } });
+	const only = merge([layer("global", "global", "p-legacy")], { plans: [legacyOnly] });
+	assert.equal(only.skills.mode, "only");
+	assert.equal(isSkillEnabled(only.skills, "x"), true);
+	assert.equal(isSkillEnabled(only.skills, "y"), false);
+
+	const legacyAll = plan("p-legacy", { skills: { enabled: [], disabled: [] } });
+	const all = merge([layer("global", "global", "p-legacy")], { plans: [legacyAll] });
+	assert.equal(all.skills.mode, "all");
+	assert.equal(isSkillEnabled(all.skills, "new-skill"), true);
 });
 
 // ---------------------------------------------------------------- MCP 停用名单

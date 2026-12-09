@@ -99,6 +99,7 @@ function readOverrides(value: unknown): OverridesRecord {
 	if (value.skills !== undefined) {
 		if (!isPlainObject(value.skills)) throw new OpError("bad-request", "overrides.skills 必须是对象");
 		output.skills = {
+			...(value.skills.mode !== undefined ? { mode: readMode(value.skills.mode, "overrides.skills.mode") } : {}),
 			...(value.skills.enabled !== undefined ? { enabled: readStringArray(value.skills.enabled, "overrides.skills.enabled") } : {}),
 			...(value.skills.disabled !== undefined ? { disabled: readStringArray(value.skills.disabled, "overrides.skills.disabled") } : {}),
 		};

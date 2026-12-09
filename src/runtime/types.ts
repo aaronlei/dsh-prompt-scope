@@ -31,16 +31,20 @@ export interface PromptRecord {
 	deletedAt?: string;
 }
 
-/** 技能名单。 */
-export interface SkillSelection {
-	/** 非空 = 白名单（只启用这些）。 */
-	enabled: string[];
-	/** 黑名单，优先于 enabled。 */
-	disabled: string[];
-}
-
 /** 启用模式：`all` 全部启用（新项默认开）；`only` 只启用名单内条目。 */
 export type SelectionMode = "all" | "only";
+
+/**
+ * 技能选择：显式 `mode` 与 MCP / 插件工具组对齐。
+ *
+ * `all` 时 `enabled` 为空（不限）；`only` 时 `enabled` 是启用名单，空名单=全部停用。
+ * `disabled` 恒优先。旧数据没有 `mode`，读取时按 `enabled` 是否非空归一。
+ */
+export interface SkillSelection {
+	mode: SelectionMode;
+	enabled: string[];
+	disabled: string[];
+}
 
 /** 真实 MCP server 选择。 */
 export interface McpSelection {

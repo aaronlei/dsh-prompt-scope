@@ -165,10 +165,11 @@
 
 ### FR-4 能力方案与作用域
 
-- 能力方案 = `{ name, promptId, skills: { enabled[], disabled[] },
+- 能力方案 = `{ name, promptId, skills: { mode, enabled[], disabled[] },
   mcp: { mode, servers[], disabled[], disabledTools{}, knownTools{}? },
   pluginTools: { mode, groups[], disabled[], disabledTools{} } }`（磁盘/接口字段名为 `planId`，见顶部术语）。
-  `mcp` 与 `pluginTools` 各带显式 `mode`：`all` 名单恒空（新项默认开），`only` 只启用名单内项。
+  `skills`、`mcp` 与 `pluginTools` 各带显式 `mode`：`all` 名单恒空（新项默认开），`only` 只启用名单内项
+  （空名单=全部停用）。旧数据缺 `mode` 时按「`enabled` 非空=only」推断，不自动改写磁盘。
 - 三层作用域：`global`（默认）/ `workspace`（按会话 cwd）/ `session`；优先级 **session > workspace > global**。
 - 新建空会话时：优先 session 绑定 → workspace 默认 → global 默认；无任何绑定时用"全启用 + 不追加提示词"。
 - 切换能力方案对**已存在会话**同样生效（保存后下一轮请求应用）；新建会话通过 session 层绑定或

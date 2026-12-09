@@ -62,7 +62,7 @@ const PLAN_A = {
 	name: "方案 A",
 	description: "",
 	promptId: null,
-	skills: { enabled: ["skill-x"], disabled: [] },
+	skills: { mode: "only", enabled: ["skill-x"], disabled: [] },
 	mcp: { mode: "only", servers: ["server-a"], disabled: [], disabledTools: {} },
 	pluginTools: { mode: "all", groups: [], disabled: [], disabledTools: {} },
 	createdAt: "",
@@ -102,7 +102,7 @@ test("建档：接管时为会话写一份已物化的快照", () => {
 	const layer = store.getLayer("session", "session-1");
 	assert.ok(layer !== null, "接管后必须存在会话层文件");
 	assert.ok(layer.snapshot !== undefined, "会话层必须带物化快照");
-	assert.deepEqual(layer.snapshot.skills, { enabled: ["skill-x"], disabled: [] }, "快照应记录展开后的技能名单");
+	assert.deepEqual(layer.snapshot.skills, { mode: "only", enabled: ["skill-x"], disabled: [] }, "快照应记录展开后的技能名单");
 	assert.deepEqual(layer.snapshot.mcp.servers, ["server-a"], "快照应记录展开后的 MCP 白名单");
 });
 
@@ -113,7 +113,7 @@ test("建档：未绑定任何方案也要建档，快照为空配置而非缺�
 
 	const layer = store.getLayer("session", "session-1");
 	assert.ok(layer !== null, "空配置同样要建档，否则又回到「没有配置却被覆盖」");
-	assert.deepEqual(layer.snapshot.skills, { enabled: [], disabled: [] });
+	assert.deepEqual(layer.snapshot.skills, { mode: "all", enabled: [], disabled: [] });
 	assert.equal(layer.snapshot.promptAppend, "");
 });
 

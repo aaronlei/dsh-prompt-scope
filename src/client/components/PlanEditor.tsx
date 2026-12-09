@@ -111,13 +111,14 @@ interface PlanData {
 /**
  * 由能力方案推导技能编辑模式与勾选态。
  *
- * 历史数据可能同时存在两个名单；`disabled` 恒优先，所以只要 `disabled` 非空就按
- * 白名单展示会导致"看不见被禁项"，这里统一按 `enabled` 是否非空判定模式。
+ * 新数据以 `mode` 为准；旧数据没有 `mode`，按 `enabled` 是否非空兜底（非空=白名单）。
+ * `disabled` 恒优先，因此 `only` 模式下仍把被禁项显示为未勾选。
  */
 function skillDraftOf(plan: Plan | undefined, skills: SkillSummary[]): { skillMode: SkillMode; skillPicked: Record<string, boolean> } {
 	const enabled = plan?.skills.enabled ?? [];
 	const disabled = new Set(plan?.skills.disabled ?? []);
-	const skillMode: SkillMode = enabled.length > 0 ? "only" : "all";
+	// 旧版 Host 的方案没有显式 mode：按 enabled 是否非空兜底，保持旧语义。
+	const skillMode: SkillMode = plan?.skills.mode ?? (enabled.length > 0 ? "only" : "all");
 	const enabledSet = new Set(enabled);
 	const skillPicked: Record<string, boolean> = {};
 	for (const skill of skills) {
@@ -235,7 +236,7 @@ function planInputBase(draft: PlanDraft, enabled: string[], disabled: string[]):
 		description: draft.description,
 		tags: parseTags(draft.tagsText),
 		promptId: draft.promptId === "" ? null : draft.promptId,
-		skills: { enabled, disabled },
+		skills: { mode: draft.skillMode, enabled, disabled },
 	};
 }
 
@@ -384,6 +385,19 @@ export function PlanEditor(props: { t: Translate }): ReactNode {
 	}, [pluginGroups]);
 	/** 待确认的 DSH 内建停用：插件级或组级，确认后才写草稿。 */
 	const [pendingDisable, setPendingDisable] = useState<DshDisablePending | undefined>(undefined);
+	/** 待确认的「仅启用勾选」切换：技能 / MCP / 插件工具组共用。 */
+	const [pendingModeOnly, setPendingModeOnly] = useState<
+		{ item: string; empty: boolean; apply: () => void } | undefined
+	>(undefined);
+	/** 确认切换到 only 后写入草稿；取消时不调用，草稿保持原样。 */
+	const applyModeOnly = (kind: "skill" | "mcp" | "plugin"): void => {
+		setDraft((current) => {
+			if (current === null) return current;
+			if (kind === "skill") return { ...current, skillMode: "only" };
+			if (kind === "mcp") return { ...current, mcpMode: "only" };
+			return { ...current, pluginMode: "only" };
+		});
+	};
 	/** 勾选/取消一个插件工具小组；停用 DSH 内建的小组先确认。 */
 	const requestPluginGroupToggle = (server: McpServerInfo, checked: boolean): void => {
 		if (draft === null) return;
@@ -569,7 +583,19 @@ export function PlanEditor(props: { t: Translate }): ReactNode {
 							<Field label={t("plan.skillMode")} hint={t("plan.skillModeHint")}>
 								<Select
 									value={draft.skillMode}
-									onChange={(next) => setDraft({ ...draft, skillMode: next === "only" ? "only" : "all" })}
+									onChange={(next) => {
+										if (next !== "only") {
+											setDraft({ ...draft, skillMode: "all" });
+											return;
+										}
+										const checkedCount = (data?.skills ?? [])
+											.filter((skill) => draft.skillPicked[skill.name] === true).length;
+										setPendingModeOnly({
+											item: t("plan.skills"),
+											empty: checkedCount === 0,
+											apply: () => applyModeOnly("skill"),
+										});
+									}}
 								>
 									<option value="all">{t("plan.skillModeAll")}</option>
 									<option value="only">{t("plan.skillModeOnly")}</option>
@@ -618,7 +644,19 @@ export function PlanEditor(props: { t: Translate }): ReactNode {
 							<Field label={t("plan.mcpMode")} hint={t("plan.mcpModeHint")}>
 								<Select
 									value={draft.mcpMode}
-									onChange={(next) => setDraft({ ...draft, mcpMode: next === "only" ? "only" : "all" })}
+									onChange={(next) => {
+										if (next !== "only") {
+											setDraft({ ...draft, mcpMode: "all" });
+											return;
+										}
+										const checkedCount = mcpServers
+											.filter((server) => draft.serverChecks[server.name] !== false).length;
+										setPendingModeOnly({
+											item: t("plan.mcp"),
+											empty: mcpServers.length > 0 && checkedCount === 0,
+											apply: () => applyModeOnly("mcp"),
+										});
+									}}
 								>
 									<option value="all">{t("plan.mcpModeAll")}</option>
 									<option value="only">{t("plan.mcpModeOnly")}</option>
@@ -667,7 +705,20 @@ export function PlanEditor(props: { t: Translate }): ReactNode {
 								<Field label={t("plan.pluginToolsMode")} hint={t("plan.pluginToolsModeHint")}>
 									<Select
 										value={draft.pluginMode}
-										onChange={(next) => setDraft({ ...draft, pluginMode: next === "only" ? "only" : "all" })}
+										onChange={(next) => {
+											if (next !== "only") {
+												setDraft({ ...draft, pluginMode: "all" });
+												return;
+											}
+											const pluginServers = pluginGroups.flatMap((group) => group.groups.map((entry) => entry.server));
+											const checkedCount = pluginServers
+												.filter((server) => draft.pluginChecks[pluginGroupOf(server)] !== false).length;
+											setPendingModeOnly({
+												item: t("tab.tools"),
+												empty: pluginServers.length > 0 && checkedCount === 0,
+												apply: () => applyModeOnly("plugin"),
+											});
+										}}
 									>
 										<option value="all">{t("plan.pluginToolsModeAll")}</option>
 										<option value="only">{t("plan.pluginToolsModeOnly")}</option>
@@ -707,7 +758,8 @@ export function PlanEditor(props: { t: Translate }): ReactNode {
 				{filtered.map((plan) => {
 					const tags = plan.tags ?? [];
 					const promptName = plan.promptId === null ? t("plan.promptNone") : promptNames.get(plan.promptId) ?? plan.promptId;
-					const skillCount = plan.skills.enabled.length > 0
+					const planSkillMode = plan.skills.mode ?? (plan.skills.enabled.length > 0 ? "only" : "all");
+					const skillCount = planSkillMode === "only"
 						? t("plan.skillModeOnly") + ": " + String(plan.skills.enabled.length)
 						: t("plan.skillModeAll");
 					const disabledServerCount = plan.mcp.disabled.length;
@@ -776,6 +828,21 @@ export function PlanEditor(props: { t: Translate }): ReactNode {
 				onCancel={() => setConfirm(undefined)}
 				onConfirm={() => {
 					if (confirm !== undefined) void deletePlan(confirm.id);
+				}}
+			/>
+			<ConfirmDialog
+				open={pendingModeOnly !== undefined}
+				title={t("modeOnly.title")}
+				message={pendingModeOnly === undefined
+					? ""
+					: t(pendingModeOnly.empty ? "modeOnly.empty" : "modeOnly.generic", { item: pendingModeOnly.item })}
+				confirmLabel={t("modeOnly.apply")}
+				cancelLabel={t("cancel")}
+				onCancel={() => setPendingModeOnly(undefined)}
+				onConfirm={() => {
+					const pending = pendingModeOnly;
+					setPendingModeOnly(undefined);
+					pending?.apply();
 				}}
 			/>
 			<DshDisableConfirm

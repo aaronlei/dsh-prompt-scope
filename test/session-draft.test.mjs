@@ -15,7 +15,7 @@ function effective(overrides = {}) {
 		promptId: null,
 		promptMode: "append",
 		promptAppend: "",
-		skills: { enabled: [], disabled: [] },
+		skills: { mode: "all", enabled: [], disabled: [] },
 		mcp: { mode: "all", servers: [], disabled: [], disabledTools: {} },
 		pluginTools: { mode: "all", groups: [], disabled: [], disabledTools: {} },
 		sources: { planId: null, sessionLayer: false, workspaceLayer: false, globalLayer: false },
@@ -51,7 +51,7 @@ function panelData({ state, skills = [], servers = [], instructionFiles = [], pl
 
 /** 构造一套能力方案。 */
 function plan(id, {
-	skills = { enabled: [], disabled: [] },
+	skills = { mode: "all", enabled: [], disabled: [] },
 	mcp = { mode: "all", servers: [], disabled: [], disabledTools: {} },
 	pluginTools = { mode: "all", groups: [], disabled: [], disabledTools: {} },
 } = {}) {
@@ -125,7 +125,7 @@ test("overridesOf: 取消勾选生成完整禁用名单并保留其他覆盖", (
 	draft.dirty.skills = true;
 	assert.deepEqual(overridesOf(data, draft), {
 		promptAppend: "keep",
-		skills: { enabled: [], disabled: ["a", "b"] },
+		skills: { mode: "all", enabled: [], disabled: ["a", "b"] },
 	});
 });
 
@@ -145,7 +145,7 @@ test("overridesOf: 白名单模式下取消勾选生成 enabled 名单", () => {
 	assert.equal(draft.skillEnabled.c, false);
 	draft.skillEnabled.b = false;
 	draft.dirty.skills = true;
-	assert.deepEqual(overridesOf(data, draft), { skills: { enabled: ["a"], disabled: [] } });
+	assert.deepEqual(overridesOf(data, draft), { skills: { mode: "only", enabled: ["a"], disabled: [] } });
 });
 
 test("draftOf: 会话层不存在时草稿保持未绑定，继承来源交给界面标识", () => {
@@ -528,4 +528,36 @@ test("isDraftDirty: 改动后再还原到已保存值，提醒自动消失", () 
 	const appended = { ...original, promptAppend: "tmp", dirty: { ...original.dirty, promptAppend: true } };
 	assert.equal(isDraftDirty(appended, data), true, "修改追加文本应判定为未保存");
 	assert.equal(isDraftDirty({ ...appended, promptAppend: "" }, data), false, "清空回原值后提醒消失");
+});
+
+test("skills: 旧 Host 无显式 mode 时按 enabled 非空推断", () => {
+	const state = { active: true, effective: effective({ skills: { enabled: ["a"], disabled: [] } }) };
+	const data = panelData({ state, skills: [{ name: "a" }, { name: "b" }] });
+	const draft = draftOf(data, "");
+	assert.equal(draft.skillMode, "only");
+	assert.equal(draft.skillEnabled.a, true);
+	assert.equal(draft.skillEnabled.b, false);
+});
+
+test("skills: only + 空名单=全部停用，all 模式用停用名单表达排除项", () => {
+	const data = panelData({ skills: [{ name: "a" }, { name: "b" }] });
+	const draft = draftOf(data, "");
+	assert.equal(draft.skillMode, "all");
+	assert.equal(draft.skillEnabled.a, true, "all 模式新技能默认启用");
+
+	draft.skillMode = "only";
+	draft.skillEnabled = { a: false, b: false };
+	draft.dirty.skills = true;
+	assert.deepEqual(overridesOf(data, draft), { skills: { mode: "only", enabled: [], disabled: [] } });
+
+	draft.skillMode = "all";
+	assert.deepEqual(overridesOf(data, draft), { skills: { mode: "all", enabled: [], disabled: ["a", "b"] } });
+});
+
+test("isDraftDirty: 只切换技能模式也算未保存改动", () => {
+	const data = panelData({ skills: [{ name: "a" }] });
+	const draft = draftOf(data, "");
+	assert.equal(isDraftDirty(draft, data), false);
+	const switched = { ...draft, skillMode: "only" };
+	assert.equal(isDraftDirty(switched, data), true, "技能模式变化应提示未保存");
 });

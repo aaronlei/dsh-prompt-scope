@@ -15,6 +15,7 @@ import { createOpRegistry, registerRoute, type ConnectionLike } from "./http.ts"
 import { registerStoreOps } from "./ops/store-ops.ts";
 import { SessionRuntime } from "./runtime/session-runtime.ts";
 import { registerRuntimeOps } from "./runtime/ops.ts";
+import { dataSchemaWarning, inspectDataSchema, writeDataSchema } from "./store/schema.ts";
 import { PromptScopeStore } from "./store/store.ts";
 import { ensureDataDir, resolveDataDir } from "./storage.ts";
 
@@ -43,6 +44,23 @@ export function apply(ctx: Context, config: PromptScopeConfig): void {
 	assertConfig(config);
 	const dataDir = resolveDataDir(config);
 	ensureDataDir(dataDir);
+	// 数据版本检测：旧版结构或损坏的版本标记只告警、不自动兼容；全新/未打标的
+	// 当前格式补写 schemaVersion，确保下一次启动能按版本判断。
+	const schemaStatus = inspectDataSchema(dataDir);
+	const schemaWarning = dataSchemaWarning(schemaStatus);
+	if (schemaWarning !== undefined) {
+		// 与数据文件损坏告警保持同一通道（stdout/stderr）：启动日志里必须可见，
+		// 不能依赖宿主 logger 的输出级别。
+		console.warn(schemaWarning);
+	}
+	else if (schemaStatus.kind === "fresh") {
+		try {
+			writeDataSchema(dataDir);
+		}
+		catch (error) {
+			console.warn(`[prompt-scope] 写入数据版本标记失败：${String((error as Error).message)}`);
+		}
+	}
 	const store = new PromptScopeStore(dataDir, config);
 
 	const runtime = new SessionRuntime({

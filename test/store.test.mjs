@@ -328,7 +328,7 @@ test("store: savePlan 新建/整份替换/复制/软删除恢复", (t) => {
 	const updated = store.savePlan({ id: created.id, name: "评审2", promptId: null });
 	assert.equal(updated.name, "评审2");
 	assert.equal(updated.createdAt, created.createdAt);
-	assert.deepEqual(updated.skills, { enabled: [], disabled: [] });
+	assert.deepEqual(updated.skills, { mode: "all", enabled: [], disabled: [] });
 	assert.equal(updated.mcp.knownTools, undefined);
 	// 整份替换语义：未提交 tags 视为清空，与 description 一致。
 	assert.deepEqual(updated.tags, []);
@@ -799,7 +799,7 @@ test("store: 单一方向名单正常保存", (t) => {
 		skills: { enabled: ["alpha"], disabled: [] },
 		mcp: { mode: "all", servers: [], disabled: [], disabledTools: {} },
 	});
-	assert.deepEqual(onlyEnabled.skills, { enabled: ["alpha"], disabled: [] });
+	assert.deepEqual(onlyEnabled.skills, { mode: "only", enabled: ["alpha"], disabled: [] });
 	const onlyDisabled = store.setLayer({
 		scope: "session",
 		key: "session-only-disabled",
@@ -807,6 +807,72 @@ test("store: 单一方向名单正常保存", (t) => {
 		overrides: { skills: { enabled: [], disabled: ["beta"] } },
 	});
 	assert.deepEqual(onlyDisabled.overrides.skills, { enabled: [], disabled: ["beta"] });
+});
+
+test("store: 技能显式 mode 保存并持久化；all 模式清空 enabled", (t) => {
+	const { store, dataDir } = setup(t);
+	const only = store.savePlan({
+		name: "only-mode",
+		description: "",
+		promptId: null,
+		skills: { mode: "only", enabled: ["alpha"], disabled: [] },
+	});
+	assert.deepEqual(only.skills, { mode: "only", enabled: ["alpha"], disabled: [] });
+	assert.equal(JSON.parse(readFileSync(join(dataDir, "plans", `${only.id}.json`), "utf8")).skills.mode, "only");
+
+	const all = store.savePlan({
+		name: "all-mode",
+		description: "",
+		promptId: null,
+		skills: { mode: "all", enabled: [], disabled: ["hidden"] },
+	});
+	assert.deepEqual(all.skills, { mode: "all", enabled: [], disabled: ["hidden"] });
+	const reopened = new PromptScopeStore(dataDir, { ...BASE_CONFIG });
+	assert.deepEqual(reopened.getPlan(only.id).skills, { mode: "only", enabled: ["alpha"], disabled: [] });
+	assert.deepEqual(reopened.getPlan(all.id).skills, { mode: "all", enabled: [], disabled: ["hidden"] });
+});
+
+test("store: 旧方案缺 skills.mode 时读取归一化，不写回磁盘", (t) => {
+	const dataDir = mkdtempSync(join(tmpdir(), "pscope-legacy-plan-"));
+	t.after(() => rmSync(dataDir, { recursive: true, force: true }));
+	const legacy = {
+		id: "legacy-plan", name: "Legacy", description: "", promptId: null,
+		skills: { enabled: ["alpha"], disabled: [] },
+		mcp: { mode: "all", servers: [], disabled: [], disabledTools: {} },
+		pluginTools: { mode: "all", groups: [], disabled: [], disabledTools: {} },
+		createdAt: "2026-01-01T00:00:00.000Z", updatedAt: "2026-01-01T00:00:00.000Z",
+	};
+	mkdirSync(join(dataDir, "plans"), { recursive: true });
+	const file = join(dataDir, "plans", "legacy-plan.json");
+	writeFileSync(file, JSON.stringify(legacy));
+
+	const store = new PromptScopeStore(dataDir, { ...BASE_CONFIG });
+	assert.deepEqual(store.getPlan("legacy-plan").skills, { mode: "only", enabled: ["alpha"], disabled: [] });
+	assert.deepEqual(store.listPlans()[0].skills, { mode: "only", enabled: ["alpha"], disabled: [] });
+	// 读取只做内存归一化，不改写用户文件。
+	assert.deepEqual(JSON.parse(readFileSync(file, "utf8")).skills, { enabled: ["alpha"], disabled: [] });
+});
+
+test("store: mode=all 时 enabled 必须为空，非法 mode 被拒绝", (t) => {
+	const { store } = setup(t);
+	assertStoreError(
+		() => store.savePlan({
+			name: "bad-mode",
+			description: "",
+			promptId: null,
+			skills: { mode: "all", enabled: ["alpha"], disabled: [] },
+		}),
+		"bad-request",
+	);
+	assertStoreError(
+		() => store.savePlan({
+			name: "bad-mode-2",
+			description: "",
+			promptId: null,
+			skills: { mode: "some", enabled: [], disabled: [] },
+		}),
+		"bad-request",
+	);
 });
 
 test("store: settings 支持 agentsRoots，并校验存在性", (t) => {

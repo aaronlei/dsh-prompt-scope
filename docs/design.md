@@ -79,8 +79,9 @@ interface Plan {
   tags?: string[]              // 0..10，每个 1..32；后加字段，旧文件缺失按空列表处理
   promptId: string | null      // null = 不添加提示词
   skills: {
-    enabled: string[]          // 非空 = 白名单（只启用这些）；空 = 全部启用
-    disabled: string[]         // 黑名单，优先于 enabled
+    mode: 'all' | 'only'       // all = 全部启用（新技能默认开）；only = 只启用 enabled 名单
+    enabled: string[]          // only 模式的启用名单；all 模式下恒为空
+    disabled: string[]         // 黑名单，恒优先
   }
   mcp: {
     mode: 'all' | 'only'       // all = 全部启用（新接入的 server 默认开）；only = 只启用 servers 名单
@@ -117,7 +118,7 @@ interface ScopeLayer {
 interface LayerSnapshot {
   promptId: string | null
   promptAppend: string
-  skills: { enabled: string[]; disabled: string[] }
+  skills: { mode: 'all' | 'only'; enabled: string[]; disabled: string[] }
   mcp: McpSelection
   pluginTools: PluginToolsSelection
   agentsMd: { disabled: string[] }
@@ -127,7 +128,7 @@ interface LayerSnapshot {
 interface Overrides {
   promptId?: string | null
   promptAppend?: string | null      // 临时追加文本（追加在最终提示词末尾）
-  skills?: { enabled?: string[]; disabled?: string[] }
+  skills?: { mode?: 'all' | 'only'; enabled?: string[]; disabled?: string[] }
   mcp?: {
     mode?: 'all' | 'only'
     servers?: string[]                      // only 模式生效；all 模式必须为空
@@ -148,7 +149,7 @@ interface EffectiveConfig {
   promptId: string | null
   promptMode: 'append' | 'replace-prefix' | 'replace-suffix' | 'replace-both'   // 来自档案；无档案时 config.promptMode
   promptAppend: string
-  skills: { enabled: string[]; disabled: string[] }
+  skills: { mode: 'all' | 'only'; enabled: string[]; disabled: string[] }
   mcp: McpSelection
   pluginTools: PluginToolsSelection
   sources: { planId: string | null; sessionLayer: boolean; workspaceLayer: boolean; globalLayer: boolean }
@@ -171,7 +172,9 @@ interface SkillSettings {
 表示该层没有绑定方案、跟随上层，**不阻断继承**（会话层未绑定 → 继承工作区/全局；工作区层未绑定
 → 继承全局）。各层都未绑定才是空配置。`planId` 的取值同时写进 `sources.planId` 供溯源。
 
-最终生效技能 = `enabled` 白名单（若空则全集）减去 `disabled`。MCP 选择分两个子域：
+最终生效技能按 `skills.mode` 判定（`disabled` 恒优先）：`all` 时全部启用（新技能默认开），
+`only` 时只启用 `enabled` 名单（空名单=全部停用）。旧数据没有 `mode` 时按
+「`enabled` 非空=白名单」推断，不自动改写磁盘。MCP 选择分两个子域：
 
 - 真实 MCP server：`mode='all'` 时全部启用（新接入的 server 默认开），`mode='only'` 时只启用
   `servers` 名单（空名单=全部停用）；两种模式都先减去 `disabled`。
@@ -187,11 +190,13 @@ interface SkillSettings {
 
 但**写入时不允许混用**，界面上也不给入口：
 
-- 能力方案编辑器用 `skillMode` 二选一——`all`（全空=不限）与 `only`（白名单）。切到 `only` 时
-  未勾选的技能全部不可用，这一点在文案里写明，避免"我只想放行 A"被理解成"其余照旧"。
+- 技能选择用显式 `skills.mode` 二选一——`all`（名单恒空=不限，新技能默认开）与 `only`
+  （`enabled` 启用名单，空名单=全部停用）；能力方案编辑器与会话面板共享同一模型。
+  从 `all` 切到 `only` 前弹确认说明影响，避免"我只想放行 A"被理解成"其余照旧"。
 - 同一技能名同时出现在 `enabled` 与 `disabled` 时，`validateSkillOverride` 直接报 `bad-request`。
   这类写入必然是笔误，`disabled` 恒优先会让它静默生效，看起来配了其实没配。
-- 会话面板（`session-draft.ts`）本来就按 `whitelistMode` 二选一，不产出混用名单。
+- 会话面板（`session-draft.ts`）按 `skillMode` 二选一，不产出混用名单；技能与 MCP 的模式切换
+  都走同一个确认弹窗。
 - MCP server 名单用显式 `mode` 二选一：`all`（名单恒空，只写 `disabled`）与 `only`
   （写 `servers` 名单，空名单=全部停用）。**不再用「名单空/非空」隐式推断模式**，
   因此新接入的 server 在 `all` 模式下默认可用。
@@ -211,11 +216,18 @@ $DSH_HOME/prompt-scope/          # config.storageDir 可覆盖，必须绝对路
   trash/<kind>-<id>-<ts>.json    # 软删除对象快照
   backups/<path-hash>/<ts>.json  # 每文件最近 maxBackups 份
   settings.json                  # 来源设置（skillRoots / agentsRoots / disabledSkillSources / disabledPluginToolSources）
-  state.json                     # 插件级元数据（version、lastCleanup）
+  state.json                     # 数据 schema 版本标记（schemaVersion、updatedAt）
 ```
 
 写入：`tmp + rename` 原子替换；写前备份；`readJson` 损坏时回退并记录警告。
 路径安全：所有 id 先校验 slug，`..`/`/`/`\\`/NUL 一律拒绝；读文件前 `resolve` 后必须仍在数据目录内。
+
+**数据版本**：`state.json` 记录 `schemaVersion`（当前为 1），启动时由 `store/schema.ts` 检测：
+记录版本等于当前→正常；小于当前→日志告警「数据版本过旧，请先迁移或清空」，不写兼容逻辑；
+大于当前→提示升级插件；文件损坏→明确告警。没有 `state.json` 时扫描旧结构（`presets/` 目录、
+方案缺 `pluginTools`、档案缺 `placement`、层含 `presetId`）：发现旧结构则告警且不写标记；
+否则视为全新目录或 0.2.3 升级前的当前格式，补写当前版本。检测只影响日志，不会把正常数据当作
+损坏，也不会自动迁移旧结构。
 
 `settings.json` 的字段都是「提供才更新」：技能来源页提交 `skillRoots` / `disabledSkillSources`，
 指令来源页提交 `agentsRoots`，插件工具页提交 `disabledPluginToolSources`；未提交的字段沿用已有值，
@@ -517,6 +529,16 @@ HTTP 200 承载业务错误，400=非法请求，500=内部错误。所有 op �
    按 Agent 注册的工具（Team 任务板、联网工具等）只出现在 agent scope 视图里；PTC 根把除 `run_code`
    外的工具绑在程序里（`bindings`），`getAll()` 看不到——两者都补进同一视图，使目录与实际可用一致。
 
+   **与真实 MCP server 的有意差异**：`pluginTools` 不提供 `knownTools`。真实 MCP server 用它把
+   「不在已知集合里的新工具」默认隐藏；插件工具组的内容由已安装插件的版本静态决定，且全局排除
+   与组级启停已能覆盖「先审后放」，因此不补该字段（旧数据里 plugin 键的 `knownTools` 在 0.2.3
+   迁移时丢弃）。插件组的新工具默认显示，不想要时在「插件工具」页排除该组或在会话面板关闭。
+
+   **全局排除优先级**：`settings.json` 的 `disabledPluginToolSources` 高于能力方案/会话层的
+   `pluginTools`。被全局排除的组不会出现在会话面板的插件工具区，也不能通过 MCP 面板勾选恢复；
+   恢复入口在管理页「插件工具」页（取消该组或插件的排除勾选）。MCP 页与插件工具页各自标注这
+   一点，避免误以为 MCP 面板能覆盖全局排除。
+
 3. `plugins.bundle.config`（key `dsh-prompt-scope`）：插件卡片列表摘要与引导卡；卡片页提示从
    左侧栏进入，不承载管理页面（来源管理、人设档案等都在 `main` 面板里）。
 
@@ -634,7 +656,7 @@ UI 只用 baseline 的 `react` 与原生 HTML 元素（不引入 `@deepseek-ai/d
 | `src/index.ts`、`src/config.ts`、`src/http.ts`、`src/storage.ts` | 插件装配、配置校验、管理路由分发与数据目录 |
 | `src/runtime/**` | SessionRuntime（Agent 接管：agent scope 注册、提示词/技能/MCP 过滤；活性取自宿主注册表）、op 注册、技能来源表（`host-roots.ts`）与指令来源表（`instruction-roots.ts`）、补充发现、装配预览、插件工具来源推导（`plugin-inventory.ts`）与工具视图补齐（`tool-view.ts`） |
 | `src/plugin-tools.ts` | 插件工具的命名规则：工具名 → 工具小组 → 伪 server `plugin:<组名>`（纯函数，store 校验与运行时采集共用） |
-| `src/store/**`、`src/ops/**` | 数据模型与校验、文件存储、CRUD op |
+| `src/store/**`、`src/ops/**` | 数据模型与校验、文件存储、数据 schema 版本检测（`store/schema.ts`）、CRUD op |
 | `src/client/**` | Web Client 槽位与组件、locale、样式、会话草稿推导、技能分组、插件工具分组（`plugin-groups.ts`） |
 | `scripts/verify-client.mjs`、`scripts/acceptance/**` | Client 产物契约校验与真机验收 |
 | `test/**` | 单元与契约测试 |

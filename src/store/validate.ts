@@ -11,7 +11,7 @@ import { isAbsolute, resolve, sep } from "node:path";
 import type { PromptMode } from "../config.ts";
 import { placementFromLegacyMode, type PersonaAction, type PromptPlacement } from "../placement.ts";
 import { isPlainObject, workspaceKey } from "../shared.ts";
-import type { LayerSnapshot, McpSelection, Overrides, PlanInput, PluginToolsSelection, PromptInput, PromptPatch, Scope, ScopeLayerInput, SelectionMode, SkillSettingsInput, TrashKind } from "./types.ts";
+import type { LayerSnapshot, McpSelection, Overrides, PlanInput, PluginToolsSelection, PromptInput, PromptPatch, Scope, ScopeLayerInput, SelectionMode, SkillSelection, SkillSettingsInput, TrashKind } from "./types.ts";
 
 /** 错误码：路由层据此决定 HTTP 状态与响应体。 */
 export type StoreErrorCode = "bad-request" | "not-found" | "conflict" | "locked";
@@ -261,15 +261,20 @@ export function normalizeLayerKey(scope: Scope, keyInput: unknown, cwdInput?: un
 /**
  * 校验技能名单覆盖对象；未提供的子字段保持 undefined。
  *
+ * `mode` 可选：旧客户端/旧数据只带名单，读取方按「`enabled` 非空=only、空=all」
+ * 归一，这里不替调用方改写语义。
+ *
  * 同一名字同时出现在 `enabled` 与 `disabled` 时拒绝：`disabled` 恒优先，
  * 这类写入必然是笔误，静默接受只会让配置看起来生效、实际不生效。
  */
-export function validateSkillOverride(value: unknown, label: string): { enabled?: string[]; disabled?: string[] } {
+export function validateSkillOverride(value: unknown, label: string): Partial<SkillSelection> {
 	const record = assertRecord(value, label);
-	assertKnownKeys(record, ["enabled", "disabled"], label);
-	const result: { enabled?: string[]; disabled?: string[] } = {};
+	assertKnownKeys(record, ["mode", "enabled", "disabled"], label);
+	const result: Partial<SkillSelection> = {};
+	if (record.mode !== undefined) result.mode = validateSelectionMode(record.mode, `${label}.mode`);
 	if (record.enabled !== undefined) result.enabled = normalizeStringList(record.enabled, `${label}.enabled`);
 	if (record.disabled !== undefined) result.disabled = normalizeStringList(record.disabled, `${label}.disabled`);
+	if (result.mode !== undefined) assertModeListConsistent(result.mode, result.enabled ?? [], label);
 	if (result.enabled !== undefined && result.disabled !== undefined) {
 		const disabledSet = new Set(result.disabled);
 		const conflict = result.enabled.filter((name) => disabledSet.has(name));
@@ -278,6 +283,23 @@ export function validateSkillOverride(value: unknown, label: string): { enabled?
 		}
 	}
 	return result;
+}
+
+/**
+ * 归一化完整技能选择（用于方案、快照等「无上层可继承」的场景）。
+ *
+ * `mode` 缺省时按旧语义推断：`enabled` 非空=only，空=all；
+ * `all` 模式下列表恒为空，与 MCP / 插件工具组的选择模型一致。
+ *
+ * @param input - 磁盘上的技能选择（可能来自旧数据，缺 `mode`）。
+ */
+export function normalizeSkillSelection(input: Partial<SkillSelection> | undefined): SkillSelection {
+	const mode = input?.mode ?? ((input?.enabled?.length ?? 0) > 0 ? "only" : "all");
+	return {
+		mode,
+		enabled: mode === "all" ? [] : [...(input?.enabled ?? [])],
+		disabled: [...(input?.disabled ?? [])],
+	};
 }
 
 /** 校验启用模式。 */
@@ -498,7 +520,7 @@ export function validateLayerSetInput(value: unknown, options?: { allowSession?:
 export function validateLayerSnapshot(value: unknown): LayerSnapshot {
 	const record = assertRecord(value, "snapshot");
 	assertKnownKeys(record, ["promptId", "promptAppend", "skills", "mcp", "pluginTools", "agentsMd"], "snapshot");
-	const skills = validateSkillOverride(record.skills ?? {}, "snapshot.skills");
+	const skills = normalizeSkillSelection(validateSkillOverride(record.skills ?? {}, "snapshot.skills"));
 	const mcp = validateMcpSelection(record.mcp ?? {}, "snapshot.mcp");
 	const pluginTools = validatePluginToolsSelection(record.pluginTools ?? {}, "snapshot.pluginTools");
 	const agentsMd = record.agentsMd === undefined ? {} : assertRecord(record.agentsMd, "snapshot.agentsMd");
@@ -508,7 +530,7 @@ export function validateLayerSnapshot(value: unknown): LayerSnapshot {
 			? ""
 			: assertText(record.promptAppend, "snapshot.promptAppend", { max: LIMITS.promptAppend }),
 		// 快照是完整配置：未提供的子字段按「全启用」补齐，不留 undefined。
-		skills: { enabled: skills.enabled ?? [], disabled: skills.disabled ?? [] },
+		skills,
 		mcp,
 		pluginTools,
 		agentsMd: {

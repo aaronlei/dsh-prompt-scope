@@ -26,14 +26,21 @@ export function nowIso(): string {
 export interface NameSelection {
 	enabled: readonly string[];
 	disabled: readonly string[];
+	/**
+	 * 启用模式；缺省时按旧语义推断：`enabled` 非空=白名单，空=不限。
+	 */
+	mode?: "all" | "only";
 }
 
 /**
  * 名单是否允许某个名字。
  *
- * `disabled` 优先；`enabled` 非空时只允许其中成员，空表示全部允许。
+ * `disabled` 优先；`only` 时只允许 `enabled` 成员（空名单=全部停用），
+ * `all` 时全部允许。缺省 `mode` 保持旧语义（`enabled` 非空=白名单）。
  */
 export function isAllowed(name: string, selection: NameSelection): boolean {
 	if (selection.disabled.includes(name)) return false;
+	if (selection.mode === "all") return true;
+	if (selection.mode === "only") return selection.enabled.includes(name);
 	return selection.enabled.length === 0 || selection.enabled.includes(name);
 }

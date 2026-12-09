@@ -46,6 +46,8 @@ export interface PanelDraft {
 	/** 会话绑定能力方案；空串＝不绑定。 */
 	planId: string;
 	promptAppend: string;
+	/** 技能启用模式：all=全部启用，only=只启用勾选项。 */
+	skillMode: SelectionMode;
 	/** 技能勾选：true＝本会话启用。 */
 	skillEnabled: Record<string, boolean>;
 	/** 真实 MCP server 的启用模式。 */
@@ -115,6 +117,7 @@ export function isDraftDirty(draft: PanelDraft | undefined, data: PanelData | un
 	if (draft.planId !== savedPlanId) return true;
 	const saved = draftOf(data, draft.prepareCwd);
 	return draft.promptAppend !== saved.promptAppend
+		|| draft.skillMode !== saved.skillMode
 		|| !sameBoolMap(draft.skillEnabled, saved.skillEnabled)
 		|| draft.mcpMode !== saved.mcpMode
 		|| !sameBoolMap(draft.serverEnabled, saved.serverEnabled)
@@ -171,14 +174,17 @@ export function draftOf(data: PanelData, previousCwd: string): PanelDraft {
 	const effective: EffectiveConfig | undefined = data.state.effective;
 	const sessionLayer = sessionLayerOf(data.state);
 	const layers = data.state.layers;
+	// 旧版 Host 的技能选择没有显式 mode：按「enabled 非空=白名单」兜底，保持旧语义。
+	const skillMode: SelectionMode = effective?.skills.mode
+		?? ((effective?.skills.enabled ?? []).length > 0 ? "only" : "all");
 	const skillEnabled: Record<string, boolean> = {};
 	for (const skill of data.skills) {
 		const enabledList = effective?.skills.enabled ?? [];
 		const disabledList = effective?.skills.disabled ?? [];
 		// 目录里的 enabled 是 Host 计算出的当前生效值；缺失时再按名单推导。
-		skillEnabled[skill.name] = skill.enabled ?? (enabledList.length > 0
-			? enabledList.includes(skill.name)
-			: !disabledList.includes(skill.name));
+		skillEnabled[skill.name] = skill.enabled ?? (disabledList.includes(skill.name)
+			? false
+			: skillMode === "only" ? enabledList.includes(skill.name) : true);
 	}
 	const mcp = effective?.mcp ?? EMPTY_MCP;
 	const pluginTools = effective?.pluginTools ?? EMPTY_PLUGIN_TOOLS;
@@ -209,6 +215,7 @@ export function draftOf(data: PanelData, previousCwd: string): PanelDraft {
 		// 追加文本是三层合并后的结果（不只看会话层），否则工作区/全局层的追加文本
 		// 在面板里会显示为空，用户无法看到当前实际生效的文案。
 		promptAppend: effective?.promptAppend ?? "",
+		skillMode,
 		skillEnabled,
 		mcpMode: mcp.mode,
 		serverEnabled,
@@ -226,10 +233,12 @@ export function overridesOf(data: PanelData, draft: PanelDraft): Overrides | und
 	const overrides: Overrides = { ...(sessionLayerOf(data.state)?.overrides ?? {}) };
 	if (draft.dirty.promptAppend) overrides.promptAppend = draft.promptAppend === "" ? null : draft.promptAppend;
 	if (draft.dirty.skills) {
-		const whitelistMode = (data.state.effective?.skills.enabled ?? []).length > 0;
 		const checked = data.skills.filter((skill) => draft.skillEnabled[skill.name] !== false).map((skill) => skill.name);
 		const unchecked = data.skills.filter((skill) => draft.skillEnabled[skill.name] === false).map((skill) => skill.name);
-		overrides.skills = whitelistMode ? { enabled: checked, disabled: [] } : { enabled: [], disabled: unchecked };
+		// 两种模式各自只写一个名单：all 用 disabled 表达排除项，only 用 enabled 表达启用项。
+		overrides.skills = draft.skillMode === "only"
+			? { mode: "only", enabled: checked, disabled: [] }
+			: { mode: "all", enabled: [], disabled: unchecked };
 	}
 	if (draft.dirty.agentsMd) {
 		const disabled = data.instructionFiles
@@ -313,7 +322,13 @@ function applyOverrides(target: Overrides, next: Overrides | undefined): void {
 	if (next === undefined) return;
 	if (next.promptId !== undefined) target.promptId = next.promptId;
 	if (next.promptAppend !== undefined) target.promptAppend = next.promptAppend;
-	if (next.skills !== undefined) target.skills = { ...target.skills, ...next.skills };
+	if (next.skills !== undefined) {
+		target.skills = { ...target.skills, ...next.skills };
+		// 旧层只给名单不给 mode：显式 enabled 非空=白名单，空=不限。
+		if (next.skills.mode === undefined && next.skills.enabled !== undefined) {
+			target.skills.mode = next.skills.enabled.length > 0 ? "only" : "all";
+		}
+	}
 	if (next.agentsMd !== undefined) target.agentsMd = { disabled: [...(next.agentsMd.disabled ?? [])] };
 	if (next.mcp !== undefined) {
 		target.mcp = {
@@ -380,13 +395,19 @@ export function previewDraft(data: PanelData, draft: PanelDraft, planId: string)
 	};
 	for (const scope of LAYER_MERGE_ORDER) applyOverrides(overrides, byScope[scope]);
 
-	const baseSkills = plan?.skills ?? { enabled: [], disabled: [] };
+	const baseSkills = plan?.skills ?? { mode: "all" as const, enabled: [], disabled: [] };
+	// 旧方案没有 mode：按 enabled 是否非空兜底；层覆盖同样支持旧数据只给名单。
+	const skillMode: SelectionMode = overrides.skills?.mode
+		?? (overrides.skills?.enabled !== undefined
+			? (overrides.skills.enabled.length > 0 ? "only" : "all")
+			: (baseSkills.mode ?? (baseSkills.enabled.length > 0 ? "only" : "all")));
 	const skillWhitelist = new Set(overrides.skills?.enabled ?? baseSkills.enabled);
 	const skillBlacklist = new Set(overrides.skills?.disabled ?? baseSkills.disabled);
 	const skillEnabled: Record<string, boolean> = {};
 	for (const skill of data.skills) {
-		skillEnabled[skill.name] = !skillBlacklist.has(skill.name)
-			&& (skillWhitelist.size === 0 || skillWhitelist.has(skill.name));
+		skillEnabled[skill.name] = skillBlacklist.has(skill.name)
+			? false
+			: skillMode === "only" ? skillWhitelist.has(skill.name) : true;
 	}
 
 	const mcp = mergeMcpLocal(plan?.mcp ?? EMPTY_MCP, overrides.mcp);
@@ -419,6 +440,7 @@ export function previewDraft(data: PanelData, draft: PanelDraft, planId: string)
 		...draft,
 		planId,
 		promptAppend: overrides.promptAppend ?? "",
+		skillMode,
 		skillEnabled,
 		mcpMode: mcp.mode,
 		serverEnabled,

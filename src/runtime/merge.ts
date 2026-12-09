@@ -18,11 +18,12 @@ import type {
 	PlanRecord,
 	PluginToolsSelection,
 	ScopeName,
+	SelectionMode,
 	SkillSelection,
 } from "./types.ts";
 
-/** 空名单。 */
-const EMPTY_SKILLS: SkillSelection = { enabled: [], disabled: [] };
+/** 空技能选择：全部启用（新技能默认开）。 */
+const EMPTY_SKILLS: SkillSelection = { mode: "all", enabled: [], disabled: [] };
 
 /** 空真实 MCP 选择：全部启用、无禁用项。 */
 const EMPTY_MCP: McpSelection = { mode: "all", servers: [], disabled: [], disabledTools: {} };
@@ -124,10 +125,22 @@ function applyOverrides(target: OverridesRecord, next: OverridesRecord | undefin
 	}
 }
 
-/** 合并技能名单：数组字段整体替换，结果不与入参共享引用。 */
+/**
+ * 合并技能名单。
+ *
+ * `mode` 缺省时按旧语义推断：覆盖层显式给了 `enabled` 时，非空=only、空=all；
+ * 只覆盖 `disabled` 时继承基准的 `mode` 与 `enabled`，不把上层白名单意外清空。
+ * 结果不与入参共享引用。
+ */
 function mergeSkills(base: SkillSelection, override: Partial<SkillSelection> | undefined): SkillSelection {
+	// 旧方案/旧快照没有 `mode`：按 enabled 是否非空兜底。
+	const baseMode: SelectionMode = base.mode ?? (base.enabled.length > 0 ? "only" : "all");
+	const mode = override?.mode
+		?? (override?.enabled !== undefined ? (override.enabled.length > 0 ? "only" : "all") : baseMode);
 	return {
-		enabled: [...(override?.enabled ?? base.enabled)],
+		mode,
+		// `all` 模式下列表语义为空：只覆盖 mode 时不能把基准的白名单带进来。
+		enabled: mode === "all" ? [] : [...(override?.enabled ?? base.enabled)],
 		disabled: [...(override?.disabled ?? base.disabled)],
 	};
 }

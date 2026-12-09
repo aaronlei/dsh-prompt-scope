@@ -342,7 +342,12 @@ type SelectionSource = Pick<EffectiveConfigRecord, "skills" | "mcp" | "pluginToo
 /** 深拷贝各名单，切断与来源对象的共享引用。 */
 function cloneSelection(source: SelectionSource): SelectionSource {
 	return {
-		skills: { enabled: [...source.skills.enabled], disabled: [...source.skills.disabled] },
+		// 旧快照没有 `skills.mode`：按 enabled 是否非空归一，避免冻结会话读不到模式。
+		skills: {
+			mode: source.skills.mode ?? (source.skills.enabled.length > 0 ? "only" : "all"),
+			enabled: [...source.skills.enabled],
+			disabled: [...source.skills.disabled],
+		},
 		mcp: {
 			mode: source.mcp.mode,
 			servers: [...source.mcp.servers],
@@ -397,7 +402,7 @@ function snapshotToEffective(layer: LayerRecord): EffectiveConfigRecord {
 const EMPTY_SNAPSHOT: LayerSnapshot = snapshotOf({
 	promptId: null,
 	promptAppend: "",
-	skills: { enabled: [], disabled: [] },
+	skills: { mode: "all", enabled: [], disabled: [] },
 	mcp: { mode: "all", servers: [], disabled: [], disabledTools: {} },
 	pluginTools: { mode: "all", groups: [], disabled: [], disabledTools: {} },
 	agentsMd: { disabled: [] },

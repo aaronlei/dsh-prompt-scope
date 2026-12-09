@@ -40,14 +40,21 @@ export interface PromptProfile {
 	deletedAt?: string;
 }
 
-/** 技能名单：`enabled` 非空=白名单，空=全部启用；`disabled` 优先。 */
+/** 启用模式：`all` 全部启用（未列出的新项默认开）；`only` 只启用名单内条目。 */
+export type SelectionMode = "all" | "only";
+
+/**
+ * 技能选择：与 {@link McpSelection} / {@link PluginToolsSelection} 一样带显式 `mode`。
+ *
+ * `mode === "all"` 时 `enabled` 必须为空（表示不限）；`mode === "only"` 时
+ * `enabled` 是启用名单，空名单表示全部停用。`disabled` 恒优先。
+ * 旧数据没有 `mode`：读取时按「`enabled` 非空=白名单」归一，不做自动迁移。
+ */
 export interface SkillSelection {
+	mode: SelectionMode;
 	enabled: string[];
 	disabled: string[];
 }
-
-/** 启用模式：`all` 全部启用（未列出的新项默认开）；`only` 只启用名单内条目。 */
-export type SelectionMode = "all" | "only";
 
 /**
  * 真实 MCP server 选择。
@@ -105,6 +112,7 @@ export interface Overrides {
 	/** 临时追加文本，追加在最终提示词末尾。 */
 	promptAppend?: string | null;
 	skills?: {
+		mode?: SelectionMode;
 		enabled?: string[];
 		disabled?: string[];
 	};
@@ -227,6 +235,7 @@ export interface PlanInput {
 	tags?: string[];
 	promptId?: string | null;
 	skills?: {
+		mode?: SelectionMode;
 		enabled?: string[];
 		disabled?: string[];
 	};
