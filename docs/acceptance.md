@@ -4,7 +4,7 @@
 > 目标宿主：DeepSeek Harness **0.2.2-rc.3 ~ 0.2.3-alpha.2**（安装版 `dsh`，web profile，Node ≥ 22）。
 > 脚本：`scripts/acceptance/run.mjs`（机制层 `scripts/acceptance/harness.mjs`）。
 
-**最近一次全量回归（2026-11-25，dsh 0.2.3-alpha.2）：`pnpm run accept --with-assembly` → `PASS 38 / FAIL 0 / SKIP 0`。**
+**最近一次全量回归（2026-12-10，dsh 0.2.3-alpha.4）：`pnpm run accept --with-assembly` → `PASS 40 / FAIL 0 / SKIP 0`。**
 
 ## 1. 安全边界（先读）
 
@@ -62,7 +62,7 @@ pnpm run accept --fresh               # 重建临时 profile
 pnpm run accept --only dump           # 只跑 id/标题匹配的检查（自动补齐安装到 ping 的前置检查）
 pnpm run accept --serve               # 安装+启动后保持运行并打印 URL，供手动 UI 验收
 pnpm run accept --cleanup-only        # 删除临时 profile 与残留
-node scripts/acceptance/assembly-check.mjs   # 单独跑装配专项（17 项断言，约 40 秒）
+node scripts/acceptance/assembly-check.mjs   # 单独跑装配专项（18 项断言，约 40 秒）
 ```
 
 > pnpm 会把 `--` 分隔符原样转发，脚本已忽略它，因此 `pnpm run accept -- --fresh` 与
@@ -73,7 +73,7 @@ node scripts/acceptance/assembly-check.mjs   # 单独跑装配专项（17 项断
 | `--profile <name>` | 临时 profile 名，默认 `pscope-qa`；必须是自定义名 |
 | `--fresh` | 删除并重建临时 profile（`--from-default-profile web`）。默认复用 |
 | `--skip-api` | 跳过依赖 Host 管理路由的检查 |
-| `--with-assembly` | 全量检查后追加运行 `scripts/acceptance/assembly-check.mjs`（独立 17 项装配断言） |
+| `--with-assembly` | 全量检查后追加运行 `scripts/acceptance/assembly-check.mjs`（独立 18 项装配断言） |
 | `--only <regex>` | 只运行匹配的检查；选中依赖实例/夹具的检查时会自动补齐安装到 ping 的前置检查链 |
 | `--serve` | 只跑到实例就绪，保持运行并打印带 token 的 URL |
 | `--timeout <ms>` | 等待 `dsh web` 就绪超时，默认 120000 |
@@ -99,10 +99,10 @@ node scripts/acceptance/assembly-check.mjs   # 单独跑装配专项（17 项断
 - `run.mjs`：`boot` 时生成 `overlay-fixtures.yml` 注入两行，检查 `real-assembly`（装配结果）与
   `real-session-api`（HTTP 层 `session.state` / `preview.prompt` / `session.agents`）；`--serve` 同样注入，
   方便在浏览器里手动检查 MCP/技能面板。
-- `assembly-check.mjs`：独立专项脚本（默认单跑），复用同一套夹具并断言 17 项 —— 8 项装配断言
-  （提示词段/变量渲染/追加文本/多会话隔离/技能 mask/MCP 默认·白名单+工具级禁用·全关·knownTools）
-  + 8 项 HTTP 断言（ping 数据目录与真实 Agent、`session.state` 生效配置、`catalog.skills` 的
-  A/B `enabled` 对比、`preview.prompt` 真实段、`catalog.mcp` server/工具）。
+- `assembly-check.mjs`：独立专项脚本（默认单跑），复用同一套夹具并断言 18 项 —— 真实装配断言
+  （提示词段/变量渲染/追加文本/多会话隔离/技能 mask/子 Agent 继承/MCP 默认·白名单+工具级禁用·全关·knownTools/OpenAI 目录技能）
+  + HTTP 断言（ping 数据目录与真实 Agent、`session.state` 生效配置、`catalog.skills` 的 A/B `enabled` 对比、
+  `preview.prompt` 真实段与渲染全文、`catalog.mcp` server/工具）。
   它把夹具复制到 artifacts 再注入（`run.mjs` 直接引用原文件，靠 `fixtures/package.json` 阻断归属冲突）。
 
 路径全部由环境变量注入，不写开发机固定路径：`PSCOPE_PROBE_OUT`（结果 JSON）、
@@ -129,7 +129,7 @@ node scripts/acceptance/assembly-check.mjs   # 单独跑装配专项（17 项断
 | `real-session-api` | 存活会话的 `session.state` 合并结果（`active` 与 `bound` 均为 `true`）、子 Agent 的 `session.state` 继承父会话层、`preview.prompt({sessionId})` 与真实装配一致（段落集合/顺序/文本）、会话 B 无泄漏、编辑预演 `{sessionId,promptId,append}`、保存前草稿预演 `{sessionId,planId,draft}`（草稿按 `withDraftConfig()` 临时装配，结果等于保存后配置且不写会话层）、`session.agents` | §7-3、§7-6 |
 | `catalog` | `catalog.skills` 返回条目结构、`sources` 来源表（按 rank 升序、覆盖技能出现的每个来源）、显式 `cwd` 原样回显、无会话时解析根为 `$DSH_HOME`、所有带 `path` 的技能指向真实文件（含 `bundled` 等无单一目录来源）；`catalog.mcp` 返回 `servers` 数组 | FR-1/FR-2 |
 | `mcp-all-off` | 全部停用写成 `mode='only'` + 空 `servers` 名单：保存后 `session.state` 生效配置为 `only`/空名单，`catalog.mcp` 的 server/工具都显示停用，再恢复探针覆盖 | FR-2 |
-| `plugin-tools`（脚本待补） | `catalog.plugin-tools` 返回插件来源与工具小组：一个插件一张卡、卡内按工具小组，组名取工具名首段，匹配不到静态包的组标「运行时注册」；全局排除名单写入 `settings.json` 的 `disabledPluginToolSources` 并在目录里反映为已排除。当前仅有单测覆盖（`test/plugin-tools`、`test/plugin-groups`、`test/tool-view`） | FR-12 |
+| `plugin-tools` | `catalog.plugin-tools` 来源表形状：一个插件包一张卡（`plugin.packageName` 唯一）、卡内按工具小组，`key`/`builtin`/`excluded`/`groups[].tools` 字段齐全，组名取工具名公共前缀，未匹配到已安装包的组标「运行时注册」；`settings.save` 写入 `disabledPluginToolSources` 后对应 `group.excluded=true`、会话面板不再列出该组（管理页仍列出且显示停用），`finally` 恢复原值；会话层 `overrides.pluginTools`（`mode='only'` + 指定组）使 `catalog.mcp({sessionId})` 的 `plugin:<组名>` 伪 server/工具 `enabled` 与选择一致，恢复原覆盖；来源全集含而会话视图缺失的组（未被全局排除）即「当前会话未提供」置灰的数据前提，环境默认预设覆盖全集时以说明柔性处理 | FR-12 |
 | `settings-sources` | `settings.get` 结构（`hostRoots` / `knownSources` / `sourceRoots`）；保存存在的自定义根后 `catalog.skills` 发现 `openai-custom` 技能；排除该来源后目录隐藏；相对路径返回 `bad-request`；清理设置 | FR-1、FR-11 |
 | `client-bundle` | index HTML 模块图含本插件条目（id/url/`inject`），client bundle 可 200 服务且 loader id 等于包名 | §7-1、TR-1 |
 | `overview` | 汇总接口返回 plugin/dataDir/locked/promptMode/agents/layers；`bound` 为数字且不超过 `agents.length`，每个 `agents[].bound` 为布尔 | FR-8、TR-6 |
@@ -143,11 +143,12 @@ node scripts/acceptance/assembly-check.mjs   # 单独跑装配专项（17 项断
 | `request-validation` | 未知 op=404、未知字段/非法 JSON 被拒 | TR-8 |
 | `data-purge` | `data.purge` 错误确认被拒；`confirm:"DELETE"` 后提示词与回收站清空 | FR-8 |
 | `invalid-config` | `storageDir` 为相对路径：加载期打印明确错误，插件不可用（不静默） | §7-7 |
+| `data-schema` | 构造旧结构数据目录并启动：启动日志出现「数据版本过旧」与 `schemaVersion` 提示；同目录中当前格式的提示词仍可读、旧结构方案不被当作有效方案（数据版本检测不误伤正常数据） | §7-7、待办 2 |
 | `uninstall` | SIGTERM 正常退出（code 0）、`dsh plugin remove` 退出 0、dump 无本插件行、数据目录保留 | §7-8 |
 | `no-residual` | 卸载后重新启动正常、`/api/prompt-scope` 不再可用（404） | §7-8 |
 | `isolation` | 用户插件数据目录、web profile、`~/.agents` 的 mtime 未变；3080 仍存活 | §7-9、§10 |
 | `published-paths` | `package.json files` 白名单内的发布物（`lib/*.js`、`cordis.patch.yml`、`README.md` 等）无 `/root`、`/home`、`/Users` | §7-9、§10 |
-| `assembly-check` | `--with-assembly` 时以子进程运行装配专项脚本，解析汇总并要求 `FAIL 0`、`PASS ≥17` | §7-3、§7-4、§7-5、§7-6 |
+| `assembly-check` | `--with-assembly` 时以子进程运行装配专项脚本，解析汇总并要求 `FAIL 0`、`PASS ≥18` | §7-3、§7-4、§7-5、§7-6 |
 | `cleanup` | `--cleanup` 时删除临时 profile | — |
 
 ## 5. 需求 §7 验收映射
@@ -158,7 +159,7 @@ node scripts/acceptance/assembly-check.mjs   # 单独跑装配专项（17 项断
 | 2 | `--dump-config` 只多出本插件一行，无覆盖、无警告 | `dump-baseline` + `dump-delta` | — | PASS |
 | 3 | 新会话选能力方案 → 系统提示词含能力方案提示词，另一会话不含 | `real-assembly` + `assembly-check`（真实 `assemble` 两会话对比）、`real-session-api`、`layer-scope`、`preview-modes`、`pending-selection` | 真实模型请求下再核对 `system/message` 日志（见 §6.2） | PASS（装配级自动化）；含模型请求的端到端手动 |
 | 4 | 会话 A 禁用技能 → `skill` 目录无 X、调用被拒；B 不受影响 | `real-assembly` + `assembly-check`（A/B `modelInvocable/userInvocable`、`catalog.skills.enabled`）、`catalog` | UI 面板勾选后跑一次真实 `skill` 调用（见 §6.3） | PASS（装配级自动化）；UI 手动待做 |
-| 5 | 关闭 MCP server → 工具 schema / system prompt 无其内容，其他会话正常 | `real-assembly` + `assembly-check`（伪 MCP 插件模拟官方段名/工具名，四种配置视图 + `catalog.mcp`）、`catalog`、`mcp-all-off`（全部停用用 `disabled` 名单表达） | 真实 MCP server 进程连接与 UI 勾选（见 §6.4） | PASS（过滤机制自动化）；真实 MCP server 进程连接手动 |
+| 5 | 关闭 MCP server → 工具 schema / system prompt 无其内容，其他会话正常 | `real-assembly` + `assembly-check`（伪 MCP 插件模拟官方段名/工具名，四种配置视图 + `catalog.mcp`）、`catalog`、`mcp-all-off`（全部停用写成显式 `mode='only'` + 空 `servers` 名单） | 真实 MCP server 进程连接与 UI 勾选（见 §6.4） | PASS（过滤机制自动化）；真实 MCP server 进程连接手动 |
 | 6 | 预览段落与真实装配一致（来源、顺序） | `real-session-api` + `assembly-check`（`preview.prompt({sessionId})` 的段落集合/顺序/文本与真实 `assemble` 比对）、`preview-guard`、`preview-modes` | 与 session 日志人工抽查（见 §6.5） | PASS（装配比对自动化）；日志抽查手动 |
 | 7 | 非法配置（`storageDir` 相对路径）→ 加载期报错，不静默 | `invalid-config` | — | PASS（见 §7 宿主行为说明） |
 | 8 | 卸载 → 监听器/路由/scope 全部释放、DSH 正常启动、数据保留 | `uninstall` + `no-residual` | 完整释放的进程内证据以 `--serve` 后热卸载观察（宿主不提供 CLI 热卸载） | PASS（重启级验证） |
@@ -169,7 +170,7 @@ node scripts/acceptance/assembly-check.mjs   # 单独跑装配专项（17 项断
 | 13 | 技能来源设置 | `settings-sources`、`catalog` | 来源页点开浮层核对技能与真实路径 | PASS（API 级）；UI 手动 |
 | 14 | MCP 模式切换保存生效 | `mcp-all-off`、`catalog.mcp` | 会话面板切到「仅启用勾选」并清空名单后核对；切回「全部启用」后新接入的 server 默认可用 | PASS（API 级）；UI 手动 |
 | 15 | 技能来源与分组（解析根、真实路径、分组顺序） | `catalog`（中性根、path 存在）、`test/skill-groups.test.mjs` | 配置页/会话面板分组与来源页对照 | PASS |
-| 16 | 插件工具（按插件归并、按组排除与启停） | `test/plugin-tools.test.mjs`、`test/plugin-groups.test.mjs`、`test/tool-view.test.mjs`；真机检查项 `plugin-tools` 待补 | 「插件工具」页核对归属与工具小组；排除某组后确认工具不再出现在模型工具清单、调用被拒；会话面板取消某组只影响本会话 | 单测 PASS；真机 UI 手动待做 |
+| 16 | 插件工具（按插件归并、按组排除与启停） | `test/plugin-tools.test.mjs`、`test/plugin-groups.test.mjs`、`test/tool-view.test.mjs`；真机检查项 `plugin-tools`（来源表形状、全局排除、会话级组启停、「当前会话未提供」数据前提） | 「插件工具」页核对归属与工具小组；排除某组后确认工具不再出现在模型工具清单、调用被拒；会话面板取消某组只影响本会话 | 单测 PASS；真机 API 级 PASS；真机 UI 手动待做 |
 
 ## 6. 手动验收步骤
 
@@ -275,7 +276,7 @@ node scripts/acceptance/run.mjs --serve
    `mcp:<server>` 段与 `mcp__<server>__<raw>` 工具形状，验证的是过滤机制；真实 MCP server 的
    连接/进程生命周期与 UI 勾选需手动（§6.4）。
 3. 两条命令的分工与顺序：`run.mjs`（`pnpm run accept`）覆盖安装/启动/门禁/API/CRUD/卸载/隔离 +
-   内置真实装配检查；`assembly-check.mjs` 是可单跑的装配专项（17 项断言）。全量一次跑完用
+   内置真实装配检查；`assembly-check.mjs` 是可单跑的装配专项（18 项断言）。全量一次跑完用
    `pnpm run accept --with-assembly`；定位装配问题时可只跑 `node scripts/acceptance/assembly-check.mjs`。
 4. 未覆盖（建议后续补）：`locked=true` 只读模式、`engines.dsh` 版本不满足时的加载拒绝、Windows/macOS。
 5. `--serve` 模式下用 Ctrl-C 结束时，实例退出码可能是 130（SIGINT 属正常中断），脚本仍以 0 退出。

@@ -70,9 +70,9 @@ const SETUP_CHECK_IDS = ["preflight", "profile", "dump-baseline", "plugin-add", 
 /** 需要 `ping` 就绪的 API 检查 id。 */
 const API_CHECK_IDS = new Set([
 	"real-assembly", "real-session-api",
-	"catalog", "mcp-all-off", "settings-sources", "client-bundle", "overview", "prompt-crud", "plan-crud", "layer-scope",
+	"catalog", "mcp-all-off", "plugin-tools", "settings-sources", "client-bundle", "overview", "prompt-crud", "plan-crud", "layer-scope",
 	"session-isolation", "preview-guard", "preview-modes", "pending-selection",
-	"request-validation", "data-purge",
+	"request-validation", "data-purge", "data-schema",
 ]);
 
 /**
@@ -408,6 +408,37 @@ function asStringArray(value, label) {
 		assert(typeof item === "string", `${label} 含非字符串条目：${JSON.stringify(item)}`);
 		return item;
 	});
+}
+
+/**
+ * 执行检查主体并保证收尾恢复。
+ *
+ * 主体失败时仍执行恢复（设置/会话层不能污染后续检查）；恢复失败不掩盖原始失败，
+ * 而是把两条错误合并在同一条 FAIL 详情里。
+ *
+ * @param body - 检查主体断言。
+ * @param restore - 恢复动作（回写设置、会话层覆盖等）。
+ */
+async function withRestore(body, restore) {
+	let failure;
+	try {
+		await body();
+	}
+	catch (error) {
+		failure = error;
+	}
+	try {
+		await restore();
+	}
+	catch (error) {
+		const restoreMessage = error instanceof Error ? error.message : String(error);
+		if (failure === undefined) failure = error;
+		else {
+			const bodyMessage = failure instanceof Error ? failure.message : String(failure);
+			failure = new Error(`${bodyMessage}；恢复失败：${restoreMessage}`);
+		}
+	}
+	if (failure !== undefined) throw failure;
 }
 
 // ---------------------------------------------------------------------------
@@ -907,12 +938,14 @@ async function checkCatalog(ctx) {
 }
 
 // ---------------------------------------------------------------------------
-// 检查 10a：MCP server 全部停用（空白名单=不限，必须用停用名单表达）
+// 检查 10a：MCP server 全部停用（显式 only + 空 servers 名单）
 // ---------------------------------------------------------------------------
 
 /**
- * 回归：空 `servers` 白名单的语义是「不限」，因此「取消全部 MCP」必须写成
- * `disabled` 停用名单；否则 UI 勾掉所有 server 再保存会被当成全部启用。
+ * 回归：「全部停用 MCP」写成 `mcp.mode = "only"` + 空 `servers` 名单。
+ *
+ * 0.2.3 起 `mode` 是显式选择模式：`only` 下空名单表示不启用任何 server，
+ * 不再靠 `disabled` 停用名单表达；保存后生效配置与目录都必须显示为全部停用。
  */
 async function checkMcpAllOff(ctx) {
 	const { state } = ctx;
@@ -956,6 +989,278 @@ async function checkMcpAllOff(ctx) {
 	finally {
 		// 恢复探针写入的原始覆盖，避免影响后续检查。
 		expectOk(await call("session.set", { sessionId, planId: originalPlan, overrides: original }), "session.set(恢复探针覆盖)");
+	}
+}
+
+// ---------------------------------------------------------------------------
+// 检查 10a.2：插件工具（来源表形状 / 全局排除 / 会话级启停 / 缺失组数据前提）
+// ---------------------------------------------------------------------------
+
+/**
+ * 校验 `catalog.plugin-tools` 的来源表形状并建立「工具小组 → 来源」索引。
+ *
+ * 形状约定（插件工具页与会话面板共用同一张表）：
+ * - `items` 一个插件包一张卡（`plugin.packageName` 唯一），卡内按工具小组展开；
+ * - 每个小组 `{ group, excluded, tools: [{ name, description }] }`，组名取工具名的
+ *   公共前缀（前两段规则），工具名不带 `mcp__` / `pscope_` 前缀（MCP 工具走 `catalog.mcp`）；
+ * - 未匹配到已安装包的动态注册组 `builtin=true`、没有 `plugin` 字段、`key=runtime:<组名>`；
+ * - 来源级 `excluded` 是「该来源下所有组都被排除」的派生值。
+ *
+ * @param body - `catalog.plugin-tools` 响应。
+ * @param label - 断言标签。
+ * @returns 来源数组与组索引。
+ */
+function validatePluginToolSources(body, label) {
+	const items = asRecord(body, `${label} 响应`).items;
+	assert(Array.isArray(items) && items.length > 0, `${label} 必须返回非空 items（至少一个工具来源）`);
+	const sources = [];
+	const index = new Map();
+	const packageNames = new Set();
+	for (const raw of items) {
+		const source = asRecord(raw, `${label} 来源`);
+		sources.push(source);
+		assert(typeof source.key === "string" && source.key !== "", `${label} 来源必须有非空 key`);
+		assert(typeof source.builtin === "boolean", `${label} 来源 ${source.key} 必须标注 builtin`);
+		assert(typeof source.excluded === "boolean", `${label} 来源 ${source.key} 必须标注 excluded`);
+		assert(Array.isArray(source.groups) && source.groups.length > 0, `${label} 来源 ${source.key} 必须包含至少一个工具小组`);
+		if (source.plugin !== undefined) {
+			const plugin = asRecord(source.plugin, `${label} 来源 ${source.key}.plugin`);
+			assert(typeof plugin.packageName === "string" && plugin.packageName !== "", `${label} 来源 ${source.key} 缺少包名`);
+			assert(typeof plugin.path === "string" && plugin.path !== "", `${label} 来源 ${plugin.packageName} 缺少安装目录`);
+			assert(plugin.origin === "profile" || plugin.origin === "dsh", `${label} 来源 ${plugin.packageName} 的 origin 非法：${String(plugin.origin)}`);
+			assert(source.builtin === false, `${label} 来源 ${plugin.packageName} 匹配到包时 builtin 必须为 false`);
+			assert(source.key === plugin.packageName, `${label} 来源键应为包名 ${plugin.packageName}，实际 ${source.key}`);
+			assert(!packageNames.has(plugin.packageName), `${label} 中插件 ${plugin.packageName} 出现了多张卡（应一个插件一张卡）`);
+			packageNames.add(plugin.packageName);
+		}
+		else {
+			assert(source.builtin === true, `${label} 来源 ${source.key} 未匹配到包时必须标注 builtin=true`);
+			assert(source.key.startsWith("runtime:"), `${label} 运行时注册来源键应以 runtime: 开头，实际 ${source.key}`);
+		}
+		for (const rawGroup of source.groups) {
+			const group = asRecord(rawGroup, `${label} 工具小组`);
+			assert(typeof group.group === "string" && group.group !== "", `${label} 来源 ${source.key} 含非法工具小组名`);
+			assert(typeof group.excluded === "boolean", `${label} 工具小组 ${group.group} 必须标注 excluded`);
+			assert(Array.isArray(group.tools) && group.tools.length > 0, `${label} 工具小组 ${group.group} 必须包含工具`);
+			assert(!index.has(group.group), `${label} 工具小组 ${group.group} 出现在多个来源`);
+			for (const rawTool of group.tools) {
+				const tool = asRecord(rawTool, `${label} 工具`);
+				assert(typeof tool.name === "string" && tool.name !== "", `${label} 工具小组 ${group.group} 含非法工具名`);
+				assert(!tool.name.startsWith("mcp__"), `${label} 不应包含 MCP 工具 ${tool.name}（MCP 走 catalog.mcp）`);
+				assert(!tool.name.startsWith("pscope_"), `${label} 不应包含本插件管理工具 ${tool.name}`);
+				assert(
+					tool.name === group.group || tool.name.startsWith(`${group.group}_`),
+					`${label} 工具 ${tool.name} 与小组 ${group.group} 的命名不一致`,
+				);
+				assert(typeof tool.description === "string", `${label} 工具 ${tool.name} 的 description 必须是字符串`);
+			}
+			index.set(group.group, { group, source });
+		}
+	}
+	// 来源级 excluded 必须与组级派生一致（客户端据此渲染来源卡的三态）。
+	for (const source of sources) {
+		const groups = source.groups.map((entry) => asRecord(entry, "工具小组"));
+		assert(
+			source.excluded === groups.every((entry) => entry.excluded === true),
+			`${label} 来源 ${source.key} 的 excluded 与组级排除状态不一致`,
+		);
+	}
+	return { sources, index };
+}
+
+/** 从生效配置的 `pluginTools` 判定某插件组是否启用（与运行时 `isPluginGroupEnabled` 同义）。 */
+function effectivePluginGroupEnabled(pluginTools, group) {
+	const record = asRecord(
+		pluginTools ?? { mode: "all", groups: [], disabled: [], disabledTools: {} },
+		"effective.pluginTools",
+	);
+	assert(record.mode === "all" || record.mode === "only", `effective.pluginTools.mode 非法：${String(record.mode)}`);
+	if (asStringArray(record.disabled ?? [], "effective.pluginTools.disabled").includes(group)) return false;
+	return record.mode === "all" || asStringArray(record.groups ?? [], "effective.pluginTools.groups").includes(group);
+}
+
+/** 插件工具真机检查：来源表形状、全局排除、会话级组启停与「当前会话未提供」的数据前提。 */
+async function checkPluginTools(ctx) {
+	const { state } = ctx;
+	requireHost(ctx);
+	const call = (op, args) => postOp(state.origin, state.cookie, op, args);
+
+	// `--only plugin-tools` 时 real-assembly 不在执行链里：boot 阶段创建的探针结果
+	// 要在这里补等，否则会误判为「缺少探针会话」。
+	if (state.probeResult === undefined) state.probeResult = await waitForProbeResult(state);
+	const sessionId = state.probeResult?.sessionA;
+	assert(typeof sessionId === "string" && sessionId.length > 0, "插件工具检查需要探针会话 A（boot 未创建 / probe 结果缺失）");
+
+	// 1) 来源表全集：一个插件一张卡、卡内按工具小组，组名取工具名的公共前缀。
+	const { index } = validatePluginToolSources(
+		expectOk(await call("catalog.plugin-tools", {}), "catalog.plugin-tools"),
+		"catalog.plugin-tools",
+	);
+	assert(index.size > 0, "插件工具来源表必须至少包含一个工具小组");
+
+	// 2) 会话视图：伪 server 名/组/工具形状，且每个小组都能归属到来源表。
+	const sessionCatalog = expectOk(await call("catalog.mcp", { sessionId }), "catalog.mcp(插件工具)");
+	const sessionServers = new Map();
+	for (const raw of sessionCatalog.servers ?? []) {
+		const server = asRecord(raw, "catalog.mcp server");
+		if (server.kind !== "plugin") continue;
+		assert(typeof server.group === "string" && server.group !== "", "插件伪 server 必须给出 group");
+		assert(server.name === `plugin:${server.group}`, `伪 server 名应为 plugin:${server.group}，实际 ${String(server.name)}`);
+		assert(Array.isArray(server.tools), `伪 server ${server.name} 的 tools 必须是数组`);
+		const known = index.get(server.group);
+		assert(known !== undefined, `会话视图的插件小组 ${server.group} 未出现在 catalog.plugin-tools 全集`);
+		const knownTools = new Set(known.group.tools.map((tool) => asRecord(tool, "来源工具").name));
+		for (const rawTool of server.tools) {
+			const tool = asRecord(rawTool, `伪 server ${server.name} 工具`);
+			assert(typeof tool.name === "string" && tool.name !== "", `伪 server ${server.name} 含非法工具名`);
+			assert(knownTools.has(tool.name), `会话工具 ${tool.name} 不在来源表小组 ${server.group} 下`);
+		}
+		sessionServers.set(server.group, server);
+	}
+	assert(sessionServers.size > 0, "会话 A 的 catalog.mcp 应至少包含一个插件工具伪 server（否则无法验证组级启停）");
+
+	// 3) 会话级启停：会话 A 的 session 层写 overrides.pluginTools（only + 指定组），
+	//    目录里对应伪 server/工具 enabled=true，其余插件组停用；结束后恢复原始覆盖。
+	//    全局排除的组在会话面板不出现，因此目标组选当前会话可见的第一个组。
+	const targetGroup = [...sessionServers.keys()][0];
+	console.log(`  插件工具组级启停：目标组 ${targetGroup}（本会话可见 ${sessionServers.size} 组）`);
+	const beforeState = expectOk(await call("session.state", { sessionId }), "session.state(plugin-tools)");
+	assert(beforeState.active === true, "探针会话 A 应处于运行中");
+	assert(beforeState.bound === true, "探针会话 A 应已被本插件接管");
+	const originalOverrides = asRecord(beforeState.layers?.session?.overrides ?? {}, "会话层覆盖");
+	const originalPlan = beforeState.layers?.session?.planId ?? null;
+	const baselineEnabled = effectivePluginGroupEnabled(beforeState.effective?.pluginTools, targetGroup);
+	await withRestore(
+		async () => {
+			expectOk(await call("session.set", {
+				sessionId,
+				planId: originalPlan,
+				overrides: { ...originalOverrides, pluginTools: { mode: "only", groups: [targetGroup] } },
+			}), "session.set(pluginTools=only)");
+			const onlyState = expectOk(await call("session.state", { sessionId }), "session.state(after pluginTools=only)");
+			const effective = asRecord(onlyState.effective?.pluginTools ?? {}, "pluginTools=only effective");
+			assert(effective.mode === "only", `会话级 pluginTools 模式应为 only，实际 ${String(effective.mode)}`);
+			assert(
+				asStringArray(effective.groups ?? [], "effective.pluginTools.groups").includes(targetGroup),
+				`会话级 pluginTools 名单缺少 ${targetGroup}`,
+			);
+			const onlyCatalog = expectOk(await call("catalog.mcp", { sessionId }), "catalog.mcp(after pluginTools=only)");
+			const enabledGroups = [];
+			for (const raw of onlyCatalog.servers ?? []) {
+				const server = asRecord(raw, "catalog.mcp server");
+				if (server.kind !== "plugin") continue;
+				const expected = server.group === targetGroup;
+				assert(
+					server.enabled === expected,
+					`only 模式下插件组 ${server.group} 的 enabled 应为 ${String(expected)}，实际 ${String(server.enabled)}`,
+				);
+				for (const rawTool of server.tools ?? []) {
+					const tool = asRecord(rawTool, `伪 server ${server.name} 工具`);
+					assert(
+						tool.enabled === expected,
+						`only 模式下插件组 ${server.group} 的工具 ${String(tool.name)} enabled 应为 ${String(expected)}`,
+					);
+				}
+				if (server.enabled === true) enabledGroups.push(server.group);
+			}
+			assertSortedEqual(enabledGroups, [targetGroup], "only 模式下启用的插件组");
+		},
+		async () => {
+			expectOk(
+				await call("session.set", { sessionId, planId: originalPlan, overrides: originalOverrides }),
+				"session.set(恢复探针覆盖)",
+			);
+		},
+	);
+	// 恢复后必须回到原始启用状态（探针原始层默认 all，不依赖具体组名）。
+	const restoredSession = expectOk(await call("catalog.mcp", { sessionId }), "catalog.mcp(会话级恢复后)");
+	const restoredServer = (restoredSession.servers ?? [])
+		.map((raw) => asRecord(raw, "catalog.mcp server"))
+		.find((server) => server.kind === "plugin" && server.group === targetGroup);
+	assert(restoredServer !== undefined, `恢复会话覆盖后插件组 ${targetGroup} 应重新出现在会话面板`);
+	assert(
+		restoredServer.enabled === baselineEnabled,
+		`恢复会话覆盖后插件组 ${targetGroup} 的 enabled 应为 ${String(baselineEnabled)}，实际 ${String(restoredServer.enabled)}`,
+	);
+
+	// 4) 全局排除：settings.save 写 disabledPluginToolSources，来源表 group.excluded=true，
+	//    会话面板不再列出该组（全局排除优先于会话配置）；保存前记录原值，finally 恢复。
+	const settingsBefore = expectOk(await call("settings.get", {}), "settings.get(plugin-tools)");
+	const stored = settingsBefore.settings === null || settingsBefore.settings === undefined
+		? undefined
+		: asRecord(settingsBefore.settings, "settings.get settings");
+	const originalDisabled = stored?.disabledPluginToolSources === undefined
+		? []
+		: asStringArray(stored.disabledPluginToolSources, "settings.disabledPluginToolSources");
+	await withRestore(
+		async () => {
+			const saved = expectOk(
+				await call("settings.save", { disabledPluginToolSources: [...new Set([...originalDisabled, targetGroup])] }),
+				"settings.save(排除插件工具组)",
+			);
+			const savedSettings = asRecord(saved.settings, "settings.save settings");
+			assert(
+				asStringArray(savedSettings.disabledPluginToolSources, "settings.disabledPluginToolSources").includes(targetGroup),
+				`settings.save 未保存插件工具组排除：${targetGroup}`,
+			);
+			const excluded = validatePluginToolSources(
+				expectOk(await call("catalog.plugin-tools", {}), "catalog.plugin-tools(排除后)"),
+				"catalog.plugin-tools(排除后)",
+			);
+			const entry = excluded.index.get(targetGroup);
+			assert(entry !== undefined, `排除后来源表仍应包含 ${targetGroup}（管理页要能取消排除）`);
+			assert(entry.group.excluded === true, `全局排除后工具组 ${targetGroup} 的 group.excluded 应为 true`);
+			const excludedSession = expectOk(await call("catalog.mcp", { sessionId }), "catalog.mcp(全局排除后)");
+			assert(
+				!(excludedSession.servers ?? []).some((raw) => {
+					const server = asRecord(raw, "catalog.mcp server");
+					return server.kind === "plugin" && server.group === targetGroup;
+				}),
+				`全局排除的插件组 ${targetGroup} 不应出现在会话面板`,
+			);
+			// 管理页（无会话）仍要列出被排除的组并显示为停用，用户才能取消排除。
+			const manageCatalog = expectOk(await call("catalog.mcp", {}), "catalog.mcp(管理页)");
+			const manageServer = (manageCatalog.servers ?? [])
+				.map((raw) => asRecord(raw, "catalog.mcp server"))
+				.find((server) => server.kind === "plugin" && server.group === targetGroup);
+			if (manageServer !== undefined) {
+				assert(manageServer.enabled === false, `管理页中被全局排除的组 ${targetGroup} 应显示为停用`);
+			}
+		},
+		async () => {
+			expectOk(
+				await call("settings.save", { disabledPluginToolSources: originalDisabled }),
+				"settings.save(恢复插件工具组)",
+			);
+		},
+	);
+	const restoredSources = validatePluginToolSources(
+		expectOk(await call("catalog.plugin-tools", {}), "catalog.plugin-tools(恢复后)"),
+		"catalog.plugin-tools(恢复后)",
+	);
+	const restoredEntry = restoredSources.index.get(targetGroup);
+	assert(
+		restoredEntry !== undefined && restoredEntry.group.excluded === false,
+		`恢复设置后工具组 ${targetGroup} 不应仍被排除`,
+	);
+
+	// 5) 「当前会话未提供」置灰的数据前提：来源表（全集）含某组，而会话 A 的 catalog.mcp
+	//    不含对应伪 server。客户端（groupPluginServers）据此合成只读卡片并置灰。
+	//    是否存在取决于当前预设提供的工具集，故不做硬断言、不依赖具体组名。
+	const missingGroups = [...restoredSources.index.entries()]
+		.filter(([group, entry]) => !sessionServers.has(group) && entry.group.excluded === false)
+		.map(([group]) => group);
+	if (missingGroups.length > 0) {
+		// 两次响应的数据差异必须真实成立：来源全集的组在会话目录里没有对应伪 server。
+		const sessionServerNames = new Set([...sessionServers.keys()].map((group) => `plugin:${group}`));
+		for (const group of missingGroups) {
+			assert(!sessionServerNames.has(`plugin:${group}`), `「当前会话未提供」的组 ${group} 不应出现在 catalog.mcp 会话视图`);
+		}
+		const sample = missingGroups.slice(0, 3).join(", ");
+		console.log(`  插件工具数据前提：来源全集含 ${missingGroups.length} 个本会话未提供的组（${sample}${missingGroups.length > 3 ? "…" : ""}）`);
+	}
+	else {
+		console.log("  插件工具数据前提：本环境默认预设覆盖来源全集，未自然出现「当前会话未提供」的组（柔性判据，跳过该子断言）");
 	}
 }
 
@@ -1661,6 +1966,101 @@ async function checkInvalidConfig(ctx) {
 }
 
 // ---------------------------------------------------------------------------
+// 检查 17b：旧数据目录的版本提示（schemaVersion）
+// ---------------------------------------------------------------------------
+
+/**
+ * 构造一个只有旧结构的独立数据目录并启动实例：
+ *   - 启动日志必须出现「数据版本过旧」与 schemaVersion 提示；
+ *   - 同目录里当前格式的提示词仍可读（不被误判为损坏）；
+ *   - 旧结构方案不会被当作有效方案加载。
+ */
+async function checkDataSchema(ctx) {
+	const { options } = ctx;
+	const legacyDir = join(ctx.artifacts, "legacy-data");
+	const promptsDir = join(legacyDir, "prompts");
+	const plansDir = join(legacyDir, "plans");
+	mkdirSync(promptsDir, { recursive: true });
+	mkdirSync(plansDir, { recursive: true });
+	const stamp = "2026-01-01T00:00:00.000Z";
+	// 当前格式提示词：带 placement（迁移后的 0.2.3 结构）。
+	writeFileSync(join(promptsDir, "keep.json"), JSON.stringify({
+		id: "keep",
+		name: "keep",
+		description: "",
+		placement: {
+			prefix: { action: "keep", body: "" },
+			profile: { enabled: true, body: "placeholder" },
+			suffix: { action: "keep", body: "" },
+		},
+		body: "placeholder",
+		mode: "append",
+		tags: [],
+		createdAt: stamp,
+		updatedAt: stamp,
+	}));
+	// 旧结构方案：缺 pluginTools，也没有显式 mcp.mode。
+	writeFileSync(join(plansDir, "legacy-plan.json"), JSON.stringify({
+		id: "legacy-plan",
+		name: "legacy-plan",
+		description: "",
+		promptId: null,
+		skills: { enabled: [], disabled: [] },
+		mcp: { servers: [], disabled: [], disabledTools: {} },
+		createdAt: stamp,
+		updatedAt: stamp,
+	}));
+
+	const sessionsDir = join(ctx.artifacts, "legacy-sessions");
+	const overlay = join(ctx.artifacts, "overlay-data-schema.yml");
+	await writeFile(
+		overlay,
+		[
+			"- id: prompt-scope",
+			"  config:",
+			`    storageDir: ${JSON.stringify(legacyDir)}`,
+			"- id: session-persistence-jsonl",
+			"  config:",
+			`    root: ${JSON.stringify(sessionsDir)}`,
+			"",
+		].join("\n"),
+		"utf8",
+	);
+	const handle = spawnWeb({
+		profile: options.profile,
+		patchFiles: [overlay],
+		agentsHome: join(ctx.artifacts, "agents-schema"),
+		timeoutMs: options.timeoutMs,
+	});
+	try {
+		const url = await handle.launchUrl;
+		const origin = new URL(url).origin;
+		const exchange = await exchangeLaunchToken(url);
+		const prompts = expectOk(
+			await postOp(origin, exchange.cookie, "prompt.list"),
+			"prompt.list(data-schema)",
+		);
+		assert(
+			Array.isArray(prompts.items) && prompts.items.some((item) => item.id === "keep"),
+			"旧数据目录中当前格式的提示词应照常可读，不能被误判为损坏",
+		);
+		const plans = expectOk(await postOp(origin, exchange.cookie, "plan.list"), "plan.list(data-schema)");
+		assert(
+			Array.isArray(plans.items) && !plans.items.some((item) => item.id === "legacy-plan"),
+			"旧结构方案不应被当作有效方案加载",
+		);
+		const output = handle.output();
+		await writeArtifact(ctx.artifacts, "data-schema.log", output);
+		assert(output.includes("数据版本过旧"), `旧数据目录启动日志缺少明确版本提示：${truncate(output, 1200)}`);
+		assert(output.includes("schemaVersion"), `旧数据目录启动日志应指出 schemaVersion：${truncate(output, 1200)}`);
+	}
+	finally {
+		const stopped = await handle.stop();
+		assert(stopped.forced !== true, "旧数据目录检查实例未能正常退出");
+	}
+}
+
+// ---------------------------------------------------------------------------
 // 检查 18：停止实例 + 卸载（无残留、数据保留）
 // ---------------------------------------------------------------------------
 
@@ -1772,7 +2172,7 @@ async function checkPublishedPaths(ctx) {
 // 检查 21b：独立装配专项脚本（可选，--with-assembly）
 // ---------------------------------------------------------------------------
 
-/** 以子进程运行 assembly-check.mjs，断言其 16 项装配断言全部通过。 */
+/** 以子进程运行 assembly-check.mjs，断言其 18 项装配断言全部通过。 */
 async function checkAssemblyScript(ctx) {
 	const { options } = ctx;
 	if (!options.withAssembly) skip("未指定 --with-assembly");
@@ -1800,7 +2200,7 @@ async function checkAssemblyScript(ctx) {
 	const summary = /PASS (\d+) \/ FAIL (\d+)/u.exec(child.stdout);
 	assert(summary !== null, `assembly-check 缺少汇总行：\n${truncate(child.stdout, 1500)}`);
 	assert(summary[2] === "0", `assembly-check 存在失败项：\n${truncate(child.stdout, 1500)}`);
-	assert(Number(summary[1]) >= 16, `assembly-check 通过项少于 16：\n${truncate(child.stdout, 1500)}`);
+	assert(Number(summary[1]) >= 18, `assembly-check 通过项少于 18：\n${truncate(child.stdout, 1500)}`);
 }
 
 // ---------------------------------------------------------------------------
@@ -1832,7 +2232,8 @@ const CHECKS = [
 	{ id: "real-assembly", title: "真实装配：提示词/隔离/技能 mask/MCP 过滤", fn: checkRealAssembly },
 	{ id: "real-session-api", title: "真实会话 API：state/preview 三模式/agents", fn: checkRealSessionApi },
 	{ id: "catalog", title: "能力目录 skills/mcp", fn: checkCatalog },
-	{ id: "mcp-all-off", title: "MCP server 全部停用（停用名单语义）", fn: checkMcpAllOff },
+	{ id: "mcp-all-off", title: "MCP server 全部停用（显式 only + 空名单）", fn: checkMcpAllOff },
+	{ id: "plugin-tools", title: "插件工具来源/全局排除/会话级启停", fn: checkPluginTools },
 	{ id: "settings-sources", title: "技能来源设置与热生效", fn: checkSettingsSources },
 	{ id: "agents-md", title: "AGENTS.md 会话级禁用", fn: checkAgentsMd },
 	{ id: "extra-roots", title: "追加指令目录", fn: checkExtraRoots },
@@ -1849,6 +2250,7 @@ const CHECKS = [
 	{ id: "request-validation", title: "请求参数校验", fn: checkRequestValidation },
 	{ id: "data-purge", title: "数据清理 data.purge", fn: checkDataPurge },
 	{ id: "invalid-config", title: "非法配置加载期报错", fn: checkInvalidConfig },
+	{ id: "data-schema", title: "旧数据目录的版本提示", fn: checkDataSchema },
 	{ id: "uninstall", title: "停止实例并卸载，数据保留", fn: checkUninstall },
 	{ id: "no-residual", title: "卸载后重启无残留路由", fn: checkNoResidual },
 	{ id: "isolation", title: "全程隔离（3080/用户数据/~/.agents）", fn: checkIsolation },
