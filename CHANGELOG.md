@@ -2,6 +2,16 @@
 
 ## 0.2.3 — 未发布
 
+### 收尾：数据版本检测、技能显式 mode、模式切换确认与验收补全
+
+- **数据版本**：新增 `store/schema.ts`，数据目录根写入 `state.json`（`{ schemaVersion: 1, updatedAt }`）。启动时检测：版本小于当前→日志明确提示「数据版本过旧，请先迁移或清空」；大于当前→提示升级插件；标记损坏→明确告警；没有标记时扫描旧结构（`presets/`、方案缺 `pluginTools`、档案缺 `placement`、层含 `presetId`），发现旧结构只告警、不自动迁移，当前格式数据照常读取。全新目录或 0.2.3 升级前的当前格式数据会补写版本标记。
+- **技能显式 mode**：`skills` 与 `mcp`/`pluginTools` 对齐，新增 `mode: 'all' | 'only'`。`all` 时名单恒空、新技能默认启用；`only` 时 `enabled` 为启用名单，空名单=全部停用；`disabled` 恒优先。旧数据没有 `mode` 时按「`enabled` 非空=白名单」读取归一，不写回磁盘。存储校验、三层合并、运行时判定、会话快照、面板草稿与能力方案编辑器同步更新；旧 Host 缺字段时客户端同样兜底。
+- **模式切换二次确认**：会话面板与能力方案编辑器的技能、真实 MCP、插件工具组从「全部启用」切到「仅启用勾选」时弹确认；名单为空时文案明确「保存后全部停用」。取消不改变草稿，冻结会话保持只读。
+- **全局排除优先级**：MCP 页、插件工具页与会话面板文案标明 `settings.json` 的 `disabledPluginToolSources` 优先于方案/会话配置，被排除的组只在「插件工具」页恢复；`pluginTools` 不提供 `knownTools` 的差异写入 `docs/design.md`（插件工具由已安装插件静态决定，组级排除已覆盖先审后放）。
+- **历史文档**：`docs/alignment-plan.md` 头部标注为历史规划记录，说明旧选择模型已被 `mcp` + `pluginTools` + 显式 `mode` 取代；`docs/design.md`、`docs/requirements.md`、README 同步新模型与数据版本说明。
+- **验收脚本**：`mcp-all-off` 标题改为「显式 only + 空名单」；新增真机检查 `plugin-tools`（来源表形状、全局排除、会话级组启停、「当前会话未提供」数据前提）与 `data-schema`（旧数据目录启动日志提示、当前格式数据仍可读、旧结构方案不被当作有效方案）。
+- **验证**：`pnpm typecheck`、`pnpm test`（322 项）、`pnpm build` 通过；隔离 profile 的真机验收 `node scripts/acceptance/run.mjs --profile pscope-verify --fresh --with-assembly --cleanup` → **PASS 40 / FAIL 0 / SKIP 0**。
+
 ### 重构（破坏性）：MCP 选择拆成「真实 server」与「插件工具组」两个子域，各自带显式 mode
 
 - **问题**：旧版 `mcp.servers` 一个字段同时装真实 MCP server 与插件工具伪 server `plugin:*`。勾选集合用「非空=白名单」隐式表达，导致：为插件工具保存一次白名单就会隐性排除所有真实 server；新接入的真实 server（例如项目里的 `laravel-boost`）只要不在旧白名单里就被判「本会话已禁用」，与会话能力面板里根本看不到它对不上。`tools.guard` 还把「未接入」和「已禁用」混成一句误导性报错。
