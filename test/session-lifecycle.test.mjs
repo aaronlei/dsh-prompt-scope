@@ -60,7 +60,8 @@ const PLAN_A = {
 	description: "",
 	promptId: "prompt-a",
 	skills: { enabled: ["skill-x"], disabled: [] },
-	mcp: { servers: ["server-a"], disabled: ["dw"], disabledTools: {} },
+	mcp: { mode: "only", servers: ["server-a"], disabled: ["dw"], disabledTools: {} },
+	pluginTools: { mode: "all", groups: [], disabled: [], disabledTools: {} },
 	agentsMd: { disabled: [] },
 	createdAt: "",
 	updatedAt: "",
@@ -71,7 +72,8 @@ const EMPTY_SNAPSHOT = {
 	promptId: null,
 	promptAppend: "",
 	skills: { enabled: [], disabled: [] },
-	mcp: { servers: [], disabled: [], disabledTools: {} },
+	mcp: { mode: "all", servers: [], disabled: [], disabledTools: {} },
+	pluginTools: { mode: "all", groups: [], disabled: [], disabledTools: {} },
 	agentsMd: { disabled: [] },
 };
 
@@ -235,7 +237,8 @@ test("子会话：父会话已冻结时连同快照与冻结标记一起继承",
 		promptId: "prompt-a",
 		promptAppend: "",
 		skills: { enabled: ["skill-x"], disabled: [] },
-		mcp: { servers: ["server-a"], disabled: ["dw"], disabledTools: {} },
+		mcp: { mode: "only", servers: ["server-a"], disabled: ["dw"], disabledTools: {} },
+		pluginTools: { mode: "all", groups: [], disabled: [], disabledTools: {} },
 		agentsMd: { disabled: [] },
 	};
 	const store = fakeStore([

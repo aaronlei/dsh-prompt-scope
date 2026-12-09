@@ -9,7 +9,7 @@
 import type { Agent } from "@deepseek-ai/dsh-agent";
 import { renderPrompt } from "@deepseek-ai/dsh-system-prompt";
 import { pluginToolGroupOf, pluginToolServer } from "../plugin-tools.ts";
-import { isSkillEnabled } from "./merge.ts";
+import { isPluginGroupEnabled, isSkillEnabled } from "./merge.ts";
 import {
 	PROFILE_SECTION,
 	SessionRuntime,
@@ -179,7 +179,11 @@ export async function mcpCatalog(
 		const groupExcluded = entry.group !== undefined && excluded.includes(entry.group);
 		const serverEnabled = groupExcluded
 			? false
-			: (effective === undefined ? true : runtime.isServerEnabled(effective, server));
+			: (effective === undefined
+				? true
+				: entry.group !== undefined
+					? isPluginGroupEnabled(effective.pluginTools, entry.group)
+					: runtime.isServerEnabled(effective, server));
 		const tools: McpToolItem[] = [...entry.toolNames.values()]
 			.map((tool) => ({
 				...tool,

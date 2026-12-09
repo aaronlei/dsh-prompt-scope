@@ -926,24 +926,27 @@ async function checkMcpAllOff(ctx) {
 	const original = asRecord(before.layers?.session?.overrides ?? {}, "会话层覆盖");
 	const originalPlan = before.layers?.session?.planId ?? null;
 	const catalog = expectOk(await call("catalog.mcp", { sessionId }), "catalog.mcp(mcp-all-off)");
-	const servers = Array.isArray(catalog.servers) ? catalog.servers : [];
-	assert(servers.length > 0, "MCP 全部停用检查需要至少一个已注册 server");
-	const names = servers.map((server) => asRecord(server, "catalog.mcp server").name);
+	const servers = (Array.isArray(catalog.servers) ? catalog.servers : [])
+		.map((server) => asRecord(server, "catalog.mcp server"))
+		// 插件工具组是独立子域，不参与真实 MCP server 的「全部停用」。
+		.filter((server) => server.kind !== "plugin");
+	assert(servers.length > 0, "MCP 全部停用检查需要至少一个已注册的真实 server");
 	try {
 		expectOk(await call("session.set", {
 			sessionId,
 			planId: originalPlan,
-			overrides: { ...original, mcp: { servers: [], disabled: names, disabledTools: {} } },
+			overrides: { ...original, mcp: { mode: "only", servers: [], disabled: [], disabledTools: {} } },
 		}), "session.set(mcp-all-off)");
 		const after = expectOk(await call("session.state", { sessionId }), "session.state(after mcp-all-off)");
-		const disabled = after.effective?.mcp?.disabled ?? [];
+		const mcp = asRecord(after.effective?.mcp ?? {}, "mcp-all-off effective.mcp");
 		assert(
-			JSON.stringify(disabled) === JSON.stringify(names),
-			`停用名单未进入生效配置：${JSON.stringify(after.effective?.mcp)}`,
+			mcp.mode === "only" && Array.isArray(mcp.servers) && mcp.servers.length === 0,
+			`全部停用应写成 mode=only + 空名单：${JSON.stringify(mcp)}`,
 		);
 		const afterCatalog = expectOk(await call("catalog.mcp", { sessionId }), "catalog.mcp(after mcp-all-off)");
 		for (const raw of afterCatalog.servers ?? []) {
 			const server = asRecord(raw, "catalog.mcp server");
+			if (server.kind === "plugin") continue;
 			assert(server.enabled === false, `server ${String(server.name)} 应显示停用`);
 			for (const tool of server.tools ?? []) {
 				assert(asRecord(tool, "catalog.mcp tool").enabled === false, `停用 server 的工具 ${String(tool.name)} 应显示禁用`);
@@ -1287,7 +1290,7 @@ async function ensureFixtures(ctx) {
 			name: "验收能力方案 A",
 			promptId: state.promptId,
 			skills: { enabled: [], disabled: ["qa-disabled-skill"] },
-			mcp: { servers: [], disabledTools: {} },
+			mcp: { mode: "all", servers: [], disabled: [], disabledTools: {} },
 		}), "plan.save(夹具 A)");
 		state.planA = asRecord(saved.item, "plan.save(夹具 A) item");
 	}
@@ -1296,7 +1299,7 @@ async function ensureFixtures(ctx) {
 			name: "验收能力方案 B",
 			promptId: null,
 			skills: { enabled: [], disabled: [] },
-			mcp: { servers: [], disabledTools: {} },
+			mcp: { mode: "all", servers: [], disabled: [], disabledTools: {} },
 		}), "plan.save(夹具 B)");
 		state.planB = asRecord(saved.item, "plan.save(夹具 B) item");
 	}
@@ -1332,6 +1335,7 @@ async function checkPlanCrud(ctx) {
 		promptId: copy.promptId,
 		skills: { enabled: copy.skills.enabled, disabled: copy.skills.disabled },
 		mcp: copy.mcp,
+		pluginTools: copy.pluginTools,
 	}), "plan.save(带标签)").item, "plan.save(带标签) item");
 	assert(
 		JSON.stringify(tagged.tags) === JSON.stringify(["qa", "验收"]),

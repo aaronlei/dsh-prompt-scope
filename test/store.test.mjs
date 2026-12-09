@@ -318,7 +318,7 @@ test("store: savePlan 新建/整份替换/复制/软删除恢复", (t) => {
 		tags: ["code", "评审"],
 		promptId: "alpha",
 		skills: { enabled: ["git-summary"], disabled: ["php-laravel"] },
-		mcp: { servers: ["github"], disabledTools: { github: ["create_issue"] }, knownTools: { github: ["create_issue", "list_issues"] } },
+		mcp: { mode: "only", servers: ["github"], disabled: [], disabledTools: { github: ["create_issue"] }, knownTools: { github: ["create_issue", "list_issues"] } },
 	});
 	assert.match(created.id, /^[a-z0-9][a-z0-9-]{0,63}$/);
 	assert.equal(created.skills.enabled[0], "git-summary");
@@ -377,7 +377,8 @@ test("store: 旧版 preset 数据在构造时迁移到 plan 布局", (t) => {
 		description: "",
 		promptId: null,
 		skills: { enabled: [], disabled: ["x"] },
-		mcp: { servers: [], disabledTools: {} },
+		mcp: { mode: "all", servers: [], disabled: [], disabledTools: {} },
+		pluginTools: { mode: "all", groups: [], disabled: [], disabledTools: {} },
 		createdAt: stamp,
 		updatedAt: stamp,
 	};
@@ -478,7 +479,8 @@ test("store: moveLayerToTrash 软删除会话层并可从回收站恢复", (t) =
 		promptId: null,
 		promptAppend: "临时追加",
 		skills: { enabled: ["skill-a"], disabled: [] },
-		mcp: { servers: [], disabled: [], disabledTools: {} },
+		mcp: { mode: "all", servers: [], disabled: [], disabledTools: {} },
+		pluginTools: { mode: "all", groups: [], disabled: [], disabledTools: {} },
 		agentsMd: { disabled: [] },
 	};
 	store.setLayer({
@@ -667,7 +669,7 @@ test("ops: 提示词/能力方案/作用域/回收站 op 端到端", (t) => {
 	const deleted = call("prompt.delete", { id: copy.id }).item;
 	assert.ok(deleted.deletedAt !== undefined);
 
-	const plan = call("plan.save", { name: "p", promptId: "alpha", skills: { enabled: [], disabled: [] }, mcp: { servers: [], disabledTools: {} } }).item;
+	const plan = call("plan.save", { name: "p", promptId: "alpha", skills: { enabled: [], disabled: [] }, mcp: { mode: "all", servers: [], disabled: [], disabledTools: {} } }).item;
 	assert.equal(call("plan.get", { id: plan.id }).item.name, "p");
 	assert.equal(call("plan.list", {}).items.length, 1);
 	assert.equal(call("plan.duplicate", { id: plan.id }).item.id !== plan.id, true);
@@ -769,7 +771,7 @@ test("store: 能力方案技能的启用/禁用名单不能交叉重名", (t) =>
 			description: "",
 			promptId: null,
 			skills: { enabled: ["alpha", "beta"], disabled: ["beta"] },
-			mcp: { servers: [], disabledTools: {} },
+			mcp: { mode: "all", servers: [], disabled: [], disabledTools: {} },
 		}),
 		(error) => error instanceof StoreError && error.code === "bad-request",
 	);
@@ -795,7 +797,7 @@ test("store: 单一方向名单正常保存", (t) => {
 		description: "",
 		promptId: null,
 		skills: { enabled: ["alpha"], disabled: [] },
-		mcp: { servers: [], disabledTools: {} },
+		mcp: { mode: "all", servers: [], disabled: [], disabledTools: {} },
 	});
 	assert.deepEqual(onlyEnabled.skills, { enabled: ["alpha"], disabled: [] });
 	const onlyDisabled = store.setLayer({
@@ -857,14 +859,14 @@ test("store: 能力方案与会话覆盖支持 MCP server 停用名单", (t) => 
 	const { store } = setup(t);
 	const saved = store.savePlan({
 		name: "停用 MCP",
-		mcp: { servers: [], disabled: ["dw"], disabledTools: {} },
+		mcp: { mode: "all", servers: [], disabled: ["dw"], disabledTools: {} },
 	});
 	assert.deepEqual(saved.mcp.disabled, ["dw"]);
 	const layer = store.setLayer({
 		scope: "session",
 		key: "mcp-off",
 		planId: null,
-		overrides: { mcp: { servers: [], disabled: ["dw", "gh"] } },
+		overrides: { mcp: { mode: "all", servers: [], disabled: ["dw", "gh"] } },
 	});
 	assert.deepEqual(layer.overrides.mcp.disabled, ["dw", "gh"]);
 });
@@ -872,7 +874,7 @@ test("store: 能力方案与会话覆盖支持 MCP server 停用名单", (t) => 
 test("store: 同一 server 不能同时出现在 MCP 白名单与停用名单", (t) => {
 	const { store } = setup(t);
 	assertStoreError(
-		() => store.savePlan({ name: "冲突", mcp: { servers: ["dw"], disabled: ["dw"] } }),
+		() => store.savePlan({ name: "冲突", mcp: { mode: "only", servers: ["dw"], disabled: ["dw"] } }),
 		"bad-request",
 	);
 });

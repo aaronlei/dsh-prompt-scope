@@ -11,7 +11,7 @@ import { isAbsolute, resolve, sep } from "node:path";
 import type { PromptMode } from "../config.ts";
 import { placementFromLegacyMode, type PersonaAction, type PromptPlacement } from "../placement.ts";
 import { isPlainObject, workspaceKey } from "../shared.ts";
-import type { LayerSnapshot, Overrides, PlanInput, PromptInput, PromptPatch, Scope, ScopeLayerInput, SkillSettingsInput, TrashKind } from "./types.ts";
+import type { LayerSnapshot, McpSelection, Overrides, PlanInput, PluginToolsSelection, PromptInput, PromptPatch, Scope, ScopeLayerInput, SelectionMode, SkillSettingsInput, TrashKind } from "./types.ts";
 
 /** 错误码：路由层据此决定 HTTP 状态与响应体。 */
 export type StoreErrorCode = "bad-request" | "not-found" | "conflict" | "locked";
@@ -280,23 +280,107 @@ export function validateSkillOverride(value: unknown, label: string): { enabled?
 	return result;
 }
 
-/** 校验 MCP 名单覆盖对象。 */
-export function validateMcpOverride(value: unknown, label: string): { servers?: string[]; disabled?: string[]; disabledTools?: Record<string, string[]>; knownTools?: Record<string, string[]> } {
+/** 校验启用模式。 */
+export function validateSelectionMode(value: unknown, label: string): SelectionMode {
+	if (value === "all" || value === "only") return value;
+	throw badRequest(`${label} 必须是 "all" 或 "only"`);
+}
+
+/**
+ * 校验 mode 与名单的一致性。
+ *
+ * `all` 表示「不限、新项默认开」，不允许再带名单；`only` 允许空名单（=全部停用）。
+ */
+function assertModeListConsistent(mode: SelectionMode, list: readonly string[], label: string): void {
+	if (mode === "all" && list.length > 0) {
+		throw badRequest(`${label}：mode=all 时名单必须为空`);
+	}
+}
+
+/** 校验名单与黑名单不重叠。 */
+function assertNoConflict(list: readonly string[], disabled: readonly string[], label: string, noun: string): void {
+	const disabledSet = new Set(disabled);
+	const conflict = list.filter((name) => disabledSet.has(name));
+	if (conflict.length > 0) throw badRequest(`${label} 中同一 ${noun} 不能同时启用和禁用：${conflict.join(", ")}`);
+}
+
+/** 校验真实 MCP 选择覆盖对象（字段均可选；用于层覆盖与方案入参）。 */
+export function validateMcpOverride(value: unknown, label: string): Partial<McpSelection> {
 	const record = assertRecord(value, label);
-	assertKnownKeys(record, ["servers", "disabled", "disabledTools", "knownTools"], label);
-	const result: { servers?: string[]; disabled?: string[]; disabledTools?: Record<string, string[]>; knownTools?: Record<string, string[]> } = {};
+	assertKnownKeys(record, ["mode", "servers", "disabled", "disabledTools", "knownTools"], label);
+	const result: Partial<McpSelection> = {};
+	if (record.mode !== undefined) result.mode = validateSelectionMode(record.mode, `${label}.mode`);
 	if (record.servers !== undefined) result.servers = normalizeStringList(record.servers, `${label}.servers`, { max: 200 });
 	if (record.disabled !== undefined) result.disabled = normalizeStringList(record.disabled, `${label}.disabled`, { max: 200 });
+	if (result.mode !== undefined) assertModeListConsistent(result.mode, result.servers ?? [], label);
 	if (result.servers !== undefined && result.disabled !== undefined) {
-		const disabledSet = new Set(result.disabled);
-		const conflict = result.servers.filter((name) => disabledSet.has(name));
-		if (conflict.length > 0) {
-			throw badRequest(`${label} 中同一 server 不能同时启用和禁用：${conflict.join(", ")}`);
-		}
+		assertNoConflict(result.servers, result.disabled, label, "server");
 	}
 	if (record.disabledTools !== undefined) result.disabledTools = validateToolMap(record.disabledTools, `${label}.disabledTools`);
 	if (record.knownTools !== undefined) result.knownTools = validateToolMap(record.knownTools, `${label}.knownTools`);
 	return result;
+}
+
+/** 归一化插件工具组名单：组名来自工具名前两段，字符集与全局排除名单一致。 */
+function normalizeGroupList(value: unknown, label: string): string[] {
+	const groups = normalizeStringList(value, label, { max: 200 });
+	for (const group of groups) {
+		if (!TOOL_SOURCE_PATTERN.test(group) || group.startsWith("mcp__") || group.startsWith("plugin:")) {
+			throw badRequest(`${label} 含非法工具组：${group}`);
+		}
+	}
+	return groups;
+}
+
+/** 校验插件工具组选择覆盖对象（字段均可选；用于层覆盖与方案入参）。 */
+export function validatePluginToolsOverride(value: unknown, label: string): Partial<PluginToolsSelection> {
+	const record = assertRecord(value, label);
+	assertKnownKeys(record, ["mode", "groups", "disabled", "disabledTools"], label);
+	const result: Partial<PluginToolsSelection> = {};
+	if (record.mode !== undefined) result.mode = validateSelectionMode(record.mode, `${label}.mode`);
+	if (record.groups !== undefined) result.groups = normalizeGroupList(record.groups, `${label}.groups`);
+	if (record.disabled !== undefined) result.disabled = normalizeStringList(record.disabled, `${label}.disabled`, { max: 200 });
+	if (result.mode !== undefined) assertModeListConsistent(result.mode, result.groups ?? [], label);
+	if (result.groups !== undefined && result.disabled !== undefined) {
+		assertNoConflict(result.groups, result.disabled, label, "工具组");
+	}
+	if (record.disabledTools !== undefined) result.disabledTools = validateToolMap(record.disabledTools, `${label}.disabledTools`);
+	return result;
+}
+
+/** 校验完整的真实 MCP 选择（快照、方案用）：所有字段必填且一致。 */
+export function validateMcpSelection(value: unknown, label: string): McpSelection {
+	const record = assertRecord(value, label);
+	assertKnownKeys(record, ["mode", "servers", "disabled", "disabledTools", "knownTools"], label);
+	const mode = validateSelectionMode(record.mode, `${label}.mode`);
+	const servers = record.servers === undefined ? [] : normalizeStringList(record.servers, `${label}.servers`, { max: 200 });
+	const disabled = record.disabled === undefined ? [] : normalizeStringList(record.disabled, `${label}.disabled`, { max: 200 });
+	assertModeListConsistent(mode, servers, label);
+	assertNoConflict(servers, disabled, label, "server");
+	return {
+		mode,
+		servers,
+		disabled,
+		disabledTools: validateToolMap(record.disabledTools ?? {}, `${label}.disabledTools`),
+		...(record.knownTools !== undefined ? { knownTools: validateToolMap(record.knownTools, `${label}.knownTools`) } : {}),
+	};
+}
+
+/** 校验完整的插件工具组选择（快照、方案用）：所有字段必填且一致。 */
+export function validatePluginToolsSelection(value: unknown, label: string): PluginToolsSelection {
+	const record = assertRecord(value, label);
+	assertKnownKeys(record, ["mode", "groups", "disabled", "disabledTools"], label);
+	const mode = validateSelectionMode(record.mode, `${label}.mode`);
+	const groups = record.groups === undefined ? [] : normalizeGroupList(record.groups, `${label}.groups`);
+	const disabled = record.disabled === undefined ? [] : normalizeStringList(record.disabled, `${label}.disabled`, { max: 200 });
+	assertModeListConsistent(mode, groups, label);
+	assertNoConflict(groups, disabled, label, "工具组");
+	return {
+		mode,
+		groups,
+		disabled,
+		disabledTools: validateToolMap(record.disabledTools ?? {}, `${label}.disabledTools`),
+	};
 }
 
 /**
@@ -335,7 +419,7 @@ export function validateToolMap(value: unknown, label: string): Record<string, s
 export function validateOverrides(value: unknown): Overrides {
 	if (value === undefined || value === null) return {};
 	const record = assertRecord(value, "overrides");
-	assertKnownKeys(record, ["promptId", "promptAppend", "skills", "mcp", "agentsMd"], "overrides");
+	assertKnownKeys(record, ["promptId", "promptAppend", "skills", "mcp", "pluginTools", "agentsMd"], "overrides");
 	const result: Overrides = {};
 	if (record.promptId !== undefined) {
 		result.promptId = record.promptId === null ? null : assertSlug(record.promptId, "overrides.promptId");
@@ -347,6 +431,7 @@ export function validateOverrides(value: unknown): Overrides {
 	}
 	if (record.skills !== undefined) result.skills = validateSkillOverride(record.skills, "overrides.skills");
 	if (record.mcp !== undefined) result.mcp = validateMcpOverride(record.mcp, "overrides.mcp");
+	if (record.pluginTools !== undefined) result.pluginTools = validatePluginToolsOverride(record.pluginTools, "overrides.pluginTools");
 	if (record.agentsMd !== undefined) result.agentsMd = validateAgentsMdOverride(record.agentsMd, "overrides.agentsMd");
 	return result;
 }
@@ -412,9 +497,10 @@ export function validateLayerSetInput(value: unknown, options?: { allowSession?:
  */
 export function validateLayerSnapshot(value: unknown): LayerSnapshot {
 	const record = assertRecord(value, "snapshot");
-	assertKnownKeys(record, ["promptId", "promptAppend", "skills", "mcp", "agentsMd"], "snapshot");
+	assertKnownKeys(record, ["promptId", "promptAppend", "skills", "mcp", "pluginTools", "agentsMd"], "snapshot");
 	const skills = validateSkillOverride(record.skills ?? {}, "snapshot.skills");
-	const mcp = validateMcpOverride(record.mcp ?? {}, "snapshot.mcp");
+	const mcp = validateMcpSelection(record.mcp ?? {}, "snapshot.mcp");
+	const pluginTools = validatePluginToolsSelection(record.pluginTools ?? {}, "snapshot.pluginTools");
 	const agentsMd = record.agentsMd === undefined ? {} : assertRecord(record.agentsMd, "snapshot.agentsMd");
 	return {
 		promptId: record.promptId === null ? null : assertSlug(record.promptId, "snapshot.promptId"),
@@ -423,12 +509,8 @@ export function validateLayerSnapshot(value: unknown): LayerSnapshot {
 			: assertText(record.promptAppend, "snapshot.promptAppend", { max: LIMITS.promptAppend }),
 		// 快照是完整配置：未提供的子字段按「全启用」补齐，不留 undefined。
 		skills: { enabled: skills.enabled ?? [], disabled: skills.disabled ?? [] },
-		mcp: {
-			servers: mcp.servers ?? [],
-			...(mcp.disabled !== undefined ? { disabled: mcp.disabled } : {}),
-			disabledTools: mcp.disabledTools ?? {},
-			...(mcp.knownTools !== undefined ? { knownTools: mcp.knownTools } : {}),
-		},
+		mcp,
+		pluginTools,
 		agentsMd: {
 			disabled: agentsMd.disabled === undefined
 				? []
@@ -624,7 +706,7 @@ export function validateSkillSettingsInput(value: unknown): Partial<SkillSetting
 /** 校验能力方案保存入参。 */
 export function validatePlanInput(value: unknown): PlanInput {
 	const record = assertRecord(value, "plan");
-	assertKnownKeys(record, ["id", "name", "description", "tags", "promptId", "skills", "mcp"], "plan");
+	assertKnownKeys(record, ["id", "name", "description", "tags", "promptId", "skills", "mcp", "pluginTools"], "plan");
 	const result: PlanInput = { name: assertName(record.name, "plan.name") };
 	if (record.id !== undefined) result.id = assertSlug(record.id, "plan.id");
 	if (record.description !== undefined) {
@@ -637,7 +719,8 @@ export function validatePlanInput(value: unknown): PlanInput {
 		result.promptId = record.promptId === null ? null : assertSlug(record.promptId, "plan.promptId");
 	}
 	if (record.skills !== undefined) result.skills = validateSkillOverride(record.skills, "plan.skills");
-	if (record.mcp !== undefined) result.mcp = validateMcpOverride(record.mcp, "plan.mcp");
+	if (record.mcp !== undefined) result.mcp = validateMcpSelection(record.mcp, "plan.mcp");
+	if (record.pluginTools !== undefined) result.pluginTools = validatePluginToolsSelection(record.pluginTools, "plan.pluginTools");
 	return result;
 }
 

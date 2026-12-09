@@ -124,6 +124,7 @@ function isPlan(value: unknown): value is Plan {
 	if (!isPlainObject(value)) return false;
 	const skills = value.skills;
 	const mcp = value.mcp;
+	const pluginTools = value.pluginTools;
 	return typeof value.id === "string"
 		&& typeof value.name === "string"
 		&& typeof value.description === "string"
@@ -134,9 +135,12 @@ function isPlan(value: unknown): value is Plan {
 		&& typeof value.updatedAt === "string"
 		&& (value.deletedAt === undefined || typeof value.deletedAt === "string")
 		&& isPlainObject(skills) && isStringArray(skills.enabled) && isStringArray(skills.disabled)
-		&& isPlainObject(mcp) && isStringArray(mcp.servers) && isToolMap(mcp.disabledTools)
-		&& (mcp.disabled === undefined || isStringArray(mcp.disabled))
-		&& (mcp.knownTools === undefined || isToolMap(mcp.knownTools));
+		&& isPlainObject(mcp) && (mcp.mode === "all" || mcp.mode === "only")
+		&& isStringArray(mcp.servers) && isStringArray(mcp.disabled) && isToolMap(mcp.disabledTools)
+		&& (mcp.knownTools === undefined || isToolMap(mcp.knownTools))
+		&& isPlainObject(pluginTools) && (pluginTools.mode === "all" || pluginTools.mode === "only")
+		&& isStringArray(pluginTools.groups) && isStringArray(pluginTools.disabled)
+		&& isToolMap(pluginTools.disabledTools);
 }
 
 function isScopeLayer(value: unknown): value is ScopeLayer {
@@ -188,20 +192,49 @@ function layerScopeOf(filename: string): Scope | undefined {
 	return undefined;
 }
 
-/** 构建能力方案的 MCP 名单：`knownTools` 无输入时省略该键（默认 {} 语义）。 */
-function toMcpSelection(
-	servers: readonly string[],
-	disabled: readonly string[] | undefined,
-	disabledTools: Record<string, string[]> | undefined,
-	knownTools: Record<string, string[]> | undefined,
-): Plan["mcp"] {
+/** 归一化真实 MCP 选择：`all` 模式清空名单；未提供 mode 视为 `all`。 */
+function toMcpSelection(input: Partial<Plan["mcp"]> | undefined): Plan["mcp"] {
+	const mode = input?.mode ?? "all";
 	const mcp: Plan["mcp"] = {
-		servers: [...servers],
-		disabled: [...(disabled ?? [])],
-		disabledTools: cloneToolMap(disabledTools),
+		mode,
+		servers: mode === "all" ? [] : [...(input?.servers ?? [])],
+		disabled: [...(input?.disabled ?? [])],
+		disabledTools: cloneToolMap(input?.disabledTools),
 	};
-	if (knownTools !== undefined) mcp.knownTools = cloneToolMap(knownTools);
+	if (input?.knownTools !== undefined) mcp.knownTools = cloneToolMap(input.knownTools);
 	return mcp;
+}
+
+/** 归一化插件工具组选择：`all` 模式清空名单；未提供 mode 视为 `all`。 */
+function toPluginToolsSelection(input: Partial<Plan["pluginTools"]> | undefined): Plan["pluginTools"] {
+	const mode = input?.mode ?? "all";
+	return {
+		mode,
+		groups: mode === "all" ? [] : [...(input?.groups ?? [])],
+		disabled: [...(input?.disabled ?? [])],
+		disabledTools: cloneToolMap(input?.disabledTools),
+	};
+}
+
+/** 深拷贝真实 MCP 选择。 */
+function cloneMcpSelection(source: Plan["mcp"]): Plan["mcp"] {
+	return {
+		mode: source.mode,
+		servers: [...source.servers],
+		disabled: [...source.disabled],
+		disabledTools: cloneToolMap(source.disabledTools),
+		...(source.knownTools !== undefined ? { knownTools: cloneToolMap(source.knownTools) } : {}),
+	};
+}
+
+/** 深拷贝插件工具组选择。 */
+function clonePluginToolsSelection(source: Plan["pluginTools"]): Plan["pluginTools"] {
+	return {
+		mode: source.mode,
+		groups: [...source.groups],
+		disabled: [...source.disabled],
+		disabledTools: cloneToolMap(source.disabledTools),
+	};
 }
 
 /** 提示词/能力方案存储。实例无可变缓存，文件是唯一权威状态。 */
@@ -446,7 +479,8 @@ export class PromptScopeStore {
 			enabled: [...(clean.skills?.enabled ?? [])],
 			disabled: [...(clean.skills?.disabled ?? [])],
 		};
-		const mcp = toMcpSelection(clean.mcp?.servers ?? [], clean.mcp?.disabled, clean.mcp?.disabledTools, clean.mcp?.knownTools);
+		const mcp = toMcpSelection(clean.mcp);
+		const pluginTools = toPluginToolsSelection(clean.pluginTools);
 		if (clean.id !== undefined) {
 			const existing = this.getPlan(clean.id);
 			const item: Plan = {
@@ -457,6 +491,7 @@ export class PromptScopeStore {
 				promptId: clean.promptId ?? null,
 				skills,
 				mcp,
+				pluginTools,
 				createdAt: existing.createdAt,
 				updatedAt: timestamp,
 			};
@@ -471,6 +506,7 @@ export class PromptScopeStore {
 			promptId: clean.promptId ?? null,
 			skills,
 			mcp,
+			pluginTools,
 			createdAt: timestamp,
 			updatedAt: timestamp,
 		};
@@ -490,11 +526,8 @@ export class PromptScopeStore {
 			tags: [...(source.tags ?? [])],
 			promptId: source.promptId,
 			skills: { enabled: [...source.skills.enabled], disabled: [...source.skills.disabled] },
-			mcp: {
-				servers: [...source.mcp.servers],
-				disabledTools: cloneToolMap(source.mcp.disabledTools),
-				...(source.mcp.knownTools !== undefined ? { knownTools: cloneToolMap(source.mcp.knownTools) } : {}),
-			},
+			mcp: cloneMcpSelection(source.mcp),
+			pluginTools: clonePluginToolsSelection(source.pluginTools),
 			createdAt: timestamp,
 			updatedAt: timestamp,
 		};
@@ -959,7 +992,8 @@ export class PromptScopeStore {
 			tags: [...(clean.tags ?? [])],
 			promptId: clean.promptId ?? null,
 			skills: { enabled: [...(clean.skills?.enabled ?? [])], disabled: [...(clean.skills?.disabled ?? [])] },
-			mcp: toMcpSelection(clean.mcp?.servers ?? [], clean.mcp?.disabled, clean.mcp?.disabledTools, clean.mcp?.knownTools),
+			mcp: toMcpSelection(clean.mcp),
+			pluginTools: toPluginToolsSelection(clean.pluginTools),
 			createdAt: raw.createdAt,
 			updatedAt: nowIso(),
 		};

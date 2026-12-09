@@ -82,7 +82,7 @@ export function registerStoreOps(registry: OpRegistry, deps: StoreOpDeps): void 
 			return { item: store.getPlan(assertSlug(input.id, "id")) };
 		},
 		"plan.save": (args) => {
-			const input = argsOf(args, ["id", "name", "description", "tags", "promptId", "skills", "mcp"], "plan.save");
+			const input = argsOf(args, ["id", "name", "description", "tags", "promptId", "skills", "mcp", "pluginTools"], "plan.save");
 			return { item: store.savePlan(validatePlanInput(input)) };
 		},
 		"plan.delete": (args) => {

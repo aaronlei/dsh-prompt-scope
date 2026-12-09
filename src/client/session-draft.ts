@@ -5,11 +5,16 @@
  * 未改动的既有覆盖一并带上；否则第二次保存（dirty 已复位）或只改一个字段
  * 都会把其余覆盖清空，表现为“再点一次保存就回到保存前”。
  *
+ * MCP 选择分两个独立子域：`mcp`（真实 server）与 `pluginTools`（插件工具组）。
+ * 草稿里 `serverEnabled`/`toolEnabled` 只描述真实 server，`pluginEnabled` 只描述
+ * 插件组；两个 dirty 标记也独立，互不覆盖。
+ *
  * 与 React 解耦，便于单元测试。
  *
  * @module dsh-prompt-scope/client/session-draft
  */
-import type { AgentSession, AgentsFileInfo, EffectiveConfig, McpServerInfo, Overrides, Plan, PluginToolSourceInfo, PreparedSelection, PromptProfile, ScopeLayer, SessionStateResult, SkillRootInfo, SkillSummary } from "./types.ts";
+import type { AgentSession, AgentsFileInfo, EffectiveConfig, McpServerInfo, Overrides, Plan, PlanMcp, PlanPluginTools, PluginToolSourceInfo, PreparedSelection, PromptProfile, ScopeLayer, SelectionMode, SessionStateResult, SkillRootInfo, SkillSummary } from "./types.ts";
+import { pluginGroupOf } from "./plugin-groups.ts";
 
 /** 面板加载到的全部数据。 */
 export interface PanelData {
@@ -43,14 +48,20 @@ export interface PanelDraft {
 	promptAppend: string;
 	/** 技能勾选：true＝本会话启用。 */
 	skillEnabled: Record<string, boolean>;
-	/** MCP server 勾选：true＝本会话启用。 */
+	/** 真实 MCP server 的启用模式。 */
+	mcpMode: SelectionMode;
+	/** 真实 MCP server 勾选：true＝本会话启用。 */
 	serverEnabled: Record<string, boolean>;
-	/** MCP 工具勾选：false＝隐藏。 */
+	/** 真实 MCP server 的工具勾选：false＝隐藏。 */
 	toolEnabled: Record<string, Record<string, boolean>>;
+	/** 插件工具组的启用模式。 */
+	pluginMode: SelectionMode;
+	/** 插件工具组勾选：按组名，true＝本会话启用。 */
+	pluginEnabled: Record<string, boolean>;
 	/** AGENTS.md 勾选：false＝本会话禁用该文件。 */
 	instructionEnabled: Record<string, boolean>;
 	/** 覆盖项是否被用户改动（决定保存时是否覆盖该项）。 */
-	dirty: { promptAppend: boolean; skills: boolean; mcp: boolean; agentsMd: boolean };
+	dirty: { promptAppend: boolean; skills: boolean; mcp: boolean; pluginTools: boolean; agentsMd: boolean };
 	/** 会话前选择使用的工作区目录。 */
 	prepareCwd: string;
 }
@@ -58,6 +69,36 @@ export interface PanelDraft {
 /** 会话层：新返回结构优先 `layers.session`，兼容旧的 `layer` 字段。 */
 export function sessionLayerOf(state: SessionStateResult): ScopeLayer | null {
 	return state.layers?.session ?? state.layer ?? null;
+}
+
+/** 空真实 MCP 选择。 */
+export const EMPTY_MCP: PlanMcp = { mode: "all", servers: [], disabled: [], disabledTools: {} };
+
+/** 空插件工具组选择。 */
+export const EMPTY_PLUGIN_TOOLS: PlanPluginTools = { mode: "all", groups: [], disabled: [], disabledTools: {} };
+
+/** 目录里的真实 MCP server。 */
+export function realServersOf(data: PanelData): McpServerInfo[] {
+	return data.servers.filter((server) => server.kind !== "plugin");
+}
+
+/** 目录里的插件工具组（伪 server）。 */
+export function pluginServersOf(data: PanelData): McpServerInfo[] {
+	return data.servers.filter((server) => server.kind === "plugin");
+}
+
+/** 真实 server 在当前选择下是否启用。 */
+function realServerChecked(mcp: PlanMcp, name: string): boolean {
+	if (mcp.disabled.includes(name)) return false;
+	if (mcp.mode === "all") return true;
+	return mcp.servers.includes(name);
+}
+
+/** 插件组在当前选择下是否启用。 */
+function pluginGroupChecked(pluginTools: PlanPluginTools, group: string): boolean {
+	if (pluginTools.disabled.includes(group)) return false;
+	if (pluginTools.mode === "all") return true;
+	return pluginTools.groups.includes(group);
 }
 
 /**
@@ -75,8 +116,11 @@ export function isDraftDirty(draft: PanelDraft | undefined, data: PanelData | un
 	const saved = draftOf(data, draft.prepareCwd);
 	return draft.promptAppend !== saved.promptAppend
 		|| !sameBoolMap(draft.skillEnabled, saved.skillEnabled)
+		|| draft.mcpMode !== saved.mcpMode
 		|| !sameBoolMap(draft.serverEnabled, saved.serverEnabled)
 		|| !sameNestedBoolMap(draft.toolEnabled, saved.toolEnabled)
+		|| draft.pluginMode !== saved.pluginMode
+		|| !sameBoolMap(draft.pluginEnabled, saved.pluginEnabled)
 		|| !sameBoolMap(draft.instructionEnabled, saved.instructionEnabled);
 }
 
@@ -136,17 +180,22 @@ export function draftOf(data: PanelData, previousCwd: string): PanelDraft {
 			? enabledList.includes(skill.name)
 			: !disabledList.includes(skill.name));
 	}
+	const mcp = effective?.mcp ?? EMPTY_MCP;
+	const pluginTools = effective?.pluginTools ?? EMPTY_PLUGIN_TOOLS;
 	const serverEnabled: Record<string, boolean> = {};
 	const toolEnabled: Record<string, Record<string, boolean>> = {};
-	const serverWhitelist = effective?.mcp.servers ?? [];
-	const serverBlacklist = new Set(effective?.mcp.disabled ?? []);
+	const pluginEnabled: Record<string, boolean> = {};
 	for (const server of data.servers) {
-		const serverChecked = !serverBlacklist.has(server.name)
-			&& (serverWhitelist.length === 0 || serverWhitelist.includes(server.name));
-		serverEnabled[server.name] = server.enabled ?? serverChecked;
-		const disabledTools = new Set(effective?.mcp.disabledTools[server.name] ?? []);
+		if (server.kind === "plugin") {
+			const group = pluginGroupOf(server);
+			pluginEnabled[group] = server.enabled ?? pluginGroupChecked(pluginTools, group);
+			continue;
+		}
+		const checked = server.enabled ?? realServerChecked(mcp, server.name);
+		serverEnabled[server.name] = checked;
+		const disabledTools = new Set(mcp.disabledTools[server.name] ?? []);
 		const perTool: Record<string, boolean> = {};
-		for (const tool of server.tools) perTool[tool.name] = tool.enabled ?? (serverChecked && !disabledTools.has(tool.name));
+		for (const tool of server.tools) perTool[tool.name] = tool.enabled ?? (checked && !disabledTools.has(tool.name));
 		toolEnabled[server.name] = perTool;
 	}
 	const instructionEnabled: Record<string, boolean> = {};
@@ -161,9 +210,12 @@ export function draftOf(data: PanelData, previousCwd: string): PanelDraft {
 		// 在面板里会显示为空，用户无法看到当前实际生效的文案。
 		promptAppend: effective?.promptAppend ?? "",
 		skillEnabled,
+		mcpMode: mcp.mode,
 		serverEnabled,
 		toolEnabled,
-		dirty: { promptAppend: false, skills: false, mcp: false, agentsMd: false },
+		pluginMode: pluginTools.mode,
+		pluginEnabled,
+		dirty: { promptAppend: false, skills: false, mcp: false, pluginTools: false, agentsMd: false },
 		prepareCwd: layers?.workspace?.cwd ?? previousCwd,
 	};
 }
@@ -185,39 +237,72 @@ export function overridesOf(data: PanelData, draft: PanelDraft): Overrides | und
 			.map((file) => file.displayPath);
 		overrides.agentsMd = { disabled };
 	}
-	if (draft.dirty.mcp) {
-		const checked = data.servers.filter((server) => draft.serverEnabled[server.name] !== false).map((server) => server.name);
-		const disabledTools: Record<string, string[]> = {};
-		for (const server of data.servers) {
-			const hidden = server.tools.filter((tool) => draft.toolEnabled[server.name]?.[tool.name] === false).map((tool) => tool.name);
-			if (hidden.length > 0) disabledTools[server.name] = hidden;
-		}
-		// 保留目录外 server 的禁用的工具，避免目录临时不可用时丢配置。
-		for (const [serverName, tools] of Object.entries(data.state.effective?.mcp.disabledTools ?? {})) {
-			if (!data.servers.some((server) => server.name === serverName)) disabledTools[serverName] = tools;
-		}
-		overrides.mcp = mcpOverrideOf(data, checked, disabledTools);
-	}
+	if (draft.dirty.mcp) overrides.mcp = mcpOverrideOf(data, draft);
+	if (draft.dirty.pluginTools) overrides.pluginTools = pluginToolsOverrideOf(data, draft);
 	return Object.keys(overrides).length === 0 ? undefined : overrides;
 }
 
-/**
- * 组装 MCP 覆盖项。
- *
- * 勾选集合用 `servers` 白名单表达；一个都不勾选时改用 `disabled` 黑名单——
- * 空白名单的语义是「不限」，无法表达「全部停用」。全部停用时把目录内与既有
- * 配置里出现过的 server 都列进去。
- */
-function mcpOverrideOf(
-	data: PanelData,
-	checked: string[],
-	disabledTools: Record<string, string[]>,
-): NonNullable<Overrides["mcp"]> {
-	if (checked.length > 0) return { servers: checked, disabled: [], disabledTools };
-	const known = new Set<string>(data.servers.map((server) => server.name));
-	for (const name of data.state.effective?.mcp.servers ?? []) known.add(name);
-	for (const name of data.state.effective?.mcp.disabled ?? []) known.add(name);
-	return { servers: [], disabled: [...known], disabledTools };
+/** 真实 MCP 覆盖项：按 mode 生成名单；目录缺失时保留既有配置。 */
+function mcpOverrideOf(data: PanelData, draft: PanelDraft): NonNullable<Overrides["mcp"]> {
+	const real = realServersOf(data);
+	const existing = data.state.effective?.mcp ?? EMPTY_MCP;
+	const disabledTools: Record<string, string[]> = {};
+	for (const server of real) {
+		const hidden = server.tools.filter((tool) => draft.toolEnabled[server.name]?.[tool.name] === false).map((tool) => tool.name);
+		if (hidden.length > 0) disabledTools[server.name] = hidden;
+	}
+	// 目录外 server 的既有工具禁用保留，避免目录临时不可用时丢配置。
+	for (const [serverName, tools] of Object.entries(existing.disabledTools)) {
+		if (!real.some((server) => server.name === serverName)) disabledTools[serverName] = tools;
+	}
+	// 目录不可用：原样保留既有配置，避免把整份选择误清空。
+	if (real.length === 0) {
+		return {
+			mode: existing.mode,
+			servers: [...existing.servers],
+			disabled: [...existing.disabled],
+			disabledTools,
+		};
+	}
+	if (draft.mcpMode === "only") {
+		const servers = real.filter((server) => draft.serverEnabled[server.name] !== false).map((server) => server.name);
+		// 目录外的既有禁用项保留；目录内由名单表达，不再重复写 disabled。
+		const disabled = existing.disabled.filter((name) => !real.some((server) => server.name === name));
+		return { mode: "only", servers, disabled, disabledTools };
+	}
+	const known = new Set<string>(real.map((server) => server.name));
+	for (const name of existing.servers) known.add(name);
+	for (const name of existing.disabled) known.add(name);
+	// 目录外既有停用项保留：目录暂时不可见时不能把它当成「已重新启用」。
+	const disabled = new Set(existing.disabled.filter((name) => !real.some((server) => server.name === name)));
+	for (const name of known) if (draft.serverEnabled[name] === false) disabled.add(name);
+	return { mode: "all", servers: [], disabled: [...disabled], disabledTools };
+}
+
+/** 插件工具组覆盖项：按 mode 生成名单；目录缺失时保留既有配置。 */
+function pluginToolsOverrideOf(data: PanelData, draft: PanelDraft): NonNullable<Overrides["pluginTools"]> {
+	const plugins = pluginServersOf(data);
+	const existing = data.state.effective?.pluginTools ?? EMPTY_PLUGIN_TOOLS;
+	const groups = plugins.map((server) => pluginGroupOf(server));
+	if (plugins.length === 0) {
+		return {
+			mode: existing.mode,
+			groups: [...existing.groups],
+			disabled: [...existing.disabled],
+			disabledTools: { ...existing.disabledTools },
+		};
+	}
+	if (draft.pluginMode === "only") {
+		const picked = groups.filter((group) => draft.pluginEnabled[group] !== false);
+		const disabled = existing.disabled.filter((group) => !groups.includes(group));
+		return { mode: "only", groups: picked, disabled, disabledTools: { ...existing.disabledTools } };
+	}
+	const known = new Set<string>(groups);
+	for (const group of existing.groups) known.add(group);
+	for (const group of existing.disabled) known.add(group);
+	const disabled = new Set(existing.disabled.filter((group) => !groups.includes(group)));
+	for (const group of known) if (draft.pluginEnabled[group] === false) disabled.add(group);
+	return { mode: "all", groups: [], disabled: [...disabled], disabledTools: { ...existing.disabledTools } };
 }
 
 /** 层合并顺序：从粗到细；与 Host 的三层覆盖累加规则一致。 */
@@ -238,6 +323,36 @@ function applyOverrides(target: Overrides, next: Overrides | undefined): void {
 			disabledTools: { ...target.mcp?.disabledTools, ...next.mcp.disabledTools },
 		};
 	}
+	if (next.pluginTools !== undefined) {
+		target.pluginTools = {
+			...target.pluginTools,
+			...next.pluginTools,
+			disabled: next.pluginTools.disabled ?? target.pluginTools?.disabled,
+			disabledTools: { ...target.pluginTools?.disabledTools, ...next.pluginTools.disabledTools },
+		};
+	}
+}
+
+/** 本地合并真实 MCP 选择：与 Host 的 `mergeMcp` 同规则，仅供面板预览。 */
+function mergeMcpLocal(base: PlanMcp, override: Partial<PlanMcp> | undefined): PlanMcp {
+	const mode = override?.mode ?? base.mode;
+	return {
+		mode,
+		servers: mode === "all" ? [] : [...(override?.servers ?? base.servers)],
+		disabled: [...(override?.disabled ?? base.disabled)],
+		disabledTools: { ...base.disabledTools, ...override?.disabledTools },
+	};
+}
+
+/** 本地合并插件工具组选择。 */
+function mergePluginToolsLocal(base: PlanPluginTools, override: Partial<PlanPluginTools> | undefined): PlanPluginTools {
+	const mode = override?.mode ?? base.mode;
+	return {
+		mode,
+		groups: mode === "all" ? [] : [...(override?.groups ?? base.groups)],
+		disabled: [...(override?.disabled ?? base.disabled)],
+		disabledTools: { ...base.disabledTools, ...override?.disabledTools },
+	};
 }
 
 /**
@@ -274,18 +389,22 @@ export function previewDraft(data: PanelData, draft: PanelDraft, planId: string)
 			&& (skillWhitelist.size === 0 || skillWhitelist.has(skill.name));
 	}
 
-	const baseMcp = plan?.mcp ?? { servers: [], disabledTools: {} };
-	const serverWhitelist = overrides.mcp?.servers ?? baseMcp.servers;
-	const serverBlacklist = new Set(overrides.mcp?.disabled ?? baseMcp.disabled ?? []);
-	const disabledTools = { ...baseMcp.disabledTools, ...overrides.mcp?.disabledTools };
+	const mcp = mergeMcpLocal(plan?.mcp ?? EMPTY_MCP, overrides.mcp);
+	const pluginTools = mergePluginToolsLocal(plan?.pluginTools ?? EMPTY_PLUGIN_TOOLS, overrides.pluginTools);
 	const serverEnabled: Record<string, boolean> = {};
 	const toolEnabled: Record<string, Record<string, boolean>> = {};
+	const pluginEnabled: Record<string, boolean> = {};
 	for (const server of data.servers) {
-		serverEnabled[server.name] = !serverBlacklist.has(server.name)
-			&& (serverWhitelist.length === 0 || serverWhitelist.includes(server.name));
-		const hidden = new Set(disabledTools[server.name] ?? []);
+		if (server.kind === "plugin") {
+			const group = pluginGroupOf(server);
+			pluginEnabled[group] = pluginGroupChecked(pluginTools, group);
+			continue;
+		}
+		const checked = realServerChecked(mcp, server.name);
+		serverEnabled[server.name] = checked;
+		const hidden = new Set(mcp.disabledTools[server.name] ?? []);
 		const perTool: Record<string, boolean> = {};
-		for (const tool of server.tools) perTool[tool.name] = !hidden.has(tool.name);
+		for (const tool of server.tools) perTool[tool.name] = checked && !hidden.has(tool.name);
 		toolEnabled[server.name] = perTool;
 	}
 
@@ -301,11 +420,14 @@ export function previewDraft(data: PanelData, draft: PanelDraft, planId: string)
 		planId,
 		promptAppend: overrides.promptAppend ?? "",
 		skillEnabled,
+		mcpMode: mcp.mode,
 		serverEnabled,
 		toolEnabled,
+		pluginMode: pluginTools.mode,
+		pluginEnabled,
 		instructionEnabled,
 		// 切换方案即丢弃未保存的字段改动：下面显示的值就是保存后会落地的值。
-		dirty: { promptAppend: false, skills: false, mcp: false, agentsMd: false },
+		dirty: { promptAppend: false, skills: false, mcp: false, pluginTools: false, agentsMd: false },
 	};
 }
 

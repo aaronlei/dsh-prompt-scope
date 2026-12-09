@@ -128,7 +128,7 @@ node scripts/acceptance/assembly-check.mjs   # 单独跑装配专项（17 项断
 | `real-assembly` | 夹具探针：真实 `systemPrompt.assemble` 含 `prompt-scope:profile` 且变量/追加文本渲染；会话 B 该段为空；技能 A `modelInvocable/userInvocable=false`、B 为 true；子 Agent（`origin=subagent`）继承父会话的提示词、技能 mask 与持久化 session 层；MCP 四种配置的 sections+tools 视图（默认全开 / server 白名单+工具级禁用 / 全关 / knownTools 空=新工具默认隐藏） | §7-3、§7-4、§7-5 |
 | `real-session-api` | 存活会话的 `session.state` 合并结果（`active` 与 `bound` 均为 `true`）、子 Agent 的 `session.state` 继承父会话层、`preview.prompt({sessionId})` 与真实装配一致（段落集合/顺序/文本）、会话 B 无泄漏、编辑预演 `{sessionId,promptId,append}`、保存前草稿预演 `{sessionId,planId,draft}`（草稿按 `withDraftConfig()` 临时装配，结果等于保存后配置且不写会话层）、`session.agents` | §7-3、§7-6 |
 | `catalog` | `catalog.skills` 返回条目结构、`sources` 来源表（按 rank 升序、覆盖技能出现的每个来源）、显式 `cwd` 原样回显、无会话时解析根为 `$DSH_HOME`、所有带 `path` 的技能指向真实文件（含 `bundled` 等无单一目录来源）；`catalog.mcp` 返回 `servers` 数组 | FR-1/FR-2 |
-| `mcp-all-off` | `servers: []` 表示「不限」，全部停用必须写 `disabled` 名单：保存后 `session.state` 生效配置与 `catalog.mcp` 的 server/工具都显示停用，再恢复探针覆盖 | FR-2 |
+| `mcp-all-off` | 全部停用写成 `mode='only'` + 空 `servers` 名单：保存后 `session.state` 生效配置为 `only`/空名单，`catalog.mcp` 的 server/工具都显示停用，再恢复探针覆盖 | FR-2 |
 | `plugin-tools`（脚本待补） | `catalog.plugin-tools` 返回插件来源与工具小组：一个插件一张卡、卡内按工具小组，组名取工具名首段，匹配不到静态包的组标「运行时注册」；全局排除名单写入 `settings.json` 的 `disabledPluginToolSources` 并在目录里反映为已排除。当前仅有单测覆盖（`test/plugin-tools`、`test/plugin-groups`、`test/tool-view`） | FR-12 |
 | `settings-sources` | `settings.get` 结构（`hostRoots` / `knownSources` / `sourceRoots`）；保存存在的自定义根后 `catalog.skills` 发现 `openai-custom` 技能；排除该来源后目录隐藏；相对路径返回 `bad-request`；清理设置 | FR-1、FR-11 |
 | `client-bundle` | index HTML 模块图含本插件条目（id/url/`inject`），client bundle 可 200 服务且 loader id 等于包名 | §7-1、TR-1 |
@@ -167,7 +167,7 @@ node scripts/acceptance/assembly-check.mjs   # 单独跑装配专项（17 项断
 | 11 | 与官方 Agent 预设共存 | `real-assembly`、`layer-scope`、`session-isolation` | 切换 blank 会话的官方预设后核对本插件注册仍有效 | PASS（装配级）；官方预设切换 UI 手动 |
 | 12 | 保存/恢复会话能力后 `/` 菜单立即刷新 | `real-session-api`（`agent-preset/selected` 通知） | 浏览器里打开 `/` 菜单核对 | PASS（通知自动化）；菜单视觉手动 |
 | 13 | 技能来源设置 | `settings-sources`、`catalog` | 来源页点开浮层核对技能与真实路径 | PASS（API 级）；UI 手动 |
-| 14 | MCP 取消保存生效 | `mcp-all-off`、`catalog.mcp` | 会话面板取消全部 server 后核对 | PASS（API 级）；UI 手动 |
+| 14 | MCP 模式切换保存生效 | `mcp-all-off`、`catalog.mcp` | 会话面板切到「仅启用勾选」并清空名单后核对；切回「全部启用」后新接入的 server 默认可用 | PASS（API 级）；UI 手动 |
 | 15 | 技能来源与分组（解析根、真实路径、分组顺序） | `catalog`（中性根、path 存在）、`test/skill-groups.test.mjs` | 配置页/会话面板分组与来源页对照 | PASS |
 | 16 | 插件工具（按插件归并、按组排除与启停） | `test/plugin-tools.test.mjs`、`test/plugin-groups.test.mjs`、`test/tool-view.test.mjs`；真机检查项 `plugin-tools` 待补 | 「插件工具」页核对归属与工具小组；排除某组后确认工具不再出现在模型工具清单、调用被拒；会话面板取消某组只影响本会话 | 单测 PASS；真机 UI 手动待做 |
 

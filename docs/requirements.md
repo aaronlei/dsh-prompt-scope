@@ -147,9 +147,9 @@
 - 列出 profile 与当前 Agent 预设里已注册的 MCP server：名称、连接状态、工具数。
 - server 级：关闭后该 server 的工具从模型 schema 消失、调用被拒、其 instructions 从系统提示词移除；
   **只做减法**，不杀进程、不影响其他会话。
-- server 名单语义：`servers` 非空为白名单、空表示不限，`disabled` 为停用名单且优先；因此「停用全部
-  server」写成 `disabled`，不能写成 `servers: []`。目录始终列出已注册工具（含本会话已禁用的，标
-  `enabled=false`），便于重新勾选恢复。
+- server 名单语义：显式 `mode` 二选一。`all`=全部启用（新接入的 server 默认可用，名单恒空，只写
+  `disabled`）；`only`=只启用 `servers` 名单（空名单=全部停用）。`disabled` 恒优先。目录始终列出
+  已注册工具（含本会话已禁用的，标 `enabled=false`），便于重新勾选恢复。
 - 工具级：展开 server 勾选要保留的工具；未勾选的工具一律隐藏；server 后续新增的工具默认隐藏，需显式勾选。
 - 对宿主已注册的 server：不动态挂载/卸载，只做会话级可见性过滤；接入方（任意插件、官方连接器，
   或将来的本插件自身接入）不由本插件决定，本插件也不管理 OAuth。
@@ -165,16 +165,18 @@
 
 ### FR-4 能力方案与作用域
 
-- 能力方案 = `{ name, promptId, skills: { enabled[], disabled[] }, mcp: { servers[], disabled[],
-  disabledTools{}, knownTools{}? } }`（磁盘/接口字段名为 `planId`，见顶部术语）。
-  MCP 的 `servers` 为空表示不限，因此「停用全部 server」用 `disabled` 黑名单表达。
+- 能力方案 = `{ name, promptId, skills: { enabled[], disabled[] },
+  mcp: { mode, servers[], disabled[], disabledTools{}, knownTools{}? },
+  pluginTools: { mode, groups[], disabled[], disabledTools{} } }`（磁盘/接口字段名为 `planId`，见顶部术语）。
+  `mcp` 与 `pluginTools` 各带显式 `mode`：`all` 名单恒空（新项默认开），`only` 只启用名单内项。
 - 三层作用域：`global`（默认）/ `workspace`（按会话 cwd）/ `session`；优先级 **session > workspace > global**。
 - 新建空会话时：优先 session 绑定 → workspace 默认 → global 默认；无任何绑定时用"全启用 + 不追加提示词"。
 - 切换能力方案对**已存在会话**同样生效（保存后下一轮请求应用）；新建会话通过 session 层绑定或
   `session.prepare` 的待消费记录初始化。能力方案与官方 Agent 预设互不改写（见 §2.4）。
 - 编辑器内技能按来源分组（组头全选/取消），组说明取自技能来源表；可指定「项目级技能解析目录」，
   按该 cwd 解析 `.dsh/skills` / `.agents/skills`，留空时只列全局/用户级/内置技能。
-- MCP 名单同一规则：勾选集合用 `servers` 白名单表达，全部取消时写成 `disabled` 停用名单。
+- MCP 名单用显式 mode：`all` 下取消勾选写 `disabled`；`only` 下勾选集合写 `servers`（空名单=全部停用）。
+  插件工具组用独立的 `pluginTools.mode`，与真实 server 互不影响。
 
 ### FR-5 对话开始前选择
 
@@ -294,8 +296,9 @@
   → 包内工具名逐层推导；推导不出静态包的组标为「运行时注册」。归属是启发式的，因此卡片必须同时
   给出包名、版本、安装目录与工具清单，让用户能自己判断来源，而不是只看到一个缩写。
 - **分组**：按工具名首段聚合成工具小组（两段名保留整名），一个插件一张卡、卡内每组一行，工具清单
-  收进浮层；组以伪 server `plugin:<组名>` 复用能力方案与会话面板既有的启停语义——按组启停，
-  不支持单独勾选单个工具。
+  收进浮层；组在面板里以伪 server `plugin:<组名>` 展示，但选择状态存进独立的 `pluginTools` 子域
+  （`mode` + `groups` + `disabled`），与真实 MCP server 的 `mcp` 子域解耦——按组启停，不支持单独
+  勾选单个工具，且插件组的启停不改变任何真实 server 的启用状态。
 - **排除**：全局设置（`settings.json` 的 `disabledPluginToolSources`），勾插件级排除其下所有组，
   勾组级只排除该组；排除 DSH 发行版自带的插件或组前弹确认框说明影响（这些工具对应 DSH 自身功能）。
 - **目录范围**：管理页与能力方案列全集（全局 + 所有 DSH 预设 + 存活 Agent）；会话面板按会话视图
@@ -374,8 +377,8 @@
 ### TR-6 会话与作用域判定
 
 - 会话标识来源：`exec.agent`（工具调用）、`ctx.agents.get(sessionId)`、`agent/session` 事件、client 传 sessionId。
-- 状态机：每个会话一份 `EffectiveConfig { promptId, promptAppend, skills, mcp, sources }`，由
-  session > workspace > global 合并得出；持久化到 `layers/session-<sessionId>.json`。
+- 状态机：每个会话一份 `EffectiveConfig { promptId, promptAppend, skills, mcp, pluginTools, sources }`，
+  由 session > workspace > global 合并得出；持久化到 `layers/session-<sessionId>.json`。
 - 变更通知：技能 provider `invalidate()` 触发 `skills/change`（模型目录下一轮重算）；保存/恢复后再发
   `agent-preset/selected`（仅用于 Web Client 按会话目录缓存失效，不改真实 Agent 预设）。
 - 多会话并发写同一数据文件：按 sessionId 分文件，避免跨会话锁竞争。
@@ -441,7 +444,8 @@
   "name": "代码审查",
   "promptId": "prompt-review",
   "skills": { "enabled": ["git-summary"], "disabled": ["php-laravel"] },
-  "mcp": { "servers": ["github"], "disabled": [], "disabledTools": { "github": ["create_issue"] } },
+  "mcp": { "mode": "only", "servers": ["github"], "disabled": [], "disabledTools": { "github": ["create_issue"] } },
+  "pluginTools": { "mode": "all", "groups": [], "disabled": [], "disabledTools": {} },
   "createdAt": "...", "updatedAt": "..."
 }
 
@@ -479,8 +483,9 @@
 12. 保存/恢复会话能力后，输入框 `/` 技能菜单立即反映禁用名单（无需刷新页面）。
 13. 「技能来源」设置：保存一个存在的自定义根后 `catalog.skills` 出现该目录技能；相对路径/不存在目录
     返回 `bad-request`；排除来源后目录与模型可见技能中都不再出现。
-14. MCP 取消保存生效：会话面板取消全部 MCP server 后 `session.state` 出现停用名单、`catalog.mcp` 的
-    server 与工具 `enabled=false`；重新勾选后恢复。
+14. MCP 模式生效：`all` 模式下取消勾选某 server 后 `session.state` 的 `mcp.disabled` 命中、`catalog.mcp`
+    的 server 与工具 `enabled=false`，新接入的 server 仍默认 `enabled=true`；切到 `only` 并清空名单后
+    全部 server 停用。插件工具组切换只改 `pluginTools`，`catalog.mcp` 里真实 server 的 `enabled` 不变。
 15. 技能来源与分组：无会话 `catalog.skills` 的解析根是 `$DSH_HOME`（不是 `dsh web` 启动目录），所有带
     `path` 的技能条目指向真实存在的文件；技能分组按来源 rank 排列，组标题带 rank 与技能数。
 16. 插件工具：管理页「插件工具」按插件归属列出工具组；全局排除某组后该组工具不再出现在模型工具

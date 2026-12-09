@@ -83,10 +83,17 @@ interface Plan {
     disabled: string[]         // 黑名单，优先于 enabled
   }
   mcp: {
-    servers: string[]          // 非空 = 白名单（只启用这些 server）；空 = 全部启用
-    disabled: string[]         // server 黑名单，优先于 servers；空 = 没有额外停用
+    mode: 'all' | 'only'       // all = 全部启用（新接入的 server 默认开）；only = 只启用 servers 名单
+    servers: string[]          // only 模式的启用名单；all 模式下恒为空
+    disabled: string[]         // server 黑名单，恒优先；空 = 没有额外停用
     disabledTools: Record<string, string[]>  // server → 被隐藏的工具名（原始名）
     knownTools?: Record<string, string[]>    // server → 已确认过的工具名；不在其中的新工具默认隐藏
+  }
+  pluginTools: {
+    mode: 'all' | 'only'       // 与 mcp 完全独立
+    groups: string[]           // only 模式的启用组名单；all 模式下恒为空
+    disabled: string[]         // 组黑名单，恒优先
+    disabledTools: Record<string, string[]>  // 组 → 被隐藏的工具 public 名
   }
   createdAt: string
   updatedAt: string
@@ -112,6 +119,7 @@ interface LayerSnapshot {
   promptAppend: string
   skills: { enabled: string[]; disabled: string[] }
   mcp: McpSelection
+  pluginTools: PluginToolsSelection
   agentsMd: { disabled: string[] }
 }
 
@@ -121,10 +129,17 @@ interface Overrides {
   promptAppend?: string | null      // 临时追加文本（追加在最终提示词末尾）
   skills?: { enabled?: string[]; disabled?: string[] }
   mcp?: {
-    servers?: string[]
+    mode?: 'all' | 'only'
+    servers?: string[]                      // only 模式生效；all 模式必须为空
     disabled?: string[]
     disabledTools?: Record<string, string[]>
     knownTools?: Record<string, string[]>   // 同上，逐字段覆盖
+  }
+  pluginTools?: {
+    mode?: 'all' | 'only'
+    groups?: string[]                       // only 模式生效；all 模式必须为空
+    disabled?: string[]
+    disabledTools?: Record<string, string[]>
   }
 }
 
@@ -134,11 +149,8 @@ interface EffectiveConfig {
   promptMode: 'append' | 'replace-prefix' | 'replace-suffix' | 'replace-both'   // 来自档案；无档案时 config.promptMode
   promptAppend: string
   skills: { enabled: string[]; disabled: string[] }
-  mcp: {
-    servers: string[]
-    disabled: string[]
-    disabledTools: Record<string, string[]>
-  }
+  mcp: McpSelection
+  pluginTools: PluginToolsSelection
   sources: { planId: string | null; sessionLayer: boolean; workspaceLayer: boolean; globalLayer: boolean }
 }
 
@@ -159,9 +171,14 @@ interface SkillSettings {
 表示该层没有绑定方案、跟随上层，**不阻断继承**（会话层未绑定 → 继承工作区/全局；工作区层未绑定
 → 继承全局）。各层都未绑定才是空配置。`planId` 的取值同时写进 `sources.planId` 供溯源。
 
-最终生效技能 = `enabled` 白名单（若空则全集）减去 `disabled`；MCP server 同理：
-`servers` 白名单（若空则全集）减去 `disabled`。因为空白名单表示「不限」，**「停用全部 MCP」只能用
-`disabled` 黑名单表达**，不能写成 `servers: []`。
+最终生效技能 = `enabled` 白名单（若空则全集）减去 `disabled`。MCP 选择分两个子域：
+
+- 真实 MCP server：`mode='all'` 时全部启用（新接入的 server 默认开），`mode='only'` 时只启用
+  `servers` 名单（空名单=全部停用）；两种模式都先减去 `disabled`。
+- 插件工具组：处理规则相同，但字段是 `pluginTools.groups`；插件组的启停不影响任何真实 server。
+
+**新接入的真实 MCP server 在 `all` 模式下默认可用**，不需要先改会话/方案；要关闭它，写入
+`disabled`。这是与旧版「空白名单=不限、`servers` 非空=白名单」的关键区别。
 
 ### 2.1 黑白名单的编辑约束
 
@@ -175,10 +192,14 @@ interface SkillSettings {
 - 同一技能名同时出现在 `enabled` 与 `disabled` 时，`validateSkillOverride` 直接报 `bad-request`。
   这类写入必然是笔误，`disabled` 恒优先会让它静默生效，看起来配了其实没配。
 - 会话面板（`session-draft.ts`）本来就按 `whitelistMode` 二选一，不产出混用名单。
-- MCP server 名单同一规则：勾选集合用 `servers` 白名单表达；**一个都不勾选时改写成
-  `disabled` 黑名单**（目录内与既有配置里出现过的 server 全部列出），否则空白名单会被当成
-  「全部启用」，表现为「取消 MCP 保存不生效」。
-- 同一 server 不能同时出现在 `servers` 与 `disabled`（`validateMcpOverride` 报 `bad-request`）。
+- MCP server 名单用显式 `mode` 二选一：`all`（名单恒空，只写 `disabled`）与 `only`
+  （写 `servers` 名单，空名单=全部停用）。**不再用「名单空/非空」隐式推断模式**，
+  因此新接入的 server 在 `all` 模式下默认可用。
+- 插件工具组用独立的 `pluginTools.mode` 二选一，勾选只影响 `groups`/`disabled`；
+  与真实 MCP server 名单互不干扰。
+- 同一 server 不能同时出现在 `servers` 与 `disabled`；同一组同理（`validateMcpSelection` /
+  `validatePluginToolsSelection` 报 `bad-request`）。
+- `mode='all'` 时名单字段必须为空，否则报 `bad-request`（避免残留名单造成歧义）。
 
 ## 3. 存储布局
 
@@ -354,8 +375,9 @@ persona 等），可以整体增减。本插件注册在 **agent scope**，只�
    ——agent 对象正是本插件注册的 agent scope key，传它会把插件自己的 restrict 读回来，导致被禁工具
    从目录消失、恢复启用时算不出要撤销的限制。restrict 的注册/移除会同步触发 `tools/change`，
    `refresh()` 用重入防护避免嵌套刷新，并先更新签名再移除旧限制。
-   **插件工具**（非 `mcp__` 前缀）走同一条 deny 通道：会话级启停与全局排除
-   （`settings.json` 的 `disabledPluginToolSources`）都折算成工具名写进 `tools.restrict({ deny })`，
+   **插件工具**（非 `mcp__` 前缀）走同一条 deny 通道，但判定读独立的 `pluginTools` 子域：
+   会话级启停、`disabledTools` 与全局排除（`settings.json` 的 `disabledPluginToolSources`）
+   都折算成工具名写进 `tools.restrict({ deny })`，
    `tools.guard()` 兜底拒绝；deny 名单对 agent 自有 scope 的注册不做限制性校验（restrict 只接受
    全局可限制的名字），PTC 根保留的 `run_code` 不写进 restrict（宿主拒绝），两者都由 guard 兜底。
 5. **预览（保存前预演）**：预览展示「保存后会是什么样」，不是保存后的复核。会话抽屉把当前
@@ -426,7 +448,7 @@ HTTP 200 承载业务错误，400=非法请求，500=内部错误。所有 op �
 | 预览 | `preview.prompt` | `{ sessionId? }` / `{ promptId, cwd?, append? }` / `{ sessionId, planId?, draft?, promptId?, append? }` | `{ mode: 'session'\|'prompt-only', sections, rendered, chars, tokens, effective }`：会话模式为真实装配（要求该会话**已被接管**：真实装配必须包含本插件贡献，未接管时返回 `not-bound`，不用「未运行」混淆）；prompt-only 为档案预演；session+promptId/append 为编辑预演（替换本插件段文本）；**session+planId/draft 为保存前草稿预演**（`withDraftConfig()` 临时按草稿装配，不写会话层；`draft` 为保存后会提交的整份会话覆盖，空 `planId` 表示不绑定） |
 | 指令预览 | `preview.instructions` | `{ sessionId, disabled? }` | `{ messages: [{ label: 'host'\|'plugin', sections, text, chars, tokens }], files: [{ displayPath, chars, tokens }], chars, tokens }`：**按当前配置推算**将下发的指令消息（不用先发一轮请求）；`disabled` 传草稿勾选，缺省用会话生效配置。与 `preview.prompt` 分开，不混 system 段 |
 | 能力方案 | `plan.list` / `plan.get` | `{}` / `{id}` | `{ items }` / `{ item }` |
-| | `plan.save` | `{ id?, name, description?, tags?, promptId, skills, mcp }` | `{ item }`（无 id=新建） |
+| | `plan.save` | `{ id?, name, description?, tags?, promptId, skills, mcp, pluginTools }` | `{ item }`（无 id=新建；`mcp`/`pluginTools` 含 mode，未提供按全部启用） |
 | | `plan.delete` / `plan.duplicate` | `{ id }` | `{ item }` |
 | 作用域 | `layer.list` | — | `{ items: ScopeLayer[] }` |
 | | `layer.set` | `{ scope, key, planId, overrides?, cwd? }` | `{ item }`：`scope` 只接受 `global` / `workspace`；传入 `session` 一律拒绝，会话层由运行时建档 |
@@ -441,7 +463,7 @@ HTTP 200 承载业务错误，400=非法请求，500=内部错误。所有 op �
 | 设置 | `settings.get` | — | `{ deployment, settings, effective, builtinRoots, knownSources }`：部署配置、用户设置、生效值、内置根与来源候选 |
 | | `settings.save` | `{ skillRoots?, agentsRoots?, disabledSkillSources }` | `{ settings, effective }`：按字段部分更新；校验绝对路径/存在的目录/来源标签后写入 `settings.json`，并热失效技能目录 |
 | 能力 | `catalog.skills` | `{ sessionId?, cwd? }` | `{ items: SkillSummary[], sources: SkillRootInfo[], cwd? }`（`sources` 按 rank 升序，供技能分组排序与组说明；有会话时按会话 cwd，无会话时按默认 Agent 预设的 scope 读取；未显式传 `cwd` 时用中性根 `$DSH_HOME`，不把 `dsh web` 的启动目录当项目根） |
-| | `catalog.mcp` | `{ sessionId? }` | `{ servers: [{ name, enabled, tools: [{ name, publicName, enabled }] }] }`：按 agent 的父 scope（预设层）列工具，含本会话已禁用的工具（`enabled=false`），便于重新勾选 |
+| | `catalog.mcp` | `{ sessionId? }` | `{ servers: [{ name, enabled, connected, kind?, group?, tools: [{ name, publicName, enabled }] }] }`：按 agent 的父 scope（预设层）列工具，含本会话已禁用的工具（`enabled=false`），便于重新勾选；`kind='plugin'` 的条目是插件工具组（`group` 为组名），`enabled` 由 `pluginTools` 判定 |
 | 回收站 | `trash.list` / `trash.restore` / `trash.delete` / `trash.clear` | — / `{ ref }` / `{ ref }` / — | items / item / `{ ref }` / ok：条目种类含 `prompt` / `plan` / `layer`；`layer` 条目恢复回 `layers/`；`trash.delete` 永久删除单条快照，其余条目保留 |
 | 数据 | `data.purge` | `{ confirm: 'DELETE' }` | `{ ok }` |
 
@@ -484,7 +506,9 @@ HTTP 200 承载业务错误，400=非法请求，500=内部错误。所有 op �
    「工具由哪个插件注册」的元数据，推导是启发式的，因此卡片同时给出包名、版本、安装目录与工具清单，
    让用户能自己判断来源；匹配不到静态包的标为「运行时注册」。
    工具小组由工具名首段聚合（`mcp_connector_tool_search` 与 `mcp_connector_status` 同组，两段名如
-   `read_file` 保留整名），并以伪 server `plugin:<组名>` 复用能力方案与会话面板的 server/工具启停语义。
+   `read_file` 保留整名）。面板里以伪 server `plugin:<组名>` 展示，但**选择状态存进独立的
+   `pluginTools` 子域**（`mode` + `groups` + `disabled`），与真实 MCP server 的 `mcp` 子域完全分开：
+   插件工具的启停不会波及任何真实 server，反之亦然。
    排除是全局设置（`settings.json` 的 `disabledPluginToolSources`）：勾插件级排除其下所有组，勾组级只
    排除该组；排除 DSH 发行版自带的插件或组前弹确认框说明影响（这些工具对应 DSH 自身功能）。
    目录取**全集**（全局 + 所有 DSH 预设 + 存活 Agent）：管理页、能力方案与会话面板共用同一张归属表，

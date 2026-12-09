@@ -16,7 +16,8 @@ function effective(overrides = {}) {
 		promptMode: "append",
 		promptAppend: "",
 		skills: { enabled: [], disabled: [] },
-		mcp: { servers: [], disabledTools: {} },
+		mcp: { mode: "all", servers: [], disabled: [], disabledTools: {} },
+		pluginTools: { mode: "all", groups: [], disabled: [], disabledTools: {} },
 		sources: { planId: null, sessionLayer: false, workspaceLayer: false, globalLayer: false },
 		...overrides,
 	};
@@ -49,7 +50,11 @@ function panelData({ state, skills = [], servers = [], instructionFiles = [], pl
 }
 
 /** 构造一套能力方案。 */
-function plan(id, { skills = { enabled: [], disabled: [] }, mcp = { servers: [], disabledTools: {} } } = {}) {
+function plan(id, {
+	skills = { enabled: [], disabled: [] },
+	mcp = { mode: "all", servers: [], disabled: [], disabledTools: {} },
+	pluginTools = { mode: "all", groups: [], disabled: [], disabledTools: {} },
+} = {}) {
 	return {
 		id,
 		name: id,
@@ -57,6 +62,7 @@ function plan(id, { skills = { enabled: [], disabled: [] }, mcp = { servers: [],
 		promptId: null,
 		skills,
 		mcp,
+		pluginTools,
 		createdAt: "2026-01-01T00:00:00.000Z",
 		updatedAt: "2026-01-01T00:00:00.000Z",
 	};
@@ -252,7 +258,7 @@ test("previewDraft: 切换能力方案后技能/MCP 立即按目标方案显示�
 	const data = panelData({
 		plans: [plan("plan-white", {
 			skills: { enabled: ["a"], disabled: [] },
-			mcp: { servers: ["dw"], disabledTools: {} },
+			mcp: { mode: "only", servers: ["dw"], disabled: [], disabledTools: {} },
 		})],
 		skills: [{ name: "a" }, { name: "b" }],
 		servers: [
@@ -346,7 +352,7 @@ test("previewDraft: 改了技能后切换会话域方案，技能按新方案显
 test("previewDraft: 改了 MCP 与 AGENTS.md 后切换方案，按目标方案显示", () => {
 	const data = panelData({
 		plans: [{
-			...plan("plan-off", { mcp: { servers: [], disabled: ["dw"], disabledTools: {} } }),
+			...plan("plan-off", { mcp: { mode: "all", servers: [], disabled: ["dw"], disabledTools: {} } }),
 			agentsMd: { disabled: ["AGENTS.md"] },
 		}],
 		servers: [{ name: "dw", tools: [{ name: "query" }] }, { name: "gh", tools: [] }],
@@ -381,28 +387,61 @@ test("previewDraft: 方案级 AGENTS.md 禁用名单进入预览", () => {
 	assert.equal(preview.instructionEnabled["~/.dsh/AGENTS.md"], true);
 });
 
-test("overridesOf: 取消全部 MCP server 时改写为停用黑名单（空白名单=不限）", () => {
+test("overridesOf: all 模式取消勾选写入停用名单", () => {
 	const data = panelData({ servers: [{ name: "dw", tools: [{ name: "query" }] }] });
 	const draft = draftOf(data, "");
 	assert.equal(draft.serverEnabled.dw, true);
+	assert.equal(draft.mcpMode, "all");
 	draft.serverEnabled.dw = false;
 	draft.dirty.mcp = true;
-	assert.deepEqual(overridesOf(data, draft)?.mcp, { servers: [], disabled: ["dw"], disabledTools: {} });
+	assert.deepEqual(overridesOf(data, draft)?.mcp, { mode: "all", servers: [], disabled: ["dw"], disabledTools: {} });
 });
 
-test("overridesOf: 仅取消部分 server 时继续用白名单", () => {
+test("overridesOf: all 模式部分取消只停用被取消项", () => {
 	const data = panelData({ servers: [{ name: "dw", tools: [] }, { name: "gh", tools: [] }] });
 	const draft = draftOf(data, "");
 	draft.serverEnabled.dw = false;
 	draft.dirty.mcp = true;
-	assert.deepEqual(overridesOf(data, draft)?.mcp, { servers: ["gh"], disabled: [], disabledTools: {} });
+	assert.deepEqual(overridesOf(data, draft)?.mcp, { mode: "all", servers: [], disabled: ["dw"], disabledTools: {} });
+});
+
+test("overridesOf: only 模式写名单，空名单=全部停用", () => {
+	const data = panelData({ servers: [{ name: "dw", tools: [] }, { name: "gh", tools: [] }] });
+	const draft = draftOf(data, "");
+	draft.mcpMode = "only";
+	draft.dirty.mcp = true;
+	draft.serverEnabled.dw = false;
+	assert.deepEqual(overridesOf(data, draft)?.mcp, { mode: "only", servers: ["gh"], disabled: [], disabledTools: {} });
+	draft.serverEnabled.gh = false;
+	assert.deepEqual(overridesOf(data, draft)?.mcp, { mode: "only", servers: [], disabled: [], disabledTools: {} });
+});
+
+test("overridesOf: 插件工具组与真实 MCP 独立保存", () => {
+	const data = panelData({
+		servers: [
+			{ name: "dw", tools: [] },
+			{ name: "plugin:bash", kind: "plugin", group: "bash", tools: [{ name: "bash" }] },
+		],
+	});
+	const draft = draftOf(data, "");
+	assert.equal(draft.pluginEnabled.bash, true);
+	draft.serverEnabled.dw = false;
+	draft.dirty.mcp = true;
+	const withMcp = overridesOf(data, draft);
+	assert.deepEqual(withMcp?.mcp?.disabled, ["dw"], "真实 server 的停用不影响插件组");
+	assert.equal(withMcp?.pluginTools, undefined, "未改插件组时不写 pluginTools");
+
+	draft.pluginEnabled.bash = false;
+	draft.dirty.pluginTools = true;
+	const withBoth = overridesOf(data, draft);
+	assert.deepEqual(withBoth?.pluginTools, { mode: "all", groups: [], disabled: ["bash"], disabledTools: {} });
 });
 
 test("draftOf/previewDraft: 停用名单体现为取消勾选", () => {
 	const state = {
 		active: true,
-		layers: { session: layer({ mcp: { servers: [], disabled: ["dw"] } }) },
-		effective: effective({ mcp: { servers: [], disabled: ["dw"], disabledTools: {} } }),
+		layers: { session: layer({ mcp: { mode: "all", disabled: ["dw"] } }) },
+		effective: effective({ mcp: { mode: "all", servers: [], disabled: ["dw"], disabledTools: {} } }),
 	};
 	const data = panelData({
 		state,
@@ -416,7 +455,7 @@ test("draftOf/previewDraft: 停用名单体现为取消勾选", () => {
 
 test("previewDraft: 方案级停用名单让对应 server 取消勾选", () => {
 	const data = panelData({
-		plans: [{ ...plan("plan-off"), mcp: { servers: [], disabled: ["dw"], disabledTools: {} } }],
+		plans: [{ ...plan("plan-off"), mcp: { mode: "all", servers: [], disabled: ["dw"], disabledTools: {} } }],
 		servers: [{ name: "dw", tools: [] }, { name: "gh", tools: [] }],
 	});
 	const preview = previewDraft(data, draftOf(data, ""), "plan-off");

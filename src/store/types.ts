@@ -46,14 +46,35 @@ export interface SkillSelection {
 	disabled: string[];
 }
 
-/** MCP 名单：`servers` 非空=白名单；`disabled` 为 server 黑名单且优先；`disabledTools` 按 server 隐藏原始工具名。 */
+/** 启用模式：`all` 全部启用（未列出的新项默认开）；`only` 只启用名单内条目。 */
+export type SelectionMode = "all" | "only";
+
+/**
+ * 真实 MCP server 选择。
+ *
+ * `mode === "all"` 时 `servers` 必须为空（表示不限）；`mode === "only"` 时
+ * `servers` 是启用名单，空名单表示全部停用。`disabled` 恒优先。
+ */
 export interface McpSelection {
+	mode: SelectionMode;
 	servers: string[];
-	/** server 级黑名单：命中即整台停用，优先于 `servers` 白名单。 */
-	disabled?: string[];
+	disabled: string[];
 	disabledTools: Record<string, string[]>;
 	/** server → 已确认过的工具名；不在其中的新工具默认隐藏（FR-2）。默认省略。 */
 	knownTools?: Record<string, string[]>;
+}
+
+/**
+ * 插件工具组选择（组名，不带 `plugin:` 前缀）。
+ *
+ * 与 {@link McpSelection} 完全独立：插件组的启停不影响任何真实 MCP server。
+ * 工具级只支持隐藏（`disabledTools`），不支持单独勾选。
+ */
+export interface PluginToolsSelection {
+	mode: SelectionMode;
+	groups: string[];
+	disabled: string[];
+	disabledTools: Record<string, string[]>;
 }
 
 /** 能力方案组合。 */
@@ -69,6 +90,7 @@ export interface Plan {
 	promptId: string | null;
 	skills: SkillSelection;
 	mcp: McpSelection;
+	pluginTools: PluginToolsSelection;
 	/** 能力方案级的指令文件禁用；缺省视为不禁用。 */
 	agentsMd?: AgentsMdSelection;
 	createdAt: string;
@@ -87,10 +109,17 @@ export interface Overrides {
 		disabled?: string[];
 	};
 	mcp?: {
+		mode?: SelectionMode;
 		servers?: string[];
 		disabled?: string[];
 		disabledTools?: Record<string, string[]>;
 		knownTools?: Record<string, string[]>;
+	};
+	pluginTools?: {
+		mode?: SelectionMode;
+		groups?: string[];
+		disabled?: string[];
+		disabledTools?: Record<string, string[]>;
 	};
 	/** AGENTS.md 等指令文件的会话级禁用（按 displayPath）。 */
 	agentsMd?: Partial<AgentsMdSelection>;
@@ -116,6 +145,7 @@ export interface LayerSnapshot {
 	promptAppend: string;
 	skills: SkillSelection;
 	mcp: McpSelection;
+	pluginTools: PluginToolsSelection;
 	agentsMd: AgentsMdSelection;
 }
 
@@ -200,12 +230,10 @@ export interface PlanInput {
 		enabled?: string[];
 		disabled?: string[];
 	};
-	mcp?: {
-		servers?: string[];
-		disabled?: string[];
-		disabledTools?: Record<string, string[]>;
-		knownTools?: Record<string, string[]>;
-	};
+	/** 未提供时保存为「全部启用」（mode=all）。 */
+	mcp?: McpSelection;
+	/** 未提供时保存为「全部启用」（mode=all）。 */
+	pluginTools?: PluginToolsSelection;
 }
 
 /** 用户级技能来源设置（覆盖/追加部署配置）。 */

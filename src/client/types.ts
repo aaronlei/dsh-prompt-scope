@@ -162,11 +162,26 @@ export interface PlanSkills {
 	disabled: string[];
 }
 
-/** 能力方案的 MCP 名单：`servers` 非空为白名单；`disabled` 为 server 黑名单且优先；`disabledTools` 按 server 记录隐藏的工具原始名。 */
+/** 启用模式：`all` 全部启用（新项默认开）；`only` 只启用名单内条目。 */
+export type SelectionMode = "all" | "only";
+
+/** 能力方案的真实 MCP server 选择。 */
 export interface PlanMcp {
+	mode: SelectionMode;
+	/** `mode === "only"` 时的启用名单；`all` 模式下为空。 */
 	servers: string[];
-	/** server 级黑名单：命中即整台停用，优先于 `servers` 白名单。 */
-	disabled?: string[];
+	/** server 级黑名单：命中即整台停用，恒优先。 */
+	disabled: string[];
+	disabledTools: Record<string, string[]>;
+}
+
+/** 能力方案的插件工具组选择（组名，不带 `plugin:` 前缀）。 */
+export interface PlanPluginTools {
+	mode: SelectionMode;
+	/** `mode === "only"` 时的启用名单；`all` 模式下为空。 */
+	groups: string[];
+	/** 组级黑名单：命中即整组停用，恒优先。 */
+	disabled: string[];
 	disabledTools: Record<string, string[]>;
 }
 
@@ -180,6 +195,7 @@ export interface Plan {
 	promptId: string | null;
 	skills: PlanSkills;
 	mcp: PlanMcp;
+	pluginTools: PlanPluginTools;
 	/** 方案级的指令文件禁用；当前编辑界面不写该字段，但合并预览要尊重它。 */
 	agentsMd?: { disabled: string[] };
 	createdAt: string;
@@ -195,7 +211,8 @@ export interface Overrides {
 	promptId?: string | null;
 	promptAppend?: string | null;
 	skills?: { enabled?: string[]; disabled?: string[] };
-	mcp?: { servers?: string[]; disabled?: string[]; disabledTools?: Record<string, string[]> };
+	mcp?: { mode?: SelectionMode; servers?: string[]; disabled?: string[]; disabledTools?: Record<string, string[]> };
+	pluginTools?: { mode?: SelectionMode; groups?: string[]; disabled?: string[]; disabledTools?: Record<string, string[]> };
 	/** AGENTS.md 等指令文件的会话级禁用（按 displayPath）。 */
 	agentsMd?: { disabled?: string[] };
 }
@@ -224,6 +241,7 @@ export interface EffectiveConfig {
 	promptAppend: string;
 	skills: PlanSkills;
 	mcp: PlanMcp;
+	pluginTools: PlanPluginTools;
 	sources: {
 		planId: string | null;
 		sessionLayer: boolean;
@@ -619,6 +637,7 @@ export interface PlanSaveInput {
 	promptId: string | null;
 	skills: PlanSkills;
 	mcp: PlanMcp;
+	pluginTools: PlanPluginTools;
 }
 
 /** `layer.set` 入参：workspace 层可只给 `cwd`，由 Host 推导 `key`。 */

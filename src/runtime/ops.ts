@@ -75,6 +75,12 @@ function readStringMap(value: unknown, field: string): Record<string, string[]> 
 	return output;
 }
 
+/** 启用模式校验。 */
+function readMode(value: unknown, field: string): "all" | "only" {
+	if (value === "all" || value === "only") return value;
+	throw new OpError("bad-request", `${field} 必须是 "all" 或 "only"`);
+}
+
 /** overrides 入参校验。 */
 function readOverrides(value: unknown): OverridesRecord {
 	if (value === undefined) return {};
@@ -108,6 +114,7 @@ function readOverrides(value: unknown): OverridesRecord {
 	if (value.mcp !== undefined) {
 		if (!isPlainObject(value.mcp)) throw new OpError("bad-request", "overrides.mcp 必须是对象");
 		output.mcp = {
+			...(value.mcp.mode !== undefined ? { mode: readMode(value.mcp.mode, "overrides.mcp.mode") } : {}),
 			...(value.mcp.servers !== undefined ? { servers: readStringArray(value.mcp.servers, "overrides.mcp.servers") } : {}),
 			...(value.mcp.disabled !== undefined ? { disabled: readStringArray(value.mcp.disabled, "overrides.mcp.disabled") } : {}),
 			...(value.mcp.disabledTools !== undefined
@@ -115,6 +122,23 @@ function readOverrides(value: unknown): OverridesRecord {
 				: {}),
 			...(value.mcp.knownTools !== undefined
 				? { knownTools: readStringMap(value.mcp.knownTools, "overrides.mcp.knownTools") }
+				: {}),
+		};
+	}
+	if (value.pluginTools !== undefined) {
+		if (!isPlainObject(value.pluginTools)) throw new OpError("bad-request", "overrides.pluginTools 必须是对象");
+		output.pluginTools = {
+			...(value.pluginTools.mode !== undefined
+				? { mode: readMode(value.pluginTools.mode, "overrides.pluginTools.mode") }
+				: {}),
+			...(value.pluginTools.groups !== undefined
+				? { groups: readStringArray(value.pluginTools.groups, "overrides.pluginTools.groups") }
+				: {}),
+			...(value.pluginTools.disabled !== undefined
+				? { disabled: readStringArray(value.pluginTools.disabled, "overrides.pluginTools.disabled") }
+				: {}),
+			...(value.pluginTools.disabledTools !== undefined
+				? { disabledTools: readStringMap(value.pluginTools.disabledTools, "overrides.pluginTools.disabledTools") }
 				: {}),
 		};
 	}

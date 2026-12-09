@@ -14,9 +14,11 @@ import type {
 	McpServerInfo,
 	Plan,
 	PlanMcp,
+	PlanPluginTools,
 	PlanSaveInput,
 	PluginToolSourceInfo,
 	PromptProfile,
+	SelectionMode,
 	SkillRootInfo,
 	SkillSummary,
 	Translate,
@@ -60,7 +62,7 @@ import {
  * 与 `disabled` 恒优先的运行时语义对齐：同一时刻只有一种名单生效，
  * 因此编辑器不提供"混着勾"的入口——`all` 全部启用，`only` 只启用勾选项。
  */
-type SkillMode = "all" | "only";
+type SkillMode = SelectionMode;
 
 /** 编辑中的能力方案草稿。 */
 interface PlanDraft {
@@ -74,12 +76,20 @@ interface PlanDraft {
 	skillMode: SkillMode;
 	/** `only` 模式下被勾选的技能名；`all` 模式忽略。 */
 	skillPicked: Record<string, boolean>;
-	/** server 勾选态：true = 在名单内（全部勾选时提交为空数组=全部启用）。 */
+	/** 真实 MCP server 的启用模式。 */
+	mcpMode: SelectionMode;
+	/** 真实 MCP server 勾选态：true = 启用。 */
 	serverChecks: Record<string, boolean>;
 	/** 工具勾选态：false = 显式禁用（隐藏）。 */
 	toolChecks: Record<string, Record<string, boolean>>;
+	/** 插件工具组的启用模式。 */
+	pluginMode: SelectionMode;
+	/** 插件工具组勾选态：按组名，true = 启用。 */
+	pluginChecks: Record<string, boolean>;
 	/** 原样保留的 MCP 配置；目录不可用时保存不丢已有配置。 */
 	rawMcp: PlanMcp;
+	/** 原样保留的插件工具组配置；目录不可用时保存不丢已有配置。 */
+	rawPluginTools: PlanPluginTools;
 }
 
 /** 能力方案加载结果。 */
@@ -119,21 +129,38 @@ function skillDraftOf(plan: Plan | undefined, skills: SkillSummary[]): { skillMo
 	return { skillMode, skillPicked };
 }
 
-/** 由能力方案与 MCP 目录推导 server 勾选态：`disabled` 黑名单优先于 `servers` 白名单。 */
+/** 由能力方案与 MCP 目录推导真实 server 勾选态（`disabled` 恒优先，`only` 模式看名单）。 */
 function serverChecksOf(plan: Plan | undefined, servers: McpServerInfo[]): Record<string, boolean> {
-	const whitelist = plan?.mcp.servers ?? [];
-	const blacklist = new Set(plan?.mcp.disabled ?? []);
+	const mcp = plan?.mcp;
 	const checks: Record<string, boolean> = {};
 	for (const server of servers) {
-		checks[server.name] = !blacklist.has(server.name) && (whitelist.length === 0 || whitelist.includes(server.name));
+		if (server.kind === "plugin") continue;
+		checks[server.name] = mcp === undefined
+			? true
+			: !mcp.disabled.includes(server.name) && (mcp.mode === "all" || mcp.servers.includes(server.name));
 	}
 	return checks;
 }
 
-/** 由能力方案与 MCP 目录推导工具勾选态。 */
+/** 由能力方案与 MCP 目录推导插件工具组勾选态（按组名）。 */
+function pluginChecksOf(plan: Plan | undefined, servers: McpServerInfo[]): Record<string, boolean> {
+	const pluginTools = plan?.pluginTools;
+	const checks: Record<string, boolean> = {};
+	for (const server of servers) {
+		if (server.kind !== "plugin") continue;
+		const group = pluginGroupOf(server);
+		checks[group] = pluginTools === undefined
+			? true
+			: !pluginTools.disabled.includes(group) && (pluginTools.mode === "all" || pluginTools.groups.includes(group));
+	}
+	return checks;
+}
+
+/** 由能力方案与 MCP 目录推导工具勾选态（只处理真实 server）。 */
 function toolChecksOf(plan: Plan | undefined, servers: McpServerInfo[]): Record<string, Record<string, boolean>> {
 	const checks: Record<string, Record<string, boolean>> = {};
 	for (const server of servers) {
+		if (server.kind === "plugin") continue;
 		const disabled = new Set(plan?.mcp.disabledTools[server.name] ?? []);
 		const perTool: Record<string, boolean> = {};
 		for (const tool of server.tools) perTool[tool.name] = !disabled.has(tool.name);
@@ -151,9 +178,13 @@ function emptyDraft(): PlanDraft {
 		promptId: "",
 		skillMode: "all",
 		skillPicked: {},
+		mcpMode: "all",
 		serverChecks: {},
 		toolChecks: {},
-		rawMcp: { servers: [], disabled: [], disabledTools: {} },
+		pluginMode: "all",
+		pluginChecks: {},
+		rawMcp: { mode: "all", servers: [], disabled: [], disabledTools: {} },
+		rawPluginTools: { mode: "all", groups: [], disabled: [], disabledTools: {} },
 	};
 }
 
@@ -166,23 +197,38 @@ function draftOf(plan: Plan, skills: SkillSummary[], servers: McpServerInfo[]): 
 		tagsText: tagsToText(plan.tags ?? []),
 		promptId: plan.promptId ?? "",
 		...skillDraftOf(plan, skills),
+		mcpMode: plan.mcp.mode,
 		serverChecks: serverChecksOf(plan, servers),
 		toolChecks: toolChecksOf(plan, servers),
+		pluginMode: plan.pluginTools.mode,
+		pluginChecks: pluginChecksOf(plan, servers),
 		rawMcp: cloneMcp(plan.mcp),
+		rawPluginTools: clonePluginTools(plan.pluginTools),
 	};
 }
 
-/** 原样回写 MCP 名单：目录不可用时保留已有配置，避免误清空。 */
+/** 原样回写真实 MCP 配置：目录不可用时保留已有配置，避免误清空。 */
 function cloneMcp(source: PlanMcp): PlanMcp {
 	return {
+		mode: source.mode,
 		servers: [...source.servers],
-		disabled: [...(source.disabled ?? [])],
+		disabled: [...source.disabled],
+		disabledTools: { ...source.disabledTools },
+	};
+}
+
+/** 原样回写插件工具组配置。 */
+function clonePluginTools(source: PlanPluginTools): PlanPluginTools {
+	return {
+		mode: source.mode,
+		groups: [...source.groups],
+		disabled: [...source.disabled],
 		disabledTools: { ...source.disabledTools },
 	};
 }
 
 /** 草稿的公共保存字段（除 MCP 名单外）：正常保存与「只更新技能名单」共用。 */
-function planInputBase(draft: PlanDraft, enabled: string[], disabled: string[]): Omit<PlanSaveInput, "mcp"> {
+function planInputBase(draft: PlanDraft, enabled: string[], disabled: string[]): Omit<PlanSaveInput, "mcp" | "pluginTools"> {
 	return {
 		...(draft.id === undefined ? {} : { id: draft.id }),
 		name: draft.name.trim(),
@@ -195,45 +241,64 @@ function planInputBase(draft: PlanDraft, enabled: string[], disabled: string[]):
 
 /** 从草稿计算 `plan.save` 的入参。 */
 function saveInputOf(draft: PlanDraft, skills: SkillSummary[], servers: McpServerInfo[]): PlanSaveInput {
-	// 两种模式各自只写一个名单：`all` 全空（=不限），`only` 写白名单。
-	// 混用会让 `disabled` 优先语义悄悄吃掉勾选，等于用户配了却没生效。
+	// 技能两种模式各自只写一个名单：`all` 全空（=不限），`only` 写白名单。
 	const enabled = draft.skillMode === "only"
 		? skills.filter((skill) => draft.skillPicked[skill.name] === true).map((skill) => skill.name)
 		: [];
 	const disabled: string[] = [];
 
-	const checkedServers = servers.filter((server) => draft.serverChecks[server.name] !== false).map((server) => server.name);
+	const realServers = servers.filter((server) => server.kind !== "plugin");
+	const pluginServers = servers.filter((server) => server.kind === "plugin");
 	const disabledTools: Record<string, string[]> = {};
-	for (const server of servers) {
+	for (const server of realServers) {
 		const hidden = server.tools.filter((tool) => draft.toolChecks[server.name]?.[tool.name] === false).map((tool) => tool.name);
 		if (hidden.length > 0) disabledTools[server.name] = hidden;
 	}
-	// 目录不可用（servers 为空）或 server 已不在目录中：保留原配置，避免误清空。
-	if (servers.length === 0) return { ...planInputBase(draft, enabled, disabled), mcp: cloneMcp(draft.rawMcp) };
+	// 目录外 server 的既有工具禁用保留，避免目录临时不可用时丢配置。
 	for (const [serverName, tools] of Object.entries(draft.rawMcp.disabledTools)) {
-		if (!servers.some((server) => server.name === serverName)) disabledTools[serverName] = tools;
+		if (!realServers.some((server) => server.name === serverName)) disabledTools[serverName] = tools;
 	}
-	return { ...planInputBase(draft, enabled, disabled), mcp: mcpOf(draft, servers, checkedServers, disabledTools) };
+	// 目录不可用时保留原配置，避免误清空。
+	const mcp = realServers.length === 0 ? cloneMcp(draft.rawMcp) : mcpOf(draft, realServers, disabledTools);
+	const pluginTools = pluginServers.length === 0 ? clonePluginTools(draft.rawPluginTools) : pluginToolsOf(draft, pluginServers);
+	return { ...planInputBase(draft, enabled, disabled), mcp, pluginTools };
 }
 
 /**
- * 组装能力方案的 MCP 名单。
+ * 组装真实 MCP 选择。
  *
- * 勾选集合用 `servers` 白名单表达；一个都不勾选时改用 `disabled` 黑名单——
- * 空白名单的语义是「不限」，无法表达「全部停用」。全部停用时把目录内与原配置
- * 里出现过的 server 都列进去。
+ * `all` 模式下列表恒为空，未勾选的 server 写入 `disabled`；
+ * `only` 模式走名单，目录外已禁用的 server 保留。
  */
-function mcpOf(
-	draft: PlanDraft,
-	servers: readonly McpServerInfo[],
-	checked: string[],
-	disabledTools: Record<string, string[]>,
-): PlanMcp {
-	if (checked.length > 0) return { servers: checked, disabled: [], disabledTools };
+function mcpOf(draft: PlanDraft, servers: readonly McpServerInfo[], disabledTools: Record<string, string[]>): PlanMcp {
+	if (draft.mcpMode === "only") {
+		const picked = servers.filter((server) => draft.serverChecks[server.name] !== false).map((server) => server.name);
+		const disabled = draft.rawMcp.disabled.filter((name) => !servers.some((server) => server.name === name));
+		return { mode: "only", servers: picked, disabled, disabledTools };
+	}
 	const known = new Set<string>(servers.map((server) => server.name));
 	for (const name of draft.rawMcp.servers) known.add(name);
-	for (const name of draft.rawMcp.disabled ?? []) known.add(name);
-	return { servers: [], disabled: [...known], disabledTools };
+	for (const name of draft.rawMcp.disabled) known.add(name);
+	// 目录外既有停用项保留：目录暂时不可见时不能把它当成「已重新启用」。
+	const disabled = new Set(draft.rawMcp.disabled.filter((name) => !servers.some((server) => server.name === name)));
+	for (const name of known) if (draft.serverChecks[name] === false) disabled.add(name);
+	return { mode: "all", servers: [], disabled: [...disabled], disabledTools };
+}
+
+/** 组装插件工具组选择。 */
+function pluginToolsOf(draft: PlanDraft, servers: readonly McpServerInfo[]): PlanPluginTools {
+	const groups = servers.map((server) => pluginGroupOf(server));
+	if (draft.pluginMode === "only") {
+		const picked = groups.filter((group) => draft.pluginChecks[group] !== false);
+		const disabled = draft.rawPluginTools.disabled.filter((group) => !groups.includes(group));
+		return { mode: "only", groups: picked, disabled, disabledTools: { ...draft.rawPluginTools.disabledTools } };
+	}
+	const known = new Set<string>(groups);
+	for (const group of draft.rawPluginTools.groups) known.add(group);
+	for (const group of draft.rawPluginTools.disabled) known.add(group);
+	const disabled = new Set(draft.rawPluginTools.disabled.filter((group) => !groups.includes(group)));
+	for (const group of known) if (draft.pluginChecks[group] === false) disabled.add(group);
+	return { mode: "all", groups: [], disabled: [...disabled], disabledTools: { ...draft.rawPluginTools.disabledTools } };
 }
 
 /** 组全选/取消：把组内技能的勾选态统一设为 `checked`。 */
@@ -322,15 +387,16 @@ export function PlanEditor(props: { t: Translate }): ReactNode {
 	/** 勾选/取消一个插件工具小组；停用 DSH 内建的小组先确认。 */
 	const requestPluginGroupToggle = (server: McpServerInfo, checked: boolean): void => {
 		if (draft === null) return;
+		const group = pluginGroupOf(server);
 		const apply = (): void => setDraft({
 			...draft,
-			serverChecks: { ...draft.serverChecks, [server.name]: checked },
+			pluginChecks: { ...draft.pluginChecks, [group]: checked },
 		});
 		const source = pluginSourceOf.get(server.name)?.source;
 		if (!checked && source !== undefined && source.plugin?.origin === "dsh") {
 			setPendingDisable({
 				name: sourceTitle(source),
-				group: pluginGroupOf(server),
+				group,
 				count: server.tools.length,
 				apply,
 			});
@@ -343,9 +409,9 @@ export function PlanEditor(props: { t: Translate }): ReactNode {
 		if (draft === null) return;
 		const apply = (): void => setDraft({
 			...draft,
-			serverChecks: {
-				...draft.serverChecks,
-				...Object.fromEntries(group.groups.map((entry) => [entry.server.name, checked])),
+			pluginChecks: {
+				...draft.pluginChecks,
+				...Object.fromEntries(group.groups.map((entry) => [pluginGroupOf(entry.server), checked])),
 			},
 		});
 		if (!checked && group.source !== undefined && group.source.plugin?.origin === "dsh") {
@@ -549,6 +615,15 @@ export function PlanEditor(props: { t: Translate }): ReactNode {
 							</h4>
 							<div className="dps-hint">{t("plan.mcpHint")}</div>
 							{data?.mcpError === undefined ? null : <ErrorNotice message={data.mcpError} />}
+							<Field label={t("plan.mcpMode")} hint={t("plan.mcpModeHint")}>
+								<Select
+									value={draft.mcpMode}
+									onChange={(next) => setDraft({ ...draft, mcpMode: next === "only" ? "only" : "all" })}
+								>
+									<option value="all">{t("plan.mcpModeAll")}</option>
+									<option value="only">{t("plan.mcpModeOnly")}</option>
+								</Select>
+							</Field>
 							{mcpServers.length === 0 ? <div className="dps-muted">{t("plan.mcpEmpty")}</div> : null}
 							<div className="dps-stack">
 								{mcpServers.map((server) => (
@@ -589,11 +664,20 @@ export function PlanEditor(props: { t: Translate }): ReactNode {
 									</span>
 								</h4>
 								<div className="dps-hint">{t("plan.pluginToolsHint")}</div>
+								<Field label={t("plan.pluginToolsMode")} hint={t("plan.pluginToolsModeHint")}>
+									<Select
+										value={draft.pluginMode}
+										onChange={(next) => setDraft({ ...draft, pluginMode: next === "only" ? "only" : "all" })}
+									>
+										<option value="all">{t("plan.pluginToolsModeAll")}</option>
+										<option value="only">{t("plan.pluginToolsModeOnly")}</option>
+									</Select>
+								</Field>
 								<div className="dps-stack">
 									<PluginSourceCards
 										t={t}
 										groups={pluginGroups}
-										checkedOf={(server) => draft.serverChecks[server.name] !== false}
+										checkedOf={(server) => draft.pluginChecks[pluginGroupOf(server)] !== false}
 										onToggleServer={requestPluginGroupToggle}
 										onToggleSource={requestPluginSourceToggle}
 									/>
@@ -626,9 +710,9 @@ export function PlanEditor(props: { t: Translate }): ReactNode {
 					const skillCount = plan.skills.enabled.length > 0
 						? t("plan.skillModeOnly") + ": " + String(plan.skills.enabled.length)
 						: t("plan.skillModeAll");
-					const disabledServerCount = plan.mcp.disabled?.length ?? 0;
-					const mcpCount = plan.mcp.servers.length > 0
-						? String(plan.mcp.servers.length)
+					const disabledServerCount = plan.mcp.disabled.length;
+					const mcpCount = plan.mcp.mode === "only"
+						? t("plan.skillModeOnly") + ": " + String(plan.mcp.servers.length)
 						: disabledServerCount > 0
 							? t("plan.mcpDisabled", { count: disabledServerCount })
 							: t("stateDefault");

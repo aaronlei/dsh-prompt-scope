@@ -14,6 +14,16 @@ function layer(scope, key, planId, overrides = {}) {
 	return { scope, key, planId, overrides, updatedAt: "2026-01-01T00:00:00.000Z" };
 }
 
+/** 构造真实 MCP 选择。 */
+function mcp(overrides = {}) {
+	return { mode: "all", servers: [], disabled: [], disabledTools: {}, ...overrides };
+}
+
+/** 构造插件工具组选择。 */
+function pluginTools(overrides = {}) {
+	return { mode: "all", groups: [], disabled: [], disabledTools: {}, ...overrides };
+}
+
 /** 构造能力方案。 */
 function plan(id, overrides = {}) {
 	return {
@@ -22,7 +32,8 @@ function plan(id, overrides = {}) {
 		description: "",
 		promptId: null,
 		skills: { enabled: [], disabled: [] },
-		mcp: { servers: [], disabledTools: {} },
+		mcp: mcp(),
+		pluginTools: pluginTools(),
 		createdAt: "2026-01-01T00:00:00.000Z",
 		updatedAt: "2026-01-01T00:00:00.000Z",
 		...overrides,
@@ -54,7 +65,8 @@ test("merge: 无任何层时返回默认值", () => {
 		promptId: null,
 		promptAppend: "",
 		skills: { enabled: [], disabled: [] },
-		mcp: { servers: [], disabled: [], disabledTools: {} },
+		mcp: mcp(),
+		pluginTools: pluginTools(),
 		agentsMd: { disabled: [] },
 		sources: { planId: null, sessionLayer: false, workspaceLayer: false, globalLayer: false },
 	});
@@ -111,7 +123,7 @@ test("merge: overrides 逐字段覆盖能力方案，null 显式清空", () => {
 	const base = plan("p1", {
 		promptId: "prompt-base",
 		skills: { enabled: ["base-skill"], disabled: ["skip"] },
-		mcp: { servers: ["github"], disabledTools: { github: ["create_issue"] } },
+		mcp: mcp({ mode: "only", servers: ["github"], disabledTools: { github: ["create_issue"] } }),
 	});
 	const result = merge(
 		[
@@ -120,7 +132,7 @@ test("merge: overrides 逐字段覆盖能力方案，null 显式清空", () => {
 				promptId: null,
 				promptAppend: "临时补充",
 				skills: { disabled: ["extra"] },
-				mcp: { servers: ["filesystem"] },
+				mcp: { mode: "only", servers: ["filesystem"] },
 			}),
 		],
 		{ plans: [base] },
@@ -137,7 +149,7 @@ test("merge: overrides 逐字段覆盖能力方案，null 显式清空", () => {
 test("merge: 覆盖从粗到细累计，mcp 工具映射按 server 合并", () => {
 	const base = plan("p1", {
 		skills: { enabled: [], disabled: ["plan-skill"] },
-		mcp: { servers: ["github"], disabledTools: { github: ["a"] }, knownTools: { github: ["a", "b"] } },
+		mcp: mcp({ mode: "only", servers: ["github"], disabledTools: { github: ["a"] }, knownTools: { github: ["a", "b"] } }),
 	});
 	const result = merge(
 		[
@@ -178,7 +190,7 @@ test("merge: 名单数组不与能力方案共享引用，可安全修改", () =
 	// skills.enabled / mcp.servers / mcp.disabled 都是拷贝；消费方修改结果不应污染层与方案数据。
 	const base = plan("p1", {
 		skills: { enabled: ["a"], disabled: [] },
-		mcp: { servers: ["github"], disabled: ["alpha"], disabledTools: { github: ["a"] } },
+		mcp: mcp({ mode: "only", servers: ["github"], disabled: ["alpha"], disabledTools: { github: ["a"] } }),
 	});
 	const result = merge([layer("global", "global", "p1")], { plans: [base] });
 	assert.notEqual(result.skills.enabled, base.skills.enabled);
@@ -222,21 +234,42 @@ test("isAllowed: disabled 优先，enabled 空表示全集", () => {
 // ---------------------------------------------------------------- MCP 停用名单
 
 test("merge: 空白名单=不限，disabled 黑名单生效且被更具体的层整份替换", () => {
-	const base = plan("p1", { mcp: { servers: [], disabled: ["alpha"], disabledTools: {} } });
+	const base = plan("p1", { mcp: mcp({ disabled: ["alpha"] }) });
 	const plain = merge([layer("session", "s1", "p1")], { plans: [base] });
 	assert.deepEqual(plain.mcp.disabled, ["alpha"]);
 	const overridden = merge([layer("session", "s1", "p1", { mcp: { disabled: ["beta"] } })], { plans: [base] });
 	assert.deepEqual(overridden.mcp.disabled, ["beta"]);
 });
 
-test("mcp: isMcpServerEnabled 的黑名单优先语义", () => {
-	const empty = { servers: [], disabledTools: {} };
-	assert.equal(isMcpServerEnabled(empty, "dw"), true, "无记录=全部启用");
-	assert.equal(isMcpServerEnabled({ servers: [], disabled: ["dw"], disabledTools: {} }, "dw"), false, "黑名单命中=停用");
-	assert.equal(isMcpServerEnabled({ servers: ["dw", "gh"], disabled: ["gh"], disabledTools: {} }, "gh"), false, "黑名单优先于白名单");
-	assert.equal(isMcpServerEnabled({ servers: ["gh"], disabledTools: {} }, "dw"), false, "白名单外=停用");
+test("mcp: mode=all 全部启用（新 server 默认开），disabled 恒优先", () => {
+	assert.equal(isMcpServerEnabled(mcp(), "dw"), true, "无记录=全部启用");
+	assert.equal(isMcpServerEnabled(mcp({ disabled: ["dw"] }), "dw"), false, "disabled 命中=停用");
+	assert.equal(isMcpServerEnabled(mcp(), "laravel-boost"), true, "新接入的 server 默认启用");
+});
+
+test("mcp: mode=only 只启用名单，空名单=全部停用", () => {
+	assert.equal(isMcpServerEnabled(mcp({ mode: "only", servers: ["gh"] }), "gh"), true, "名单内=启用");
+	assert.equal(isMcpServerEnabled(mcp({ mode: "only", servers: ["gh"] }), "dw"), false, "名单外=停用");
+	assert.equal(isMcpServerEnabled(mcp({ mode: "only" }), "dw"), false, "空名单=全部停用");
+	assert.equal(
+		isMcpServerEnabled(mcp({ mode: "only", servers: ["gh"], disabled: ["gh"] }), "gh"),
+		false,
+		"disabled 优先于 only 名单",
+	);
+});
+
+test("merge: 覆盖只给 mode=all 时清空上层白名单", () => {
+	const base = plan("p1", {
+		mcp: mcp({ mode: "only", servers: ["github"] }),
+		pluginTools: pluginTools({ mode: "only", groups: ["bash"] }),
+	});
+	const result = merge([layer("session", "s1", "p1", { mcp: { mode: "all" }, pluginTools: { mode: "all" } })], { plans: [base] });
+	assert.equal(result.mcp.mode, "all");
+	assert.deepEqual(result.mcp.servers, [], "all 模式下列表恒空");
+	assert.equal(result.pluginTools.mode, "all");
+	assert.deepEqual(result.pluginTools.groups, [], "插件组同理");
 });
 
 test("mcp: server 停用后其工具全部不可用", () => {
-	assert.equal(isMcpToolEnabled({ servers: [], disabled: ["dw"], disabledTools: {} }, "dw", "query"), false);
+	assert.equal(isMcpToolEnabled(mcp({ disabled: ["dw"] }), "dw", "query"), false);
 });

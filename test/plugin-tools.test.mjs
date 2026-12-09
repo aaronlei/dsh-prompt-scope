@@ -13,13 +13,24 @@ import { pluginToolGroupOf, pluginToolServer, pluginToolServerOf } from "../src/
 import { SessionRuntime } from "../src/runtime/session-runtime.ts";
 import { PromptScopeStore } from "../src/store/store.ts";
 
+/** 构造真实 MCP 选择。 */
+function mcp(overrides = {}) {
+	return { mode: "all", servers: [], disabled: [], disabledTools: {}, ...overrides };
+}
+
+/** 构造插件工具组选择。 */
+function pluginTools(overrides = {}) {
+	return { mode: "all", groups: [], disabled: [], disabledTools: {}, ...overrides };
+}
+
 /** 最小生效配置。 */
-function effective(mcp) {
+function effective(mcpSelection = mcp(), pluginSelection = pluginTools()) {
 	return {
 		promptId: null,
 		promptAppend: "",
 		skills: { enabled: [], disabled: [] },
-		mcp,
+		mcp: mcpSelection,
+		pluginTools: pluginSelection,
 		agentsMd: { disabled: [] },
 		sources: { planId: null, sessionLayer: false, workspaceLayer: false, globalLayer: false },
 	};
@@ -58,18 +69,18 @@ test("plugin-tools: 组名派生伪 server 名", () => {
 	assert.equal(pluginToolServerOf("mcp__github__list_issues"), undefined);
 });
 
-test("SessionRuntime.isToolEnabled: 全局排除优先，其余可按会话配置停用", () => {
+test("SessionRuntime.isToolEnabled: 全局排除优先，其余按插件组配置停用", () => {
 	const name = "mcp_connector_tool_search";
 
-	assert.equal(SessionRuntime.isToolEnabled(effective({ servers: [], disabled: [], disabledTools: {} }), name), true);
+	assert.equal(SessionRuntime.isToolEnabled(effective(), name), true);
 	assert.equal(
-		SessionRuntime.isToolEnabled(effective({ servers: [], disabled: [], disabledTools: {} }), name, ["mcp_connector"]),
+		SessionRuntime.isToolEnabled(effective(), name, ["mcp_connector"]),
 		false,
 		"全局排除的组应整组停用",
 	);
 	assert.equal(
 		SessionRuntime.isToolEnabled(
-			effective({ servers: [], disabled: [], disabledTools: { "plugin:mcp_connector": [name] } }),
+			effective(mcp(), pluginTools({ disabledTools: { mcp_connector: [name] } })),
 			name,
 		),
 		false,
@@ -77,28 +88,41 @@ test("SessionRuntime.isToolEnabled: 全局排除优先，其余可按会话配�
 	);
 	assert.equal(
 		SessionRuntime.isToolEnabled(
-			effective({ servers: [], disabled: ["plugin:mcp_connector"], disabledTools: {} }),
+			effective(mcp(), pluginTools({ disabled: ["mcp_connector"] })),
 			name,
 		),
 		false,
-		"server 级黑名单应停用整组",
+		"组级黑名单应停用整组",
 	);
 	assert.equal(
-		SessionRuntime.isToolEnabled(effective({ servers: [], disabled: [], disabledTools: {} }), "mcp_connector_status", ["mcp_connector"]),
+		SessionRuntime.isToolEnabled(
+			effective(mcp(), pluginTools({ mode: "only", groups: ["read_file"] })),
+			name,
+		),
+		false,
+		"only 名单外的组应停用",
+	);
+	assert.equal(
+		SessionRuntime.isToolEnabled(effective(), "mcp_connector_status", ["mcp_connector"]),
 		false,
 		"同组其它工具同样被全局排除",
 	);
 	assert.equal(
-		SessionRuntime.isToolEnabled(effective({ servers: [], disabled: [], disabledTools: {} }), "read_file", ["mcp_connector"]),
+		SessionRuntime.isToolEnabled(effective(), "read_file", ["mcp_connector"]),
 		true,
 		"排除一个组不影响另一个组",
 	);
 });
 
 test("SessionRuntime.isToolEnabled: MCP 工具判定不受插件分组影响", () => {
-	const config = effective({ servers: [], disabled: [], disabledTools: { github: ["list_issues"] } });
+	const config = effective(mcp({ disabledTools: { github: ["list_issues"] } }), pluginTools({ disabled: ["mcp_connector"] }));
 	assert.equal(SessionRuntime.isToolEnabled(config, "mcp__github__list_issues", ["mcp_connector"]), false);
 	assert.equal(SessionRuntime.isToolEnabled(config, "mcp__github__create_issue", ["mcp_connector"]), true);
+	assert.equal(
+		SessionRuntime.isToolEnabled(effective(mcp({ mode: "all" })), "mcp__github__list_issues", ["mcp_connector"]),
+		true,
+		"插件组白名单/黑名单不影响真实 MCP server 工具",
+	);
 });
 
 /** 已安装插件清单桩件：与 `listInstalledPlugins()` 的返回形状一致。 */

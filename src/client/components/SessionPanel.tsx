@@ -95,7 +95,7 @@ function toggleSkillGroup(current: Record<string, boolean>, group: SkillGroup, c
 	return next;
 }
 
-/** 勾选/取消一个 server：连带把其下工具统一设为同一状态（勾 server 即全选工具）。 */
+/** 勾选/取消一个真实 MCP server：连带把其下工具统一设为同一状态（勾 server 即全选工具）。 */
 function toggleServer(current: PanelDraft, server: McpServerInfo, checked: boolean): PanelDraft {
 	return {
 		...current,
@@ -117,6 +117,16 @@ function toggleTool(current: PanelDraft, server: McpServerInfo, tool: McpToolInf
 			[server.name]: { ...(current.toolEnabled[server.name] ?? {}), [tool.name]: checked },
 		},
 		dirty: { ...current.dirty, mcp: true },
+	};
+}
+
+/** 勾选/取消一个插件工具组（按组名，不碰真实 MCP 选择）。 */
+function togglePluginGroup(current: PanelDraft, server: McpServerInfo, checked: boolean): PanelDraft {
+	const group = pluginGroupOf(server);
+	return {
+		...current,
+		pluginEnabled: { ...current.pluginEnabled, [group]: checked },
+		dirty: { ...current.dirty, pluginTools: true },
 	};
 }
 
@@ -335,11 +345,11 @@ function SessionPanelBody(props: { t: Translate; sessionId: string; onClose: () 
 				name: sourceTitle(source),
 				group: pluginGroupOf(server),
 				count: server.tools.length,
-				apply: () => setDraft(toggleServer(draft, server, false)),
+				apply: () => setDraft(togglePluginGroup(draft, server, false)),
 			});
 			return;
 		}
-		setDraft(toggleServer(draft, server, checked));
+		setDraft(togglePluginGroup(draft, server, checked));
 	};
 	/** 勾选/取消整个插件；停用 DSH 内建插件先确认。 */
 	const requestPluginSourceToggle = (group: PluginSourceGroup, checked: boolean): void => {
@@ -348,7 +358,7 @@ function SessionPanelBody(props: { t: Translate; sessionId: string; onClose: () 
 			// 当前预设没带的小组不写进草稿：它们不在会话目录里，勾了也不生效。
 			group.groups
 				.filter((entry) => entry.inView)
-				.reduce((next, entry) => toggleServer(next, entry.server, checked), draft),
+				.reduce((next, entry) => togglePluginGroup(next, entry.server, checked), draft),
 		);
 		if (!checked && group.source !== undefined && group.source.plugin?.origin === "dsh") {
 			setPendingDisable({
@@ -659,6 +669,20 @@ function SessionPanelBody(props: { t: Translate; sessionId: string; onClose: () 
 										<div className="dps-hint">{t("session.mcpHint")}</div>
 										{data.mcpPtc === true ? <div className="dps-hint">{t("session.ptcHint")}</div> : null}
 										{data.mcpError === undefined ? null : <ErrorNotice message={data.mcpError} />}
+										<Field label={t("session.mcpMode")} hint={t("session.mcpModeHint")}>
+											<Select
+												value={draft.mcpMode}
+												disabled={configLocked}
+												onChange={(next) => setDraft({
+													...draft,
+													mcpMode: next === "only" ? "only" : "all",
+													dirty: { ...draft.dirty, mcp: true },
+												})}
+											>
+												<option value="all">{t("session.mcpModeAll")}</option>
+												<option value="only">{t("session.mcpModeOnly")}</option>
+											</Select>
+										</Field>
 										{mcpServers.length === 0
 											// 下面还有插件工具分区时用一行说明占位，避免大块空状态把分区撑开。
 											? (pluginGroups.length === 0 ? <EmptyState title={t("session.mcpEmpty")} /> : <div className="dps-hint">{t("session.mcpEmpty")}</div>)
@@ -698,13 +722,27 @@ function SessionPanelBody(props: { t: Translate; sessionId: string; onClose: () 
 											</h3>
 											<div className="dps-hint">{t("session.pluginToolsHint")}</div>
 											{data.mcpPtc === true ? <div className="dps-hint">{t("session.ptcHint")}</div> : null}
+											<Field label={t("session.pluginToolsMode")} hint={t("session.pluginToolsModeHint")}>
+												<Select
+													value={draft.pluginMode}
+													disabled={configLocked}
+													onChange={(next) => setDraft({
+														...draft,
+														pluginMode: next === "only" ? "only" : "all",
+														dirty: { ...draft.dirty, pluginTools: true },
+													})}
+												>
+													<option value="all">{t("session.pluginToolsModeAll")}</option>
+													<option value="only">{t("session.pluginToolsModeOnly")}</option>
+												</Select>
+											</Field>
 											<div className="dps-stack">
 												<PluginSourceCards
 													t={t}
 													groups={pluginGroups}
 													dimMissing
 													disabled={configLocked}
-													checkedOf={(server) => draft.serverEnabled[server.name] !== false}
+													checkedOf={(server) => draft.pluginEnabled[pluginGroupOf(server)] !== false}
 													onToggleServer={requestPluginGroupToggle}
 													onToggleSource={requestPluginSourceToggle}
 												/>

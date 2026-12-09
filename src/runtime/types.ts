@@ -39,16 +39,31 @@ export interface SkillSelection {
 	disabled: string[];
 }
 
-/** MCP 名单。 */
+/** 启用模式：`all` 全部启用（新项默认开）；`only` 只启用名单内条目。 */
+export type SelectionMode = "all" | "only";
+
+/** 真实 MCP server 选择。 */
 export interface McpSelection {
-	/** 非空 = 白名单（只启用这些 server）。 */
+	mode: SelectionMode;
+	/** `mode === "only"` 时的启用名单；`all` 模式下为空。 */
 	servers: string[];
-	/** server 级黑名单：命中即整台停用，优先于 `servers` 白名单。 */
-	disabled?: string[];
+	/** server 级黑名单：命中即整台停用，恒优先。 */
+	disabled: string[];
 	/** server → 被隐藏的工具原始名。 */
 	disabledTools: Record<string, string[]>;
 	/** server → 已确认过的工具原始名（不在其中的新工具默认隐藏）。 */
 	knownTools?: Record<string, string[]>;
+}
+
+/** 插件工具组选择（组名，不带 `plugin:` 前缀）。 */
+export interface PluginToolsSelection {
+	mode: SelectionMode;
+	/** `mode === "only"` 时的启用名单；`all` 模式下为空。 */
+	groups: string[];
+	/** 组级黑名单：命中即整组停用，恒优先。 */
+	disabled: string[];
+	/** 组 → 被隐藏的工具 public 名。 */
+	disabledTools: Record<string, string[]>;
 }
 
 /** 一层对能力方案的局部覆盖。 */
@@ -57,6 +72,7 @@ export interface OverridesRecord {
 	promptAppend?: string | null;
 	skills?: Partial<SkillSelection>;
 	mcp?: Partial<McpSelection>;
+	pluginTools?: Partial<PluginToolsSelection>;
 	/** AGENTS.md 等指令文件的会话级禁用（按 displayPath 记录）。 */
 	agentsMd?: Partial<AgentsMdSelection>;
 }
@@ -75,6 +91,7 @@ export interface PlanRecord {
 	promptId: string | null;
 	skills: SkillSelection;
 	mcp: McpSelection;
+	pluginTools: PluginToolsSelection;
 	agentsMd?: AgentsMdSelection;
 	createdAt: string;
 	updatedAt: string;
@@ -110,6 +127,7 @@ export interface EffectiveConfigRecord {
 	promptAppend: string;
 	skills: SkillSelection;
 	mcp: McpSelection;
+	pluginTools: PluginToolsSelection;
 	agentsMd: AgentsMdSelection;
 	/** 生效来源。 */
 	sources: {

@@ -3,6 +3,9 @@
  *
  * 纯函数，便于单测；不读写文件。
  *
+ * MCP 选择分两个独立子域：`mcp`（真实 server）与 `pluginTools`（插件工具组）。
+ * 两者各自带 `mode`，互不影响；`disabled` 在各自域内恒优先。
+ *
  * @module dsh-prompt-scope/runtime/merge
  */
 import { isAllowed } from "../shared.ts";
@@ -13,6 +16,7 @@ import type {
 	McpSelection,
 	OverridesRecord,
 	PlanRecord,
+	PluginToolsSelection,
 	ScopeName,
 	SkillSelection,
 } from "./types.ts";
@@ -20,8 +24,11 @@ import type {
 /** 空名单。 */
 const EMPTY_SKILLS: SkillSelection = { enabled: [], disabled: [] };
 
-/** 空 MCP 名单。 */
-const EMPTY_MCP: McpSelection = { servers: [], disabled: [], disabledTools: {} };
+/** 空真实 MCP 选择：全部启用、无禁用项。 */
+const EMPTY_MCP: McpSelection = { mode: "all", servers: [], disabled: [], disabledTools: {} };
+
+/** 空插件工具组选择：全部启用、无禁用项。 */
+const EMPTY_PLUGIN_TOOLS: PluginToolsSelection = { mode: "all", groups: [], disabled: [], disabledTools: {} };
 
 /** 空指令文件禁用名单。 */
 const EMPTY_AGENTS_MD: AgentsMdSelection = { disabled: [] };
@@ -69,12 +76,14 @@ export function mergeEffective(input: MergeInput): EffectiveConfigRecord {
 	}
 	const baseSkills = plan?.skills ?? EMPTY_SKILLS;
 	const baseMcp = plan?.mcp ?? EMPTY_MCP;
+	const basePluginTools = plan?.pluginTools ?? EMPTY_PLUGIN_TOOLS;
 	const baseAgentsMd = plan?.agentsMd ?? EMPTY_AGENTS_MD;
 	return {
 		promptId: overrides.promptId !== undefined ? overrides.promptId : (plan?.promptId ?? null),
 		promptAppend: overrides.promptAppend ?? "",
 		skills: mergeSkills(baseSkills, overrides.skills),
 		mcp: mergeMcp(baseMcp, overrides.mcp),
+		pluginTools: mergePluginTools(basePluginTools, overrides.pluginTools),
 		agentsMd: {
 			disabled: [...(overrides.agentsMd?.disabled ?? baseAgentsMd.disabled)],
 		},
@@ -105,6 +114,14 @@ function applyOverrides(target: OverridesRecord, next: OverridesRecord | undefin
 			knownTools: { ...target.mcp?.knownTools, ...next.mcp.knownTools },
 		};
 	}
+	if (next.pluginTools !== undefined) {
+		target.pluginTools = {
+			...target.pluginTools,
+			...next.pluginTools,
+			disabled: next.pluginTools.disabled ?? target.pluginTools?.disabled,
+			disabledTools: { ...target.pluginTools?.disabledTools, ...next.pluginTools.disabledTools },
+		};
+	}
 }
 
 /** 合并技能名单：数组字段整体替换，结果不与入参共享引用。 */
@@ -115,15 +132,32 @@ function mergeSkills(base: SkillSelection, override: Partial<SkillSelection> | u
 	};
 }
 
-/** 合并 MCP 名单：白名单/黑名单整体替换，工具映射按 server 合并；结果不与入参共享引用。 */
+/** 合并真实 MCP 选择：mode 与名单整体替换，工具映射按 server 合并；结果不与入参共享引用。 */
 function mergeMcp(base: McpSelection, override: Partial<McpSelection> | undefined): McpSelection {
+	const mode = override?.mode ?? base.mode;
 	return {
-		servers: [...(override?.servers ?? base.servers)],
-		disabled: [...(override?.disabled ?? base.disabled ?? [])],
+		mode,
+		// `all` 模式下列表语义为空：层级覆盖只给 mode 时，不能把 base 的白名单带进来。
+		servers: mode === "all" ? [] : [...(override?.servers ?? base.servers)],
+		disabled: [...(override?.disabled ?? base.disabled)],
 		disabledTools: { ...base.disabledTools, ...override?.disabledTools },
 		...(base.knownTools !== undefined || override?.knownTools !== undefined
 			? { knownTools: { ...base.knownTools, ...override?.knownTools } }
 			: {}),
+	};
+}
+
+/** 合并插件工具组选择：mode 与名单整体替换，工具映射按组合并。 */
+function mergePluginTools(
+	base: PluginToolsSelection,
+	override: Partial<PluginToolsSelection> | undefined,
+): PluginToolsSelection {
+	const mode = override?.mode ?? base.mode;
+	return {
+		mode,
+		groups: mode === "all" ? [] : [...(override?.groups ?? base.groups)],
+		disabled: [...(override?.disabled ?? base.disabled)],
+		disabledTools: { ...base.disabledTools, ...override?.disabledTools },
 	};
 }
 
@@ -135,15 +169,14 @@ export function isSkillEnabled(skills: SkillSelection, name: string): boolean {
 }
 
 /**
- * MCP server 是否启用。
+ * 真实 MCP server 是否启用。
  *
- * 语义：`disabled` 黑名单优先；`servers` 非空时只允许白名单内成员；两者都没有记录时
- * 默认全部启用。空的白名单表示「不限」，因此「全部禁用」必须通过 `disabled` 表达。
+ * 语义：`disabled` 黑名单优先；`mode === "all"` 时全部启用（新接入的 server 默认开）；
+ * `mode === "only"` 时只启用 `servers` 名单内的项，空名单表示全部停用。
  */
 export function isMcpServerEnabled(mcp: McpSelection, server: string): boolean {
-	if (mcp.disabled?.includes(server) === true) return false;
-	if (mcp.servers.length > 0 && !mcp.servers.includes(server)) return false;
-	return true;
+	if (mcp.disabled.includes(server)) return false;
+	return mcp.mode === "all" || mcp.servers.includes(server);
 }
 
 /**
@@ -159,4 +192,27 @@ export function isMcpToolEnabled(mcp: McpSelection, server: string, rawName: str
 	const known = mcp.knownTools?.[server];
 	if (known !== undefined && !known.includes(rawName)) return false;
 	return true;
+}
+
+/**
+ * 插件工具组是否启用。
+ *
+ * 语义：`disabled` 黑名单优先；`mode === "all"` 时全部启用；
+ * `mode === "only"` 时只启用 `groups` 名单内的组，空名单表示全部停用。
+ */
+export function isPluginGroupEnabled(pluginTools: PluginToolsSelection, group: string): boolean {
+	if (pluginTools.disabled.includes(group)) return false;
+	return pluginTools.mode === "all" || pluginTools.groups.includes(group);
+}
+
+/**
+ * 插件工具是否启用。
+ *
+ * 组级关闭 → 全部隐藏；`disabledTools[group]` 命中 → 隐藏。
+ * 组内工具不支持单独勾选，`disabledTools` 用于全局排除之外的精确隐藏。
+ */
+export function isPluginToolEnabled(pluginTools: PluginToolsSelection, group: string, publicName: string): boolean {
+	if (!isPluginGroupEnabled(pluginTools, group)) return false;
+	const disabled = pluginTools.disabledTools[group];
+	return disabled === undefined || !disabled.includes(publicName);
 }

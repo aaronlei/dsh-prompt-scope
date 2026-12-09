@@ -38,8 +38,8 @@ import type {} from "@deepseek-ai/dsh-skill";
 import type {} from "@deepseek-ai/dsh-system-prompt";
 import type {} from "@deepseek-ai/dsh-tools";
 import type { Config } from "../config.ts";
-import { pluginToolGroupOf, pluginToolServer } from "../plugin-tools.ts";
-import { isMcpServerEnabled, isMcpToolEnabled, isSkillEnabled, mergeEffective } from "./merge.ts";
+import { pluginToolGroupOf } from "../plugin-tools.ts";
+import { isMcpServerEnabled, isMcpToolEnabled, isPluginToolEnabled, isSkillEnabled, mergeEffective } from "./merge.ts";
 import {
 	filterMcpResourceSection,
 	MCP_RESOURCE_SECTION,
@@ -336,19 +336,25 @@ interface AgentBinding {
  * 字段拷贝——尤其 `mcp` 有 4 个可选字段，漏一个就是静默丢数据。
  */
 
+/** 快照/生效配置共有的选择字段。 */
+type SelectionSource = Pick<EffectiveConfigRecord, "skills" | "mcp" | "pluginTools" | "agentsMd">;
+
 /** 深拷贝各名单，切断与来源对象的共享引用。 */
-function cloneSelection(source: {
-	skills: { enabled: string[]; disabled: string[] };
-	mcp: { servers: string[]; disabled?: string[]; disabledTools: Record<string, string[]>; knownTools?: Record<string, string[]> };
-	agentsMd: { disabled: string[] };
-}): Pick<EffectiveConfigRecord, "skills" | "mcp" | "agentsMd"> {
+function cloneSelection(source: SelectionSource): SelectionSource {
 	return {
 		skills: { enabled: [...source.skills.enabled], disabled: [...source.skills.disabled] },
 		mcp: {
+			mode: source.mcp.mode,
 			servers: [...source.mcp.servers],
-			...(source.mcp.disabled !== undefined ? { disabled: [...source.mcp.disabled] } : {}),
+			disabled: [...source.mcp.disabled],
 			disabledTools: { ...source.mcp.disabledTools },
 			...(source.mcp.knownTools !== undefined ? { knownTools: { ...source.mcp.knownTools } } : {}),
+		},
+		pluginTools: {
+			mode: source.pluginTools.mode,
+			groups: [...source.pluginTools.groups],
+			disabled: [...source.pluginTools.disabled],
+			disabledTools: { ...source.pluginTools.disabledTools },
 		},
 		agentsMd: { disabled: [...source.agentsMd.disabled] },
 	};
@@ -392,7 +398,8 @@ const EMPTY_SNAPSHOT: LayerSnapshot = snapshotOf({
 	promptId: null,
 	promptAppend: "",
 	skills: { enabled: [], disabled: [] },
-	mcp: { servers: [], disabledTools: {} },
+	mcp: { mode: "all", servers: [], disabled: [], disabledTools: {} },
+	pluginTools: { mode: "all", groups: [], disabled: [], disabledTools: {} },
 	agentsMd: { disabled: [] },
 	sources: { planId: null, sessionLayer: true, workspaceLayer: false, globalLayer: false },
 });
@@ -1250,8 +1257,8 @@ export class SessionRuntime {
 	/**
 	 * 判断 public 工具名当前是否启用。
 	 *
-	 * 两类工具共用同一套 `McpSelection`：`mcp__<server>__<tool>` 按解析出的 server/tool
-	 * 判定；插件工具按伪 server `plugin:<组名>` 判定。全局排除的插件工具组优先于会话配置。
+	 * 两类工具分属两个子域：`mcp__<server>__<tool>` 按 `config.mcp` 判定；
+	 * 插件工具按 `config.pluginTools` 的组判定。全局排除的插件工具组优先于会话配置。
 	 *
 	 * @param config - 生效配置。
 	 * @param publicName - 宿主工具名。
@@ -1267,7 +1274,7 @@ export class SessionRuntime {
 		const group = pluginToolGroupOf(publicName);
 		if (group === undefined) return true;
 		if (disabledPluginToolSources.includes(group)) return false;
-		return isMcpToolEnabled(config.mcp, pluginToolServer(group), publicName);
+		return isPluginToolEnabled(config.pluginTools, group, publicName);
 	}
 
 	/** 被禁用工具的拒绝原因；未禁用返回 undefined。 */

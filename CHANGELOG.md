@@ -2,6 +2,16 @@
 
 ## 0.2.3 — 未发布
 
+### 重构（破坏性）：MCP 选择拆成「真实 server」与「插件工具组」两个子域，各自带显式 mode
+
+- **问题**：旧版 `mcp.servers` 一个字段同时装真实 MCP server 与插件工具伪 server `plugin:*`。勾选集合用「非空=白名单」隐式表达，导致：为插件工具保存一次白名单就会隐性排除所有真实 server；新接入的真实 server（例如项目里的 `laravel-boost`）只要不在旧白名单里就被判「本会话已禁用」，与会话能力面板里根本看不到它对不上。`tools.guard` 还把「未接入」和「已禁用」混成一句误导性报错。
+- **数据模型**：`mcp` 与新增的 `pluginTools` 各自拥有 `mode: 'all' | 'only'`、名单、`disabled` 与 `disabledTools`（`mcp` 另保留 `knownTools`）。`all` 模式名单恒为空、新项默认启用；`only` 模式只启用名单内条目，空名单=全部停用；`disabled` 在各自域内恒优先。插件工具组配置里存组名（不再带 `plugin:` 前缀），面板仍以伪 server 名展示。
+- **运行时**：`isMcpServerEnabled` 按 mode 判定；新增 `isPluginGroupEnabled` / `isPluginToolEnabled`；`catalog.mcp` 的插件条目按 `pluginTools` 判定，真实 server 按 `mcp` 判定；`tools.restrict` 的 deny 名单与 `tools.guard` 的文案保持不变，但「未接入」的 server 不再被 guard 拦截，交给宿主报 `unavailable`。
+- **客户端**：能力方案编辑器与会话面板各加两个模式选择（真实 MCP / 插件工具组）；草稿的 dirty 拆成 `mcp` 与 `pluginTools`；保存按模式生成名单（`all` 下取消勾选写 `disabled`，`only` 下写名单）。
+- **兼容性**：**破坏性变更，不提供迁移**。旧版 `plans/*.json` 与 `layers/*.json` 缺少 `mode`/`pluginTools`，会被存储校验拒绝（方案列表跳过并告警、按 id 读取报不存在）。升级前请清空 `$DSH_HOME/prompt-scope/plans/`、`layers/`（或从旧版导出后重建）——旧数据里「真实 server 被插件白名单隐性关闭」的意图本来就无法可靠还原，不再为此写兼容代码。
+- **文档**：`docs/design.md` 与 `docs/requirements.md` 同步新模型与语义；`docs/alignment-plan.md` 保留为历史记录。
+- **验证**：`pnpm typecheck`、`pnpm test`（306 项）、`pnpm test:client`、`pnpm build` 通过；隔离 profile 的真机验收 `node scripts/acceptance/run.mjs --profile pscope-verify --fresh --cleanup` 37 项 PASS / 0 FAIL（含 MCP 全关、能力方案 CRUD、真实装配与会话 API）。
+
 ### 文档：同步 docs 目录的插件工具与 MCP 说明
 
 - **背景**：前两次提交（插件工具页签、插件工具按插件归并成卡）只更新了 README 与 CHANGELOG，docs 目录没有跟上，需求书与设计文档里查不到插件工具这条链路。

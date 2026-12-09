@@ -63,7 +63,8 @@ const PLAN_A = {
 	description: "",
 	promptId: null,
 	skills: { enabled: ["skill-x"], disabled: [] },
-	mcp: { servers: ["server-a"], disabledTools: {} },
+	mcp: { mode: "only", servers: ["server-a"], disabled: [], disabledTools: {} },
+	pluginTools: { mode: "all", groups: [], disabled: [], disabledTools: {} },
 	createdAt: "",
 	updatedAt: "",
 };
@@ -221,7 +222,7 @@ test("启动迁移：幂等，已有快照的层跳过", () => {
 	const store = fakeStore([
 		{ scope: "session", key: "done", planId: null, overrides: {}, snapshot: {
 			promptId: null, promptAppend: "kept", skills: { enabled: [], disabled: [] },
-			mcp: { servers: [], disabledTools: {} }, agentsMd: { disabled: [] },
+			mcp: { mode: "all", servers: [], disabled: [], disabledTools: {} }, pluginTools: { mode: "all", groups: [], disabled: [], disabledTools: {} }, agentsMd: { disabled: [] },
 		}, updatedAt: "" },
 	]);
 	const runtime = fakeRuntime(store, warnings);
@@ -291,7 +292,8 @@ test("写盘契约：内部字段必须能穿过校验器落盘（真实校验�
 			promptId: null,
 			promptAppend: "",
 			skills: { enabled: [], disabled: [] },
-			mcp: { servers: [], disabledTools: {} },
+			mcp: { mode: "all", servers: [], disabled: [], disabledTools: {} },
+			pluginTools: { mode: "all", groups: [], disabled: [], disabledTools: {} },
 			agentsMd: { disabled: [] },
 		},
 		frozenAt: "2026-01-01T00:00:00.000Z",
@@ -312,7 +314,7 @@ test("写盘契约：用户侧既不能建会话层，也不能注入 snapshot",
 	assert.throws(
 		() => validateLayerSetInput({
 			scope: "global", key: "global", planId: null,
-			snapshot: { promptId: null, promptAppend: "", skills: { enabled: [], disabled: [] }, mcp: { servers: [], disabledTools: {} }, agentsMd: { disabled: [] } },
+			snapshot: { promptId: null, promptAppend: "", skills: { enabled: [], disabled: [] }, mcp: { mode: "all", servers: [], disabled: [], disabledTools: {} }, pluginTools: { mode: "all", groups: [], disabled: [], disabledTools: {} }, agentsMd: { disabled: [] } },
 		}),
 		/snapshot/,
 		"用户侧不得注入派生数据",
@@ -421,7 +423,7 @@ test("冻结是真实状态变化，仍应刷新 updatedAt（不与迁移混为�
 
 test("快照往返：mcp 可选字段不得在转换中丢失", () => {
 	// 回归：snapshotOf 与 snapshotToEffective 曾各维护一份字段拷贝，
-	// mcp 有 4 个字段（servers/disabled/disabledTools/knownTools），漏一个就是静默丢数据。
+	// mcp 有 5 个字段（mode/servers/disabled/disabledTools/knownTools），pluginTools 另有 4 个，漏一个就是静默丢数据。
 	const store = fakeStore([
 		{ scope: "global", key: "global", planId: "plan-a", overrides: {}, updatedAt: "" },
 	]);

@@ -318,13 +318,13 @@ test("session.state: 冻结与会话活性无关，不存活时也返回 frozen"
  * 这些方法只服务于 `mcpCatalog`，加在这个用例里而不是全局桩件上，避免其它 op 测试
  * 被无关字段干扰。
  */
-function stubMcpRuntime({ names, excluded = [], mcp, sections = [] }) {
+function stubMcpRuntime({ names, excluded = [], mcp, pluginTools = { mode: "all", groups: [], disabled: [], disabledTools: {} }, sections = [] }) {
 	const runtime = fakeRuntime([fakeAgent("session-mcp")], ["session-mcp"]);
 	runtime.disabledPluginToolSources = () => excluded;
 	runtime.mcpToolNames = () => names;
 	runtime.mcpToolDefinitions = () => names.map((name) => ({ name }));
 	runtime.isPtcSession = () => false;
-	runtime.isServerEnabled = (effective, server) => !(effective.mcp.disabled ?? []).includes(server);
+	runtime.isServerEnabled = (effective, server) => !effective.mcp.disabled.includes(server);
 	runtime.effective = (agent) => ({
 		cwd: agent.session.header.cwd,
 		prompt: undefined,
@@ -333,6 +333,7 @@ function stubMcpRuntime({ names, excluded = [], mcp, sections = [] }) {
 			promptAppend: "",
 			skills: { enabled: [], disabled: [] },
 			mcp,
+			pluginTools,
 			agentsMd: { disabled: [] },
 			sources: { planId: null, sessionLayer: true, workspaceLayer: false, globalLayer: false },
 		},
@@ -348,10 +349,12 @@ test("catalog.mcp: 非 mcp__ 工具自动按首段聚成伪 server，停用态�
 	const names = ["mcp__github__list_issues", "mcp_connector_tool_search", "mcp_connector_status", "read_file"];
 	const runtime = stubMcpRuntime({
 		names,
-		mcp: {
-			servers: [],
-			disabled: ["plugin:mcp_connector"],
-			disabledTools: { "plugin:mcp_connector": ["mcp_connector_status"] },
+		mcp: { mode: "all", servers: [], disabled: [], disabledTools: {} },
+		pluginTools: {
+			mode: "all",
+			groups: [],
+			disabled: ["mcp_connector"],
+			disabledTools: { mcp_connector: ["mcp_connector_status"] },
 		},
 		sections: [{ name: "mcp:github" }],
 	});
@@ -380,7 +383,7 @@ test("catalog.mcp: 管理页返回已排除组并标为停用，会话面板不�
 	const runtime = stubMcpRuntime({
 		names,
 		excluded: ["mcp_connector"],
-		mcp: { servers: [], disabled: [], disabledTools: {} },
+		mcp: { mode: "all", servers: [], disabled: [], disabledTools: {} },
 	});
 
 	const admin = await setupOps(runtime)("catalog.mcp", {});
@@ -397,7 +400,7 @@ test("catalog.mcp: 管理页返回已排除组并标为停用，会话面板不�
 test("catalog.mcp: 会话视图带上按 Agent 注册的工具，并报告是否 PTC 根", async () => {
 	const runtime = stubMcpRuntime({
 		names: ["read_file"],
-		mcp: { servers: [], disabled: [], disabledTools: {} },
+		mcp: { mode: "all", servers: [], disabled: [], disabledTools: {} },
 	});
 	// 会话视图（父 scope ∪ agent scope）比 deny 名单用的父视图多出按 Agent 注册的工具。
 	runtime.mcpToolDefinitions = () => [{ name: "read_file" }, { name: "team_task_create" }];

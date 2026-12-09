@@ -225,11 +225,11 @@ export function apply(ctx) {
 				};
 			};
 			result.mcpDefault = await mcpView();
-			writeLayerA({ ...layerA.overrides, mcp: { servers: ["fake"], disabledTools: { fake: ["alpha"] } } });
+			writeLayerA({ ...layerA.overrides, mcp: { mode: "only", servers: ["fake"], disabled: [], disabledTools: { fake: ["alpha"] } } });
 			result.mcpServerFiltered = await mcpView();
-			writeLayerA({ ...layerA.overrides, mcp: { servers: ["__none__"] } });
+			writeLayerA({ ...layerA.overrides, mcp: { mode: "only", servers: ["__none__"], disabled: [], disabledTools: {} } });
 			result.mcpAllOff = await mcpView();
-			writeLayerA({ ...layerA.overrides, mcp: { servers: [], knownTools: { fake: [], other: [] } } });
+			writeLayerA({ ...layerA.overrides, mcp: { mode: "all", servers: [], disabled: [], knownTools: { fake: [], other: [] } } });
 			result.mcpKnownEmpty = await mcpView();
 			writeLayerA(layerA.overrides);
 
