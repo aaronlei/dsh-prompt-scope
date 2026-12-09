@@ -43,6 +43,8 @@ function fakeRuntime(scopes, warnings) {
 		effectiveOverrides: new Map(scopes.map(([agent]) => [agent, [{ config: {}, cwd: "/tmp" }]])),
 		recycling: new Set(),
 		liveAgents: () => [],
+		// 项目 MCP 的回收在 dispose 里也会执行；测试不关心挂载，给一个空实现。
+		projectMcp: { disposeAgent: async () => {} },
 	};
 	runtime.recycle = SessionRuntime.prototype.recycle;
 	runtime.dispose = SessionRuntime.prototype.dispose;

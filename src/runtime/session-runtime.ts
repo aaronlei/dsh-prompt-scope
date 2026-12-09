@@ -40,6 +40,7 @@ import type {} from "@deepseek-ai/dsh-tools";
 import type { Config } from "../config.ts";
 import { pluginToolGroupOf } from "../plugin-tools.ts";
 import { isMcpServerEnabled, isMcpToolEnabled, isPluginToolEnabled, isSkillEnabled, mergeEffective } from "./merge.ts";
+import { ProjectMcpRuntime } from "./project-mcp-runtime.ts";
 import {
 	filterMcpResourceSection,
 	MCP_RESOURCE_SECTION,
@@ -414,6 +415,8 @@ const EMPTY_SNAPSHOT: LayerSnapshot = snapshotOf({
  */
 export class SessionRuntime {
 	private readonly deps: SessionRuntimeDeps;
+	/** 项目 `.mcp.json` 的会话级发现与挂载。 */
+	readonly projectMcp: ProjectMcpRuntime;
 	private readonly bindings = new Map<Agent, AgentBinding>();
 	private readonly pending = new Map<string, PendingSelection>();
 	/** 保存前预览的临时配置栈：仅装配期间存在，不写存储；支持同一会话并发预览。 */
@@ -443,6 +446,12 @@ export class SessionRuntime {
 
 	constructor(deps: SessionRuntimeDeps) {
 		this.deps = deps;
+		this.projectMcp = new ProjectMcpRuntime({
+			store: deps.store,
+			logger: deps.logger,
+			cwdOf: (agent) => this.cwdOf(agent),
+			toolDefinitions: (agent) => this.mcpToolDefinitions(agent),
+		});
 	}
 
 	/** 开始监听 Agent 生命周期；随插件卸载自动撤销。 */
@@ -759,10 +768,12 @@ export class SessionRuntime {
 	 * 无论成败都要清空索引，并等待 `detach` 留下的在途回收结束。
 	 */
 	async dispose(): Promise<void> {
+		const agents = [...this.bindings.keys()];
 		const scopes = [...this.bindings.values()].map((binding) => binding.scope);
 		this.bindings.clear();
 		this.effectiveOverrides.clear();
 		const results = await Promise.allSettled([
+			...agents.map((agent) => this.projectMcp.disposeAgent(agent)),
 			...scopes.map(async (scope) => scope.dispose()),
 			...this.recycling,
 		]);
@@ -1954,6 +1965,8 @@ export class SessionRuntime {
 			// 历史会话补判：`agent/pre-step` 只在产生新消息时触发，插件上线前就聊过很多轮的
 			// 会话不会走到那段逻辑，否则它们要等下一次发言才被冻结，期间界面允许编辑。
 			if (!subagent) this.freezeIfStarted(agent);
+			// 项目 .mcp.json：只在顶层会话按开关 + 信任后台连接；子代理不继承项目 MCP。
+			if (!subagent) this.projectMcp.autoConnect(agent);
 		}
 		catch (error) {
 			this.deps.logger.warn(`[prompt-scope] 接管会话 ${String(agent.id)} 失败：${errorMessage(error)}`);
@@ -1967,6 +1980,9 @@ export class SessionRuntime {
 		const binding = this.bindings.get(agent);
 		if (binding === undefined) return;
 		this.bindings.delete(agent);
+		// 项目 MCP 的 mcp-client 实例挂在 agent.ctx 上，会随 Agent 销毁自动卸载；
+		// 这里只清理本运行时的内存表与在途连接。
+		void this.projectMcp.disposeAgent(agent);
 		this.recycle(binding.scope);
 	}
 
@@ -2112,6 +2128,9 @@ export class SessionRuntime {
 			// 放在 next() 之前——即使用户消息随后被取消，也已经「开始对话」了，
 			// 之后改配置同样会导致缓存失效，因此冻结时机取更早的一侧。
 			if (payload.messages.length > 0) this.freeze(agent);
+			// 项目 MCP 自动连接在接管时启动；首轮请求前等它就绪（超时放行），
+			// 否则这一轮的工具 schema 里没有刚发现的项目 server 工具。
+			await this.projectMcp.awaitPending(agent);
 			const decision = await next();
 			try {
 				return await this.injectExtraInstructions(agent, this.filterInstructionMessages(agent, decision));

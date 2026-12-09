@@ -11,7 +11,7 @@ import { isAbsolute, resolve, sep } from "node:path";
 import type { PromptMode } from "../config.ts";
 import { placementFromLegacyMode, type PersonaAction, type PromptPlacement } from "../placement.ts";
 import { isPlainObject, workspaceKey } from "../shared.ts";
-import type { LayerSnapshot, McpSelection, Overrides, PlanInput, PluginToolsSelection, PromptInput, PromptPatch, Scope, ScopeLayerInput, SelectionMode, SkillSelection, SkillSettingsInput, TrashKind } from "./types.ts";
+import type { LayerSnapshot, McpSelection, Overrides, PlanInput, PluginToolsSelection, ProjectMcpSettings, ProjectMcpTrust, PromptInput, PromptPatch, Scope, ScopeLayerInput, SelectionMode, SkillSelection, SkillSettingsInput, TrashKind } from "./types.ts";
 
 /** 错误码：路由层据此决定 HTTP 状态与响应体。 */
 export type StoreErrorCode = "bad-request" | "not-found" | "conflict" | "locked";
@@ -608,7 +608,17 @@ const SKILL_SETTINGS_LIMITS = {
 	sources: 64,
 	/** 排除的插件工具组个数。 */
 	toolSources: 64,
+	/** 项目 MCP 信任记录的项目数上限。 */
+	projectMcpProjects: 50,
+	/** 单个项目信任的 server 数上限。 */
+	projectMcpServers: 50,
 } as const;
+
+/** 项目 MCP 的 server 名与 mcp-client 的命名空间一致。 */
+const PROJECT_MCP_SERVER_NAME = /^[A-Za-z0-9_-]{1,32}$/;
+
+/** 文件内容 sha256。 */
+const SHA256 = /^[0-9a-f]{64}$/;
 
 /** 路径列表的校验规则。 */
 interface PathListRule {
@@ -670,7 +680,7 @@ export function validateSkillSettingsInput(value: unknown): Partial<SkillSetting
 	// `openaiSkills` 是已废弃字段：旧客户端仍可能传，接受但忽略，不参与生效计算。
 	assertKnownKeys(
 		record,
-		["openaiSkills", "skillRoots", "agentsRoots", "disabledSkillSources", "disabledPluginToolSources"],
+		["openaiSkills", "skillRoots", "agentsRoots", "disabledSkillSources", "disabledPluginToolSources", "projectMcp"],
 		"技能来源设置",
 	);
 	if (record.openaiSkills !== undefined && typeof record.openaiSkills !== "boolean") {
@@ -721,6 +731,57 @@ export function validateSkillSettingsInput(value: unknown): Partial<SkillSetting
 			sources.push(item);
 		}
 		result.disabledPluginToolSources = sources;
+	}
+	if (record.projectMcp !== undefined) result.projectMcp = validateProjectMcpSettings(record.projectMcp);
+	return result;
+}
+
+/**
+ * 校验项目 MCP 设置（部分更新）。
+ *
+ * 信任记录里的 `root` 只要求绝对路径，不要求目录仍存在：项目可能被删除或移动，
+ * 记录本身不应因此让整份设置保存失败。
+ */
+export function validateProjectMcpSettings(value: unknown): Partial<ProjectMcpSettings> {
+	const record = assertRecord(value, "projectMcp");
+	assertKnownKeys(record, ["enabled", "trusted"], "projectMcp");
+	const result: Partial<ProjectMcpSettings> = {};
+	if (record.enabled !== undefined) result.enabled = assertBoolean(record.enabled, "projectMcp.enabled");
+	if (record.trusted !== undefined) {
+		if (!Array.isArray(record.trusted)) throw badRequest("projectMcp.trusted 必须是数组");
+		if (record.trusted.length > SKILL_SETTINGS_LIMITS.projectMcpProjects) {
+			throw badRequest(`projectMcp.trusted 最多 ${String(SKILL_SETTINGS_LIMITS.projectMcpProjects)} 项`);
+		}
+		const trusted: ProjectMcpTrust[] = [];
+		const seen = new Set<string>();
+		for (const item of record.trusted) {
+			const entry = assertRecord(item, "projectMcp.trusted 条目");
+			assertKnownKeys(entry, ["root", "fileHash", "servers"], "projectMcp.trusted 条目");
+			const root = assertText(entry.root, "projectMcp.trusted.root", { max: 4096, min: 1 });
+			if (!isAbsolute(root)) throw badRequest(`projectMcp.trusted.root 必须是绝对路径：${root}`);
+			const fileHash = assertText(entry.fileHash, "projectMcp.trusted.fileHash", { max: 64, min: 64 });
+			if (!SHA256.test(fileHash)) throw badRequest("projectMcp.trusted.fileHash 必须是 sha256 小写十六进制");
+			const rawServers = entry.servers;
+			if (!Array.isArray(rawServers)) throw badRequest("projectMcp.trusted.servers 必须是字符串数组");
+			if (rawServers.length > SKILL_SETTINGS_LIMITS.projectMcpServers) {
+				throw badRequest(`projectMcp.trusted.servers 最多 ${String(SKILL_SETTINGS_LIMITS.projectMcpServers)} 项`);
+			}
+			const servers: string[] = [];
+			const seenServers = new Set<string>();
+			for (const server of rawServers) {
+				if (typeof server !== "string" || !PROJECT_MCP_SERVER_NAME.test(server)) {
+					throw badRequest(`projectMcp.trusted.servers 含非法 server 名：${String(server)}`);
+				}
+				if (seenServers.has(server)) continue;
+				seenServers.add(server);
+				servers.push(server);
+			}
+			const key = `${root}\u0000${fileHash}`;
+			if (seen.has(key)) continue;
+			seen.add(key);
+			trusted.push({ root, fileHash, servers });
+		}
+		result.trusted = trusted;
 	}
 	return result;
 }

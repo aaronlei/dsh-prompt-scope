@@ -443,6 +443,49 @@ export interface InstructionSourceInfo {
 	unresolved?: string;
 }
 
+/** 一个已确认的项目 MCP 信任记录。 */
+export interface ProjectMcpTrustInfo {
+	/** 项目根（`.mcp.json` 所在目录）。 */
+	root: string;
+	/** 确认时的文件内容 hash。 */
+	fileHash: string;
+	/** 该项目允许自动连接的 server 名。 */
+	servers: string[];
+}
+
+/** 项目 `.mcp.json` 自动发现设置。 */
+export interface ProjectMcpSettingsInfo {
+	enabled: boolean;
+	trusted: ProjectMcpTrustInfo[];
+}
+
+/** 会话面板：一个项目 MCP 发现项。 */
+export interface ProjectMcpViewItem {
+	name: string;
+	transport: "stdio" | "streamable-http";
+	/** 展示用目标：stdio 命令 + 参数，或 HTTP URL。 */
+	target: string;
+	status: "pending" | "connected" | "failed" | "unsupported" | "conflict";
+	reason?: string;
+	/** 已连接时的工具数。 */
+	toolCount?: number;
+	/** 当前文件是否已被信任（下次会话自动连接）。 */
+	trusted: boolean;
+}
+
+/** `mcp.discovery` 返回的会话视图。 */
+export interface ProjectMcpDiscovery {
+	enabled: boolean;
+	cwd: string;
+	file?: string;
+	root?: string;
+	fileHash?: string;
+	trusted: boolean;
+	pending: boolean;
+	items: ProjectMcpViewItem[];
+	error?: string;
+}
+
 /** 用户级技能来源设置值。 */
 export interface SkillSettingsValues {
 	/** 用户追加的技能根。 */
@@ -453,6 +496,8 @@ export interface SkillSettingsValues {
 	disabledSkillSources: string[];
 	/** 全局排除的插件工具组（如 `mcp_connector`、`read`）。 */
 	disabledPluginToolSources: string[];
+	/** 项目 MCP 自动发现设置；旧版 Host 可能没有该字段。 */
+	projectMcp?: ProjectMcpSettingsInfo;
 }
 
 /** `settings.get` 返回。 */

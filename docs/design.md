@@ -161,6 +161,10 @@ interface SkillSettings {
   agentsRoots: string[]        // 追加的指令文件目录（读取顶层 AGENTS.md / CLAUDE.md）
   disabledSkillSources: string[] // 覆盖 config.disabledSkillSources
   disabledPluginToolSources: string[] // 全局排除的插件工具组（插件工具页勾选排除的组）
+  projectMcp: {              // 项目 .mcp.json 发现设置（默认关闭）
+    enabled: boolean
+    trusted: { root: string; fileHash: string; servers: string[] }[]
+  }
   updatedAt: string
 }
 ```
@@ -215,7 +219,7 @@ $DSH_HOME/prompt-scope/          # config.storageDir 可覆盖，必须绝对路
   layers/<scope>-<key>.json      # global-global.json / workspace-<hash>.json / session-<id>.json
   trash/<kind>-<id>-<ts>.json    # 软删除对象快照
   backups/<path-hash>/<ts>.json  # 每文件最近 maxBackups 份
-  settings.json                  # 来源设置（skillRoots / agentsRoots / disabledSkillSources / disabledPluginToolSources）
+  settings.json                  # 来源设置（skillRoots / agentsRoots / disabledSkillSources / disabledPluginToolSources / projectMcp）
   state.json                     # 数据 schema 版本标记（schemaVersion、updatedAt）
 ```
 
@@ -434,6 +438,50 @@ MCP server 发现：从装配 sections `mcp:<server>` ∪ 当前工具名 `mcp__
 
 技能目录：`ctx.skills.snapshot({ cwd, scope: scopeParentOf(agent) })` 返回
 name/description/source/provider/path（父 scope 覆盖 global + 预设层，且不含本插件的 mask provider）。
+
+### 4.3 项目 `.mcp.json` 的会话级发现与挂载
+
+DSH 的 MCP 连接由 `@deepseek-ai/dsh-mcp-client` 提供：每个插件实例连接一个 server，工具以
+`mcp__<serverName>__<raw>` 注册在所属 Cordis scope。ACP 路径的 `mountAcpMcpServers()` 在
+Agent scope（`agentCtx.plugin(McpClient, config)`）上挂载，因此本插件复用同一条受支持路径，
+不改 DSH 本体、不改全局安装包。
+
+**数据契约**：
+
+- `settings.json` 新增 `projectMcp: { enabled, trusted: [{ root, fileHash, servers[] }] }`；
+  `enabled` 默认 false；`trusted` 按「`.mcp.json` 所在目录 + 文件内容 sha256」记录允许自动连接的
+  server 名。旧文件缺失该字段按关闭处理。
+- 发现结果只存在于运行时（文件、hash、解析项、连接状态），不写数据目录。
+- `.mcp.json` 只读 `mcpServers` 对象：stdio（`command`/`args`/`env`/`cwd`）与
+  streamable-http（`url`/静态 `headers`）。`sse`、OAuth、`${...}` 变量/凭据展开标记为不支持；
+  名称必须匹配 mcp-client 的 `[A-Za-z0-9_-]{1,32}`。
+
+**运行时**：
+
+- 从会话 cwd 向上找最近的 `.mcp.json`，遇到 `.git` 或文件系统根停止；文件超过 256KB 跳过。
+- 接管（`agent/created` / 启动补绑）时，若开关打开且当前文件 hash 命中信任记录，`autoConnect()`
+  在后台逐个 `agent.ctx.plugin(McpClient, config)`；首轮 `agent/pre-step` 等待连接完成
+  （15s 超时放行，失败记录并在面板展示）。手动连接走 `mcp.discovery.connect`，等待同一 fiber。
+- 挂载点是 `agent.ctx`（Agent scope），随 Agent 销毁自动卸载；`disconnect` 显式 dispose，
+  会话回收与插件卸载清理内存表。
+- 与宿主已注册的同名 server（工具视图里已有 `mcp__<name>__*`）标记 conflict 并跳过，避免近层
+  遮蔽后无法判断工具来源。子代理不继承项目 MCP（只在顶层会话自动连接）。
+- 项目 server 挂载后与普通 MCP server 一样参与会话级 `mcp` 名单过滤（默认 `all` 可见）。
+
+**安全边界**（对应待办 11 的验收口径）：
+
+- 默认关；开关只表示「允许发现」，发现本身不执行任何命令。
+- 首次连接必须在会话面板显式点击；连接成功才写入信任记录，之后同一项目文件未变化才自动连接。
+- 文件内容变化（hash 变化）使旧信任立即失效，需重新确认；撤销信任可删除记录，不强制断开当前会话。
+- 不静默执行项目里的本地命令；OAuth 与凭据引用不在本功能范围内，遇到即标记不支持并提示改用官方
+  连接器。
+
+**op**：`mcp.discovery`（只读视图）、`mcp.discovery.connect`、`mcp.discovery.disconnect`、
+`mcp.discovery.forget`（撤销项目信任）；管理页开关走 `settings.save({ projectMcp: { enabled } })`。
+
+**客户端**：管理页「MCP」有开关、说明与信任项目列表（可撤销）；会话面板新增「项目 `.mcp.json`」
+区，展示来源文件、每个 server 的 transport/目标/状态（待连接、已连接、连接失败、不支持、冲突）
+与工具数，提供连接、断开、刷新、撤销项目信任。会话冻结不影响连接管理。
 
 ## 5. HTTP API
 
@@ -655,6 +703,7 @@ UI 只用 baseline 的 `react` 与原生 HTML 元素（不引入 `@deepseek-ai/d
 |---|---|
 | `src/index.ts`、`src/config.ts`、`src/http.ts`、`src/storage.ts` | 插件装配、配置校验、管理路由分发与数据目录 |
 | `src/runtime/**` | SessionRuntime（Agent 接管：agent scope 注册、提示词/技能/MCP 过滤；活性取自宿主注册表）、op 注册、技能来源表（`host-roots.ts`）与指令来源表（`instruction-roots.ts`）、补充发现、装配预览、插件工具来源推导（`plugin-inventory.ts`）与工具视图补齐（`tool-view.ts`） |
+| `src/runtime/project-mcp.ts`、`src/runtime/project-mcp-runtime.ts` | 项目 `.mcp.json` 的纯函数解析/映射（stdio、streamable-http 静态 header、不支持项识别）与 Agent scope 级挂载（信任、自动连接、首轮等待、断开/回收） |
 | `src/plugin-tools.ts` | 插件工具的命名规则：工具名 → 工具小组 → 伪 server `plugin:<组名>`（纯函数，store 校验与运行时采集共用） |
 | `src/store/**`、`src/ops/**` | 数据模型与校验、文件存储、数据 schema 版本检测（`store/schema.ts`）、CRUD op |
 | `src/client/**` | Web Client 槽位与组件、locale、样式、会话草稿推导、技能分组、插件工具分组（`plugin-groups.ts`） |

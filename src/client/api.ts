@@ -8,7 +8,7 @@
  * @module dsh-prompt-scope/client/api
  */
 import { API_URL } from "./consts.ts";
-import type { AgentSession, AgentsFileInfo, EffectiveConfig, InstructionPreviewResult, LayerSetInput, McpCatalogInfo, OverviewInfo, PingInfo, Plan, PlanSaveInput, PluginToolsInfo, PreparedSelection, PreviewResult, PromptCreateInput, PromptPatch, PromptProfile, ScopeKind, ScopeLayer, SessionSetInput, SessionStateResult, SkillCatalogInfo, SkillSourcesInfo, SkillSourcesSaveInput, SkillSourcesSaveResult, TrashEntry } from "./types.ts";
+import type { AgentSession, AgentsFileInfo, EffectiveConfig, InstructionPreviewResult, LayerSetInput, McpCatalogInfo, OverviewInfo, PingInfo, Plan, PlanSaveInput, PluginToolsInfo, PreparedSelection, PreviewResult, ProjectMcpDiscovery, PromptCreateInput, PromptPatch, PromptProfile, ScopeKind, ScopeLayer, SessionSetInput, SessionStateResult, SkillCatalogInfo, SkillSourcesInfo, SkillSourcesSaveInput, SkillSourcesSaveResult, TrashEntry } from "./types.ts";
 
 /** 统一失败结构。 */
 export interface ApiFailure {
@@ -255,6 +255,26 @@ export const settings = {
 	},
 	save(input: SkillSourcesSaveInput): Promise<ApiResult<SkillSourcesSaveResult>> {
 		return postOp("settings.save", { ...input });
+	},
+};
+
+/** 项目 `.mcp.json`：发现与显式连接（管理页开关走 settings.save）。 */
+export const projectMcp = {
+	/** 按会话 cwd 返回发现结果与连接状态；不执行任何命令。 */
+	discovery(sessionId: string): Promise<ApiResult<{ discovery: ProjectMcpDiscovery }>> {
+		return postOp("mcp.discovery", { sessionId });
+	},
+	/** 显式连接选中的 server；成功后写入项目信任记录。 */
+	connect(sessionId: string, names: string[]): Promise<ApiResult<{ discovery: ProjectMcpDiscovery }>> {
+		return postOp("mcp.discovery.connect", { sessionId, names });
+	},
+	/** 断开当前会话的 server（保留项目信任）。 */
+	disconnect(sessionId: string, names: string[]): Promise<ApiResult<{ discovery: ProjectMcpDiscovery }>> {
+		return postOp("mcp.discovery.disconnect", { sessionId, names });
+	},
+	/** 撤销当前项目的信任（不强制断开当前会话）。 */
+	forget(sessionId: string): Promise<ApiResult<{ discovery: ProjectMcpDiscovery }>> {
+		return postOp("mcp.discovery.forget", { sessionId });
 	},
 };
 

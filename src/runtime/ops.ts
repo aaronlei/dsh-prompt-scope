@@ -404,6 +404,42 @@ export function registerRuntimeOps(registry: OpRegistry, deps: RuntimeOpDeps): v
 		return { servers, ptc: agent !== undefined && runtime.isPtcSession(agent) };
 	});
 
+	// 项目 .mcp.json：发现只读，连接/断开是显式用户操作；管理页开关走 settings.save。
+	registry.register("mcp.discovery", (args) => {
+		const sessionId = readSessionId(args);
+		const agent = runtime.liveAgentOf(sessionId);
+		if (agent === undefined) throw new OpError("not-active", `会话不在运行中：${sessionId}`);
+		return { discovery: runtime.projectMcp.view(agent) };
+	});
+
+	registry.register("mcp.discovery.connect", async (args) => {
+		assertWritable();
+		const sessionId = readSessionId(args);
+		const agent = runtime.liveAgentOf(sessionId);
+		if (agent === undefined) throw new OpError("not-active", `会话不在运行中：${sessionId}`);
+		const names = readStringArray(args.names, "names", 50, 32);
+		if (names.length === 0) throw new OpError("bad-request", "names 不能为空");
+		return { discovery: await runtime.projectMcp.connect(agent, names) };
+	});
+
+	registry.register("mcp.discovery.disconnect", async (args) => {
+		assertWritable();
+		const sessionId = readSessionId(args);
+		const agent = runtime.liveAgentOf(sessionId);
+		if (agent === undefined) throw new OpError("not-active", `会话不在运行中：${sessionId}`);
+		const names = readStringArray(args.names, "names", 50, 32);
+		if (names.length === 0) throw new OpError("bad-request", "names 不能为空");
+		return { discovery: await runtime.projectMcp.disconnect(agent, names) };
+	});
+
+	registry.register("mcp.discovery.forget", (args) => {
+		assertWritable();
+		const sessionId = readSessionId(args);
+		const agent = runtime.liveAgentOf(sessionId);
+		if (agent === undefined) throw new OpError("not-active", `会话不在运行中：${sessionId}`);
+		return { discovery: runtime.projectMcp.forgetProject(agent) };
+	});
+
 	registry.register("catalog.agents", async (args) => {
 		const sessionId = readString(args, "sessionId", { max: 200 });
 		const agent = sessionId === undefined ? undefined : runtime.liveAgentOf(sessionId);

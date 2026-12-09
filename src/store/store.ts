@@ -17,6 +17,7 @@ import { cloneToolMap } from "./merge.ts";
 import type {
 	Plan,
 	PlanInput,
+	ProjectMcpSettings,
 	PromptInput,
 	PromptPatch,
 	PromptProfile,
@@ -177,6 +178,18 @@ function isSkillSettings(value: unknown): value is SkillSettings {
 	if (value.agentsRoots !== undefined && !isStringArray(value.agentsRoots)) return false;
 	// `disabledPluginToolSources` 同上：旧文件没有该字段时按空列表处理。
 	if (value.disabledPluginToolSources !== undefined && !isStringArray(value.disabledPluginToolSources)) return false;
+	// `projectMcp` 是后加字段：旧文件缺失合法；存在时只做宽松形态校验。
+	if (value.projectMcp !== undefined) {
+		if (!isPlainObject(value.projectMcp)) return false;
+		if (value.projectMcp.enabled !== undefined && typeof value.projectMcp.enabled !== "boolean") return false;
+		if (value.projectMcp.trusted !== undefined) {
+			if (!Array.isArray(value.projectMcp.trusted)) return false;
+			for (const entry of value.projectMcp.trusted) {
+				if (!isPlainObject(entry)) return false;
+				if (typeof entry.root !== "string" || typeof entry.fileHash !== "string" || !isStringArray(entry.servers)) return false;
+			}
+		}
+	}
 	return isStringArray(value.skillRoots)
 		&& isStringArray(value.disabledSkillSources)
 		&& typeof value.updatedAt === "string";
@@ -770,6 +783,11 @@ export class PromptScopeStore {
 			agentsRoots: raw.agentsRoots ?? [],
 			disabledSkillSources: raw.disabledSkillSources,
 			disabledPluginToolSources: raw.disabledPluginToolSources ?? [],
+			// 旧文件缺少 projectMcp 时按关闭 + 无信任处理。
+			projectMcp: {
+				enabled: (raw as { projectMcp?: Partial<ProjectMcpSettings> }).projectMcp?.enabled ?? false,
+				trusted: [...((raw as { projectMcp?: Partial<ProjectMcpSettings> }).projectMcp?.trusted ?? [])],
+			},
 			updatedAt: raw.updatedAt,
 		};
 	}
@@ -789,6 +807,11 @@ export class PromptScopeStore {
 			agentsRoots: clean.agentsRoots ?? previous?.agentsRoots ?? [],
 			disabledSkillSources: clean.disabledSkillSources ?? previous?.disabledSkillSources ?? [],
 			disabledPluginToolSources: clean.disabledPluginToolSources ?? previous?.disabledPluginToolSources ?? [],
+			projectMcp: {
+				enabled: clean.projectMcp?.enabled ?? previous?.projectMcp.enabled ?? false,
+				// 信任记录整体替换：调用方提交完整列表，避免增量合并出现竞态。
+				trusted: clean.projectMcp?.trusted ?? previous?.projectMcp.trusted ?? [],
+			},
 			updatedAt: nowIso(),
 		};
 		this.writeJson(this.settingsFile(), item);

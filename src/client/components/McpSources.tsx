@@ -9,21 +9,72 @@
  */
 import { useCallback } from "react";
 import type { ReactNode } from "react";
-import { catalog } from "../api.ts";
-import type { McpCatalogInfo, Translate } from "../types.ts";
-import { Badge, Button, EmptyState, ErrorNotice, Icon, Loading, TabPage, failureText, useAsync } from "./shared.tsx";
+import { catalog, settings as settingsApi } from "../api.ts";
+import type { McpCatalogInfo, ProjectMcpSettingsInfo, Translate } from "../types.ts";
+import {
+	Badge,
+	Button,
+	Checkbox,
+	EmptyState,
+	ErrorNotice,
+	Icon,
+	Loading,
+	TabPage,
+	Toast,
+	callApi,
+	failureText,
+	useAsync,
+	useLocked,
+	useToast,
+} from "./shared.tsx";
+
+/** MCP 页加载结果：server 目录 + 项目发现设置。 */
+interface McpPageData extends McpCatalogInfo {
+	projectMcp?: ProjectMcpSettingsInfo;
+	projectMcpError?: string;
+}
 
 /** MCP 页签。 */
 export function McpSources(props: { t: Translate }): ReactNode {
 	const { t } = props;
+	const locked = useLocked();
+	const [toast, showToast] = useToast();
 
-	const load = useCallback(async (): Promise<McpCatalogInfo> => {
-		const result = await catalog.mcp();
+	const load = useCallback(async (): Promise<McpPageData> => {
+		const [result, settingsResult] = await Promise.all([catalog.mcp(), settingsApi.skills()]);
 		if (!result.ok) throw new Error(failureText(result, t));
 		// 插件工具在独立页签管理，不混进 MCP 列表。
-		return { servers: result.servers.filter((server) => server.kind !== "plugin") };
+		return {
+			servers: result.servers.filter((server) => server.kind !== "plugin"),
+			...(settingsResult.ok
+				? { projectMcp: settingsResult.settings?.projectMcp ?? { enabled: false, trusted: [] } }
+				: { projectMcpError: failureText(settingsResult, t) }),
+		};
 	}, [t]);
 	const state = useAsync(load, [load]);
+
+	/** 保存项目发现设置（部分更新；store 会保留未提交的字段）。 */
+	const saveProjectMcp = async (next: Partial<ProjectMcpSettingsInfo>): Promise<void> => {
+		const current = state.data?.projectMcp ?? { enabled: false, trusted: [] };
+		const result = await callApi(
+			settingsApi.save({
+				projectMcp: {
+					enabled: next.enabled ?? current.enabled,
+					trusted: next.trusted ?? current.trusted,
+				},
+			}),
+			(failure) => showToast(failureText(failure, t)),
+		);
+		if (result === undefined) return;
+		state.reload();
+		showToast(t("mcp.projectDiscoverySaved"));
+	};
+
+	/** 撤销一个项目的信任记录。 */
+	const revoke = (root: string): void => {
+		const trusted = (state.data?.projectMcp?.trusted ?? []).filter((entry) => entry.root !== root);
+		void saveProjectMcp({ trusted });
+	};
 
 	return (
 		<TabPage>
@@ -36,6 +87,48 @@ export function McpSources(props: { t: Translate }): ReactNode {
 			)}
 			{state.data === undefined ? null : (
 				<>
+					<div className="dps-panelSection">
+						<h3 className="dps-panelSectionTitle">
+							<span>
+								<span className="dps-sectionIcon"><Icon name="folder" size={15} /></span>
+								{t("mcp.projectDiscovery")}
+							</span>
+						</h3>
+						<div className="dps-hint">{t("mcp.projectDiscoveryHint")}</div>
+						{state.data.projectMcpError === undefined ? null : <ErrorNotice message={state.data.projectMcpError} />}
+						{state.data.projectMcp === undefined ? null : (
+							<>
+								<Checkbox
+									checked={state.data.projectMcp.enabled}
+									disabled={locked}
+									label={t("mcp.projectDiscoveryEnabled")}
+									onChange={(checked) => void saveProjectMcp({ enabled: checked })}
+								/>
+								<div className="dps-hint">{t("mcp.projectDiscoveryTrustHint")}</div>
+								{state.data.projectMcp.trusted.length === 0 ? (
+									<div className="dps-hint">{t("mcp.projectDiscoveryNoTrust")}</div>
+								) : (
+									<div className="dps-list">
+										{state.data.projectMcp.trusted.map((entry) => (
+											<div key={`${entry.root}:${entry.fileHash}`} className="dps-listItem dps-listItemStack">
+												<div className="dps-listHeader">
+													<span className="dps-listName dps-mono" title={entry.root}>{entry.root}</span>
+													<Badge tone="default">
+														{t("mcp.projectDiscoveryServers", { count: entry.servers.length })}
+													</Badge>
+													<span className="dps-grow" />
+													<Button size="small" disabled={locked} onClick={() => revoke(entry.root)}>
+														{t("mcp.projectDiscoveryRevoke")}
+													</Button>
+												</div>
+												<div className="dps-hint dps-mono">{entry.servers.join(", ")}</div>
+											</div>
+										))}
+									</div>
+								)}
+							</>
+						)}
+					</div>
 					<div className="dps-panelSection">
 						<h3 className="dps-panelSectionTitle">
 							<span>
@@ -77,6 +170,7 @@ export function McpSources(props: { t: Translate }): ReactNode {
 					</div>
 				</>
 			)}
+			<Toast message={toast} />
 		</TabPage>
 	);
 }

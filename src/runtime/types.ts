@@ -11,7 +11,7 @@
 export type ScopeName = "global" | "workspace" | "session";
 
 import type { PromptPlacement } from "../placement.ts";
-import type { LayerSnapshot } from "../store/types.ts";
+import type { LayerSnapshot, ProjectMcpSettings } from "../store/types.ts";
 
 /** 提示词注入方式（四态；旧值 `replace` 加载时迁移为 `replace-both`；仅兼容保留）。 */
 export type PromptMode = "append" | "replace-prefix" | "replace-suffix" | "replace-both";
@@ -180,6 +180,8 @@ export interface SkillSettingsRecord {
 	disabledSkillSources: string[];
 	/** 全局排除的插件工具组；旧文件缺失时为空列表。 */
 	disabledPluginToolSources: string[];
+	/** 项目 MCP 自动发现设置；旧文件缺失按关闭处理。 */
+	projectMcp: ProjectMcpSettings;
 	updatedAt: string;
 }
 

@@ -13,7 +13,7 @@
  *
  * @module dsh-prompt-scope/client/session-draft
  */
-import type { AgentSession, AgentsFileInfo, EffectiveConfig, McpServerInfo, Overrides, Plan, PlanMcp, PlanPluginTools, PluginToolSourceInfo, PreparedSelection, PromptProfile, ScopeLayer, SelectionMode, SessionStateResult, SkillRootInfo, SkillSummary } from "./types.ts";
+import type { AgentSession, AgentsFileInfo, EffectiveConfig, McpServerInfo, Overrides, Plan, PlanMcp, PlanPluginTools, PluginToolSourceInfo, PreparedSelection, ProjectMcpDiscovery, PromptProfile, ScopeLayer, SelectionMode, SessionStateResult, SkillRootInfo, SkillSummary } from "./types.ts";
 import { pluginGroupOf } from "./plugin-groups.ts";
 
 /** 面板加载到的全部数据。 */
@@ -36,8 +36,11 @@ export interface PanelData {
 	 * 按插件归并成卡，不参与勾选与保存；取不到时缺省，面板退回一组一卡。
 	 */
 	pluginSources?: PluginToolSourceInfo[];
+	/** 项目 `.mcp.json` 发现结果；旧版 Host 无该 op 时缺省。 */
+	projectMcp?: ProjectMcpDiscovery;
 	skillsError?: string;
 	mcpError?: string;
+	projectMcpError?: string;
 	pendingError?: string;
 }
 

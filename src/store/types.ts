@@ -245,6 +245,24 @@ export interface PlanInput {
 	pluginTools?: PluginToolsSelection;
 }
 
+/** 一个已确认的项目 MCP 信任记录。 */
+export interface ProjectMcpTrust {
+	/** 项目根（`.mcp.json` 所在目录）绝对路径。 */
+	root: string;
+	/** 确认时的文件内容 sha256；文件变化后需要重新确认。 */
+	fileHash: string;
+	/** 该项目允许自动连接的 server 名。 */
+	servers: string[];
+}
+
+/** 项目 `.mcp.json` 自动发现设置。 */
+export interface ProjectMcpSettings {
+	/** 管理页开关：是否允许在会话中自动发现项目 MCP；默认 false。 */
+	enabled: boolean;
+	/** 用户确认过的项目；只有 root + fileHash 匹配才自动连接。 */
+	trusted: ProjectMcpTrust[];
+}
+
 /** 用户级技能来源设置（覆盖/追加部署配置）。 */
 export interface SkillSettings {
 	/** 用户追加的技能根（绝对路径、保存时校验为存在的目录）。 */
@@ -260,6 +278,8 @@ export interface SkillSettings {
 	 * 未排除的组会以伪 server `plugin:<组名>` 出现在会话面板，可继续按会话/方案启停。
 	 */
 	disabledPluginToolSources: string[];
+	/** 项目 MCP 自动发现设置；旧文件缺失按关闭处理。 */
+	projectMcp: ProjectMcpSettings;
 	updatedAt: string;
 }
 
@@ -269,6 +289,8 @@ export interface SkillSettingsInput {
 	agentsRoots: string[];
 	disabledSkillSources: string[];
 	disabledPluginToolSources: string[];
+	/** 项目 MCP 自动发现设置（部分更新）。 */
+	projectMcp?: Partial<ProjectMcpSettings>;
 }
 
 /** 回收站对象种类；`layer` 是已删除会话留下的作用域层。 */

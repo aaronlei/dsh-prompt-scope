@@ -13,7 +13,7 @@
  */
 import { useCallback, useEffect, useMemo, useState } from "react";
 import type { ReactNode } from "react";
-import { catalog, plans, prompts, sessions } from "../api.ts";
+import { catalog, plans, projectMcp as projectMcpApi, prompts, sessions } from "../api.ts";
 import { modeLabelKey } from "../modes.ts";
 import type { McpServerInfo, McpToolInfo, Translate } from "../types.ts";
 import { draftOf, inheritedPlanOf, isDraftDirty, overridesOf, previewDraft, sessionLayerOf, type PanelData, type PanelDraft } from "../session-draft.ts";
@@ -225,7 +225,7 @@ function SessionPanelBody(props: { t: Translate; sessionId: string; onClose: () 
 	const [toast, showToast] = useToast();
 
 	const load = useCallback(async (): Promise<PanelData> => {
-		const [stateResult, planResult, promptResult, skillResult, mcpResult, pendingResult, agentResult, instructionsResult, pluginResult] = await Promise.all([
+		const [stateResult, planResult, promptResult, skillResult, mcpResult, pendingResult, agentResult, instructionsResult, pluginResult, projectMcpResult] = await Promise.all([
 			sessions.state(sessionId),
 			plans.list(),
 			prompts.list(),
@@ -235,6 +235,7 @@ function SessionPanelBody(props: { t: Translate; sessionId: string; onClose: () 
 			sessions.agents(),
 			catalog.instructionFiles(sessionId),
 			catalog.pluginTools(),
+			projectMcpApi.discovery(sessionId),
 		]);
 		if (!stateResult.ok) throw new Error(failureText(stateResult, t));
 		if (!planResult.ok) throw new Error(failureText(planResult, t));
@@ -252,6 +253,7 @@ function SessionPanelBody(props: { t: Translate; sessionId: string; onClose: () 
 			// 归属表是全集（全局 + 所有预设 + 存活 Agent）：面板据此归并成卡，并标出当前预设没带的小组。
 			// 取不到时退回一组一卡，不影响勾选。
 			pluginSources: pluginResult.ok ? pluginResult.items : [],
+			...(projectMcpResult.ok ? { projectMcp: projectMcpResult.discovery } : { projectMcpError: failureText(projectMcpResult, t) }),
 			...(skillResult.ok ? {} : { skillsError: failureText(skillResult, t) }),
 			...(mcpResult.ok ? {} : { mcpError: failureText(mcpResult, t) }),
 			...(pendingResult.ok ? {} : { pendingError: failureText(pendingResult, t) }),
@@ -342,6 +344,45 @@ function SessionPanelBody(props: { t: Translate; sessionId: string; onClose: () 
 	const [pendingModeOnly, setPendingModeOnly] = useState<
 		{ item: string; empty: boolean; apply: () => void } | undefined
 	>(undefined);
+	/** 项目 MCP 连接操作进行中（防止重复点击）。 */
+	const [projectMcpBusy, setProjectMcpBusy] = useState(false);
+	/** 连接选中的项目 MCP server；成功后刷新面板（工具列表与发现状态）。 */
+	const connectProjectMcp = async (names: string[]): Promise<void> => {
+		if (names.length === 0) return;
+		setProjectMcpBusy(true);
+		setActionError(undefined);
+		const result = await callApi(
+			projectMcpApi.connect(sessionId, names),
+			(failure) => setActionError(failureText(failure, t)),
+		);
+		setProjectMcpBusy(false);
+		if (result === undefined) return;
+		state.reload();
+	};
+	/** 断开某个项目 MCP server（保留项目信任）。 */
+	const disconnectProjectMcp = async (name: string): Promise<void> => {
+		setProjectMcpBusy(true);
+		setActionError(undefined);
+		const result = await callApi(
+			projectMcpApi.disconnect(sessionId, [name]),
+			(failure) => setActionError(failureText(failure, t)),
+		);
+		setProjectMcpBusy(false);
+		if (result === undefined) return;
+		state.reload();
+	};
+	/** 撤销当前项目的信任（当前会话已连接的 server 不强制断开）。 */
+	const forgetProjectMcp = async (): Promise<void> => {
+		setProjectMcpBusy(true);
+		setActionError(undefined);
+		const result = await callApi(
+			projectMcpApi.forget(sessionId),
+			(failure) => setActionError(failureText(failure, t)),
+		);
+		setProjectMcpBusy(false);
+		if (result === undefined) return;
+		state.reload();
+	};
 	/** 勾选/取消一个插件工具小组；停用 DSH 内建的小组先确认。 */
 	const requestPluginGroupToggle = (server: McpServerInfo, checked: boolean): void => {
 		if (draft === undefined) return;
@@ -699,6 +740,79 @@ function SessionPanelBody(props: { t: Translate; sessionId: string; onClose: () 
 										<h3 className="dps-panelSectionTitle">
 											<span><span className="dps-sectionIcon"><Icon name="mcp" size={14} /></span>{t("session.mcp")}</span>
 										</h3>
+										<h4 className="dps-subTitle">{t("session.projectMcp")}</h4>
+										<div className="dps-hint">{t("session.projectMcpHint")}</div>
+										{data.projectMcpError === undefined ? null : <ErrorNotice message={data.projectMcpError} />}
+										{data.projectMcp === undefined ? null : data.projectMcp.enabled !== true ? (
+											<div className="dps-hint">{t("session.projectMcpDisabled")}</div>
+										) : data.projectMcp.error !== undefined ? (
+											<ErrorNotice message={data.projectMcp.error} />
+										) : data.projectMcp.file === undefined ? (
+											<div className="dps-hint">{t("session.projectMcpNoFile", { cwd: data.projectMcp.cwd })}</div>
+										) : (
+											<>
+												<div className="dps-hint dps-mono" title={data.projectMcp.file}>
+													{t("session.projectMcpFile", { file: data.projectMcp.file })}
+												</div>
+												{data.projectMcp.items.length === 0 ? (
+													<EmptyState title={t("session.projectMcpEmpty")} />
+												) : (
+													<div className="dps-stack">
+														{data.projectMcp.items.map((item) => (
+															<div key={item.name} className="dps-listItem dps-listItemStack">
+																<div className="dps-listHeader">
+																	<span className="dps-listName dps-mono">{item.name}</span>
+																	<Badge tone={item.status === "connected" ? "ok" : item.status === "failed" ? "warn" : "default"}>
+																		{t(`session.projectMcpStatus.${item.status}`)}
+																	</Badge>
+																	{item.trusted ? <Badge tone="brand">{t("session.projectMcpTrusted")}</Badge> : null}
+																	<Badge tone="default">{item.transport === "stdio" ? "stdio" : "HTTP"}</Badge>
+																	<span className="dps-grow" />
+																	{item.status === "connected" ? (
+																		<Button
+																			size="small"
+																			disabled={locked || projectMcpBusy}
+																			onClick={() => void disconnectProjectMcp(item.name)}
+																		>
+																			{t("session.projectMcpDisconnect")}
+																		</Button>
+																	) : item.status === "pending" ? (
+																		<Button
+																			size="small"
+																			variant="primary"
+																			disabled={locked || projectMcpBusy}
+																			onClick={() => void connectProjectMcp([item.name])}
+																		>
+																			{t("session.projectMcpConnect")}
+																		</Button>
+																	) : null}
+																</div>
+																<div className="dps-hint dps-mono" title={item.target}>{item.target}</div>
+																{item.reason === undefined ? null : <div className="dps-hint">{item.reason}</div>}
+																{item.toolCount === undefined ? null : (
+																	<div className="dps-hint">
+																		{t("session.projectMcpToolCount", { count: item.toolCount })}
+																	</div>
+																)}
+															</div>
+														))}
+													</div>
+												)}
+												<div className="dps-rowWrap">
+													<Button size="small" disabled={projectMcpBusy} onClick={state.reload}>{t("refresh")}</Button>
+													{data.projectMcp.trusted ? (
+														<Button
+															size="small"
+															variant="danger"
+															disabled={locked || projectMcpBusy}
+															onClick={() => void forgetProjectMcp()}
+														>
+															{t("session.projectMcpForget")}
+														</Button>
+													) : null}
+												</div>
+											</>
+										)}
 										<div className="dps-hint">{t("session.mcpHint")}</div>
 										{data.mcpPtc === true ? <div className="dps-hint">{t("session.ptcHint")}</div> : null}
 										{data.mcpError === undefined ? null : <ErrorNotice message={data.mcpError} />}
