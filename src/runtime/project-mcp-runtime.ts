@@ -16,6 +16,7 @@ import { readFileSync, statSync } from "node:fs";
 import type { Context } from "@deepseek-ai/cordis";
 import type { Agent } from "@deepseek-ai/dsh-agent";
 import * as McpClient from "@deepseek-ai/dsh-mcp-client";
+import type { ConfigInput } from "@deepseek-ai/dsh-mcp-client";
 import type { ProjectMcpSettings } from "../store/types.ts";
 import type { StoreLike } from "./types.ts";
 import {
@@ -33,6 +34,8 @@ export const PROJECT_MCP_AWAIT_MS = 15_000;
 interface MountedServer {
 	/** Cordis fiber（PromiseLike），dispose 后工具卸载。 */
 	fiber: { dispose: () => Promise<void> };
+	/** 挂载时的配置：子代理继承时用同一套参数重放。 */
+	config: ConfigInput;
 }
 
 /** 运行时依赖。 */
@@ -241,6 +244,49 @@ export class ProjectMcpRuntime {
 		this.pending.set(agent, task);
 	}
 
+	/**
+	 * 子代理接管时继承父会话已挂载的项目 MCP。
+	 *
+	 * DSH 的 Agent scope 是 loop 层的兄弟（`createScope(loopCtx, agent)`），父 Agent
+	 * 运行时挂载的 mcp-client 工具不会沿 scope 链被子 Agent 看到；这里把父已挂载的
+	 * 配置在子 Agent ctx 上重放。只复制已确认连接的项目 server，不重新发现、不写信任。
+	 * 父会话的自动连接仍在进行时先等它完成。
+	 *
+	 * @param parent - 父会话 Agent。
+	 * @param child - 子代理 Agent。
+	 */
+	inherit(parent: Agent, child: Agent): void {
+		if (this.pending.has(child)) return;
+		const parentMounted = this.mounted.get(parent);
+		const parentPending = this.pending.get(parent);
+		if ((parentMounted === undefined || parentMounted.size === 0) && parentPending === undefined) return;
+		const task = (async (): Promise<void> => {
+			if (parentPending !== undefined) await parentPending.catch(() => {});
+			const mounted = this.mounted.get(parent);
+			if (mounted === undefined) return;
+			for (const [name, entry] of mounted) {
+				if (this.mountedOf(child).has(name)) continue;
+				if (this.existingServerNames(child).has(name)) {
+					this.failuresOf(child).set(name, "宿主已注册同名 MCP server，未继承父会话的项目 server");
+					continue;
+				}
+				try {
+					const agentCtx = child.ctx as unknown as Context;
+					const fiber = agentCtx.plugin(McpClient, entry.config);
+					await fiber;
+					this.mountedOf(child).set(name, { fiber, config: entry.config });
+				}
+				catch (error) {
+					this.failuresOf(child).set(name, errorMessage(error));
+					this.deps.logger.warn(`[prompt-scope] 子代理继承项目 MCP ${name} 失败：${errorMessage(error)}`);
+				}
+			}
+		})().finally(() => {
+			this.pending.delete(child);
+		});
+		this.pending.set(child, task);
+	}
+
 	/** 等待进行中的自动连接（首轮调用），超时后放行。 */
 	async awaitPending(agent: Agent, timeoutMs = PROJECT_MCP_AWAIT_MS): Promise<void> {
 		const task = this.pending.get(agent);
@@ -294,7 +340,7 @@ export class ProjectMcpRuntime {
 			const agentCtx = agent.ctx as unknown as Context;
 			const fiber = agentCtx.plugin(McpClient, item.config);
 			await fiber;
-			this.mountedOf(agent).set(item.name, { fiber });
+			this.mountedOf(agent).set(item.name, { fiber, config: item.config });
 			return true;
 		}
 		catch (error) {

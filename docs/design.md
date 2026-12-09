@@ -465,7 +465,7 @@ Agent scope（`agentCtx.plugin(McpClient, config)`）上挂载，因此本插件
 - 挂载点是 `agent.ctx`（Agent scope），随 Agent 销毁自动卸载；`disconnect` 显式 dispose，
   会话回收与插件卸载清理内存表。
 - 与宿主已注册的同名 server（工具视图里已有 `mcp__<name>__*`）标记 conflict 并跳过，避免近层
-  遮蔽后无法判断工具来源。子代理不继承项目 MCP（只在顶层会话自动连接）。
+  遮蔽后无法判断工具来源。子代理在接管时复制父会话已挂载的项目 server：DSH 的 Agent scope 由 `createScope(loopCtx, agent)` 创建，父子是兄弟而非父子链，不重放则子代理看不到父会话的运行时挂载；复制只针对已确认连接的 server，不重新发现、不写信任。
 - 项目 server 挂载后与普通 MCP server 一样参与会话级 `mcp` 名单过滤（默认 `all` 可见）。
 
 **安全边界**（对应待办 11 的验收口径）：

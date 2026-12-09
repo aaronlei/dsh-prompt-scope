@@ -8,9 +8,9 @@
 - **显式连接**：在会话面板点「连接」后才通过 `agent.ctx.plugin(McpClient, config)` 把项目 server 挂到当前 Agent scope；工具以 `mcp__<name>__<tool>` 进入会话，沿用现有 MCP 名单过滤。与宿主同名 server 标记冲突并跳过（避免近层遮蔽后无法排查来源）。
 - **信任**：连接成功后按「项目根 + 文件内容 sha256」写入 `settings.json` 的 `projectMcp.trusted`；同一项目文件未变化时，新会话接管阶段自动连接；文件内容变化后旧信任失效，需重新确认。撤销信任在会话面板或管理页完成。
 - **时序与回收**：自动连接在接管时启动，首轮 `agent/pre-step` 等待连接完成（15s 超时放行，失败在面板可见）；mcp-client 实例挂在 Agent scope，随 Agent 销毁自动卸载，断开/回收同时清理内存表。
-- **安全边界**：默认关；发现不执行命令；只有用户显式连接或已信任项目才挂载；不静默执行项目里的本地命令；子代理不继承项目 MCP；OAuth 与凭据展开仍归官方 MCP 连接器。
+- **安全边界**：默认关；发现不执行命令；只有用户显式连接或已信任项目才挂载；不静默执行项目里的本地命令；子代理继承父会话已挂载的项目 MCP（在子 Agent scope 重放，不重新发现）；OAuth 与凭据展开仍归官方 MCP 连接器。
 - **依赖**：新增 peer/devDependency `@deepseek-ai/dsh-mcp-client`（0.2.3-alpha.3）。
-- **验证**：`pnpm typecheck`、`pnpm test`（337 项）、`pnpm test:client`、`pnpm build` 通过；新增真机检查 `project-mcp`（发现只读、冲突/不支持标记、显式连接后工具进入会话、信任写入与 hash 失效、断开与撤销）。全量隔离验收 PASS 41 / FAIL 0 / SKIP 0。
+- **验证**：`pnpm typecheck`、`pnpm test`（339 项）、`pnpm test:client`、`pnpm build` 通过；新增真机检查 `project-mcp`（发现只读、冲突/不支持标记、显式连接后工具进入会话、信任写入与 hash 失效、断开与撤销）。子代理接管时重放父会话已挂载的项目 server（真机检查覆盖）；全量隔离验收 PASS 41 / FAIL 0 / SKIP 0。
 
 ### 收尾：数据版本检测、技能显式 mode、模式切换确认与验收补全
 

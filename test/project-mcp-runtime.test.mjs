@@ -137,3 +137,42 @@ test("project-mcp-runtime: 与宿主同名 server 标记冲突，不自动连接
 	await runtime.awaitPending(agent, 200);
 	assert.equal(mounted.length, 0, "冲突项不应挂载");
 });
+
+test("project-mcp-runtime: 子代理继承父会话已挂载的项目 MCP", async (t) => {
+	const { runtime, agent, mounted, setToolDefinitions } = setup(t);
+	await runtime.connect(agent, ["srv"]);
+	const child = {
+		id: "session-child",
+		ctx: {
+			plugin(_plugin, config) {
+				mounted.push(config);
+				return { dispose: async () => {}, then: (resolve) => resolve() };
+			},
+		},
+	};
+	// 子代理的 scope 是父的兄弟：工具视图里没有父挂载的同名工具。
+	setToolDefinitions([]);
+	runtime.inherit(agent, child);
+	await runtime.awaitPending(child, 1000);
+	assert.equal(mounted.length, 2, "父会话挂载一次 + 子代理继承一次");
+	const view = runtime.view(child);
+	assert.equal(view.items[0].status, "connected", "子代理视图应显示继承的 server");
+	assert.equal(view.items[0].trusted, true, "子代理沿用父会话的项目信任态");
+});
+
+test("project-mcp-runtime: 父未挂载时子代理不继承", async (t) => {
+	const { runtime, agent, mounted } = setup(t);
+	const child = {
+		id: "session-child",
+		ctx: {
+			plugin(_plugin, config) {
+				mounted.push(config);
+				return { dispose: async () => {}, then: (resolve) => resolve() };
+			},
+		},
+	};
+	runtime.inherit(agent, child);
+	await runtime.awaitPending(child, 200);
+	assert.equal(mounted.length, 0);
+	assert.equal(runtime.view(child).items[0].status, "pending");
+});

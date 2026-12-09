@@ -7,7 +7,7 @@
  *   - PSCOPE_PROBE_DATA_DIR  插件数据目录（必填，等于本次运行的临时 storageDir）
  *   - PSCOPE_PROBE_WORKDIR   探针会话 cwd（可选）
  */
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
@@ -17,6 +17,8 @@ export const inject = ["agents", "systemPrompt", "skills", "tools"];
 const OUT = process.env.PSCOPE_PROBE_OUT ?? join(tmpdir(), `pscope-probe-${String(process.pid)}.json`);
 const DATA_DIR = process.env.PSCOPE_PROBE_DATA_DIR ?? join(process.env.DSH_HOME ?? "", "prompt-scope");
 const WORK_DIR = process.env.PSCOPE_PROBE_WORKDIR ?? join(tmpdir(), `pscope-probe-work-${String(process.pid)}`);
+/** 项目 MCP 子代理继承检查的触发器文件；空表示不启用。 */
+const MCP_TRIGGER = process.env.PSCOPE_PROBE_MCP_TRIGGER ?? "";
 
 function sleep(ms) {
 	return new Promise((resolve) => setTimeout(resolve, ms));
@@ -37,6 +39,40 @@ async function safeAsync(label, fn) {
 	}
 	catch (error) {
 		return { ok: false, error: `${label}: ${String(error?.stack ?? error)}` };
+	}
+}
+
+/**
+ * 项目 MCP 子代理继承检查：检查方写入触发器后，用父会话 A 创建一个新的子 Agent，
+ * 并把子会话 id 写回 `<trigger>.result.json`。父会话的项目 MCP 应在子代理接管时被复制。
+ *
+ * @param ctx - 插件上下文（agents 服务）。
+ * @param parent - 父会话 A 的 Agent。
+ */
+async function watchMcpTrigger(ctx, parent) {
+	const resultFile = `${MCP_TRIGGER}.result.json`;
+	for (let attempt = 0; attempt < 600; attempt += 1) {
+		if (existsSync(MCP_TRIGGER)) break;
+		await sleep(200);
+	}
+	if (!existsSync(MCP_TRIGGER)) return;
+	try {
+		const handle = await ctx.agents.create({
+			sessionId: `probe-child-mcp-${String(Date.now())}`,
+			meta: {
+				cwd: WORK_DIR,
+				parentSession: String(parent.id),
+				origin: "subagent",
+				delegationDepth: 1,
+			},
+		});
+		writeFileSync(resultFile, JSON.stringify({
+			childSession: String(handle.agent.id),
+			parentSession: String(parent.id),
+		}));
+	}
+	catch (error) {
+		writeFileSync(resultFile, JSON.stringify({ error: String(error?.stack ?? error) }));
 	}
 }
 
@@ -292,6 +328,8 @@ export function apply(ctx) {
 			// 7) 通过插件 HTTP 路由的 session.state / catalog / preview 也应在同一进程可见。
 			result.agentsList = ctx.agents.list().map((agent) => String(agent.id));
 			result.endedAt = new Date().toISOString();
+			// 项目 MCP 继承检查的触发器：检查方连接项目 server 后写文件，再创建一个子 Agent。
+			if (MCP_TRIGGER !== "") void watchMcpTrigger(ctx, agentA);
 		}
 		catch (error) {
 			result.fatal = String(error?.stack ?? error);

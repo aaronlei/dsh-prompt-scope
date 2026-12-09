@@ -580,6 +580,58 @@ async function waitForProbeResult(state, timeoutMs = 20_000) {
 	}
 }
 
+/**
+ * 等待探针写出项目 MCP 子代理的会话 id。
+ *
+ * @param file - `<trigger>.result.json` 路径。
+ * @param timeoutMs - 超时时间。
+ * @returns 子会话 id。
+ */
+async function waitForMcpChildSession(file, timeoutMs = 20_000) {
+	const deadline = Date.now() + timeoutMs;
+	for (;;) {
+		if (existsSync(file)) {
+			const text = await readFile(file, "utf8");
+			try {
+				const parsed = JSON.parse(text);
+				if (typeof parsed.childSession === "string") return parsed.childSession;
+				if (typeof parsed.error === "string") throw new Error(`探针创建项目 MCP 子代理失败：${parsed.error}`);
+			}
+			catch (error) {
+				if (error instanceof SyntaxError || text.trim() === "") {
+					// 文件可能正在写入：继续轮询。
+				}
+				else {
+					throw error;
+				}
+			}
+		}
+		if (Date.now() >= deadline) throw new Error(`等待项目 MCP 子代理结果超时：${file}`);
+		await new Promise((resolve) => setTimeout(resolve, 200));
+	}
+}
+
+/**
+ * 轮询子代理的 `catalog.mcp`，等待父会话的项目 MCP 继承挂载完成。
+ *
+ * @param call - 已绑定实例与 cookie 的 op 调用函数。
+ * @param sessionId - 子代理会话 id。
+ * @param timeoutMs - 超时时间。
+ * @returns 命中的 server 条目；超时返回 undefined。
+ */
+async function waitForProjectMcpInheritance(call, sessionId, timeoutMs = 15_000) {
+	const deadline = Date.now() + timeoutMs;
+	for (;;) {
+		const catalog = await call("catalog.mcp", { sessionId });
+		const found = (catalog.json?.servers ?? []).find((server) => server?.name === "minimal");
+		// mcp-client 先注册 instructions 段、连接就绪后才注册工具：必须等到工具出现，
+		// 否则会把「连接中的空 server」当成继承完成。
+		if (found !== undefined && (found.tools ?? []).some((tool) => tool?.publicName === "mcp__minimal__project_mcp_echo")) return found;
+		if (Date.now() >= deadline) return undefined;
+		await new Promise((resolve) => setTimeout(resolve, 250));
+	}
+}
+
 /** 排序后比较两个字符串数组。 */
 function assertSortedEqual(actual, expected, label) {
 	assert(Array.isArray(actual), `${label} 必须是数组，实际：${JSON.stringify(actual)}`);
@@ -602,11 +654,14 @@ async function checkBoot(ctx) {
 		out: join(ctx.artifacts, "probe-result.json"),
 		dataDir: state.storageDir,
 		workDir: join(ctx.artifacts, "probe-work"),
+		// 项目 MCP 子代理继承检查：检查写这个文件，探针创建新的子 Agent。
+		mcpTrigger: join(ctx.artifacts, "probe-mcp-trigger"),
 	};
 	const probeEnv = {
 		PSCOPE_PROBE_OUT: state.probe.out,
 		PSCOPE_PROBE_DATA_DIR: state.probe.dataDir,
 		PSCOPE_PROBE_WORKDIR: state.probe.workDir,
+		PSCOPE_PROBE_MCP_TRIGGER: state.probe.mcpTrigger,
 	};
 	// `--port 0` 由 OS 分配空闲端口；若撞上保留端口（3080 / Lead spike 3199）则重试，
 	// 任何时刻都不与用户主实例或 Lead 的 spike 实例争端口。
@@ -1286,6 +1341,8 @@ async function checkProjectMcp(ctx) {
 	assert(typeof sessionId === "string" && sessionId !== "", "项目 MCP 检查需要探针会话 A");
 	const file = join(workDir, ".mcp.json");
 	const fixture = join(PROJECT_ROOT, "scripts", "acceptance", "fixtures", "minimal-mcp.mjs");
+	const trigger = state.probe.mcpTrigger;
+	const triggerResult = `${trigger}.result.json`;
 	assert(existsSync(fixture), `缺少最小 MCP server 夹具：${fixture}`);
 
 	const before = expectOk(await call("settings.get", {}), "settings.get(project-mcp)");
@@ -1362,6 +1419,19 @@ async function checkProjectMcp(ctx) {
 			"minimal 的工具 mcp__minimal__project_mcp_echo 应进入会话",
 		);
 
+		// 子代理继承：父会话挂载的项目 MCP 应复制到新的子 Agent scope。
+		// DSH 的父子 Agent scope 是兄弟，插件在子代理接管时重放父会话的挂载配置。
+		rmSync(triggerResult, { force: true });
+		writeFileSync(trigger, "go", "utf8");
+		const childSession = await waitForMcpChildSession(triggerResult);
+		const inherited = await waitForProjectMcpInheritance(call, childSession);
+		console.log(`  子代理继承检查：child=${childSession} server=${JSON.stringify(inherited)}`);
+		assert(inherited !== undefined, "子代理应继承父会话已挂载的项目 MCP（catalog.mcp 应出现 minimal）");
+		assert(
+			(inherited.tools ?? []).some((raw) => asRecord(raw, "子代理 catalog.mcp tool").publicName === "mcp__minimal__project_mcp_echo"),
+			"子代理继承的项目 MCP 工具应进入其会话",
+		);
+
 		// 文件内容变化：旧信任按 hash 失效，需要重新确认。
 		writeFileSync(
 			file,
@@ -1402,6 +1472,8 @@ async function checkProjectMcp(ctx) {
 	finally {
 		try {
 			rmSync(file, { force: true });
+			rmSync(trigger, { force: true });
+			rmSync(triggerResult, { force: true });
 		}
 		catch {
 			// 清理失败不掩盖主体断言。

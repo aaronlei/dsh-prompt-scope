@@ -1923,6 +1923,24 @@ export class SessionRuntime {
 	}
 
 	/**
+	 * 子代理继承父会话已挂载的项目 MCP。
+	 *
+	 * DSH 的 Agent scope 由 `createScope(loopCtx, agent)` 创建，父子 Agent 的 scope 是
+	 * 兄弟而非父子链；父 Agent 运行时挂载的 mcp-client 工具不会自动可见。这里按父会话
+	 * 的挂载表在子 Agent ctx 上重放配置，只复制已确认连接的项目 server。
+	 */
+	private inheritProjectMcp(agent: Agent): void {
+		const parentSession = agent.session.header.parentSession;
+		if (parentSession === undefined) return;
+		const parent = this.liveAgents().find((candidate) => String(candidate.id) === String(parentSession));
+		if (parent === undefined) {
+			this.deps.logger.warn(`[prompt-scope] 子代理 ${String(agent.id)} 未找到父会话 ${String(parentSession)}，跳过项目 MCP 继承`);
+			return;
+		}
+		this.projectMcp.inherit(parent, agent);
+	}
+
+	/**
 	 * 把一个 Agent 接入作用域运行时。
 	 *
 	 * 装配成功才标 `ready`：失败时先回收作用域再移出 `bindings`，因此「已接管但装配失败」
@@ -1965,8 +1983,10 @@ export class SessionRuntime {
 			// 历史会话补判：`agent/pre-step` 只在产生新消息时触发，插件上线前就聊过很多轮的
 			// 会话不会走到那段逻辑，否则它们要等下一次发言才被冻结，期间界面允许编辑。
 			if (!subagent) this.freezeIfStarted(agent);
-			// 项目 .mcp.json：只在顶层会话按开关 + 信任后台连接；子代理不继承项目 MCP。
-			if (!subagent) this.projectMcp.autoConnect(agent);
+			// 项目 .mcp.json：顶层会话按开关 + 信任后台连接；子代理复制父会话已挂载的
+			// 项目 server（Agent scope 是 loop 层的兄弟，不复制就看不到父会话的运行时挂载）。
+			if (subagent) this.inheritProjectMcp(agent);
+			else this.projectMcp.autoConnect(agent);
 		}
 		catch (error) {
 			this.deps.logger.warn(`[prompt-scope] 接管会话 ${String(agent.id)} 失败：${errorMessage(error)}`);
