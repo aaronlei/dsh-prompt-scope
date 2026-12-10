@@ -315,6 +315,7 @@ button.dps-metricMini:hover { border-color: var(--dps-brand-line); box-shadow: v
 /* 安装目录等长路径：占满剩余宽度并省略，右侧徽章留在同一行；完整路径在 title 里。 */
 .dps-pathText { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .dps-hint { font-size: 12px; line-height: 1.6; color: var(--dps-text-3); }
+.dps-warnText { color: var(--dps-warn); }
 .dps-mono { font-family: var(--dps-font-mono); font-size: 12px; font-variant-ligatures: none; }
 .dps-divider { height: 1px; background: var(--dps-border-subtle); margin: 14px 0; border: 0; }
 .dps-error {

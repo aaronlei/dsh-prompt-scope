@@ -84,6 +84,26 @@ export interface PluginToolsSelection {
 	disabledTools: Record<string, string[]>;
 }
 
+/**
+ * 项目 `.mcp.json` 在某一层上的启动与连接状态。
+ *
+ * 工作区层同时保存「启动」和「继承会话默认连接」；会话层保存本会话的覆盖：
+ * - 继承工作区的会话：`started` 不参与判定，`connected` 是本会话的连接覆盖；
+ * - 显式选能力方案的会话：`started` 与 `connected` 是合并开关的两面。
+ *
+ * `root + fileHash` 绑定当时的项目文件；文件内容变化后整份状态失效。
+ */
+export interface ProjectMcpLayerState {
+	/** 项目根（`.mcp.json` 所在目录）绝对路径。 */
+	root: string;
+	/** 保存时的文件内容 sha256。 */
+	fileHash: string;
+	/** 已启动的 server 名。 */
+	started: string[];
+	/** 已连接/默认连接的 server 名。 */
+	connected: string[];
+}
+
 /** 能力方案组合。 */
 export interface Plan {
 	id: string;
@@ -123,6 +143,8 @@ export interface Overrides {
 		disabledTools?: Record<string, string[]>;
 		knownTools?: Record<string, string[]>;
 	};
+	/** 项目 `.mcp.json` 的启动与连接状态；与宿主 MCP 名单互不混用。 */
+	projectMcp?: ProjectMcpLayerState;
 	pluginTools?: {
 		mode?: SelectionMode;
 		groups?: string[];
@@ -245,22 +267,10 @@ export interface PlanInput {
 	pluginTools?: PluginToolsSelection;
 }
 
-/** 一个已确认的项目 MCP 信任记录。 */
-export interface ProjectMcpTrust {
-	/** 项目根（`.mcp.json` 所在目录）绝对路径。 */
-	root: string;
-	/** 确认时的文件内容 sha256；文件变化后需要重新确认。 */
-	fileHash: string;
-	/** 该项目允许自动连接的 server 名。 */
-	servers: string[];
-}
-
 /** 项目 `.mcp.json` 自动发现设置。 */
 export interface ProjectMcpSettings {
-	/** 管理页开关：是否允许在会话中自动发现项目 MCP；默认 false。 */
+	/** 管理页开关：是否允许发现项目 MCP；默认 false。 */
 	enabled: boolean;
-	/** 用户确认过的项目；只有 root + fileHash 匹配才自动连接。 */
-	trusted: ProjectMcpTrust[];
 }
 
 /** 用户级技能来源设置（覆盖/追加部署配置）。 */

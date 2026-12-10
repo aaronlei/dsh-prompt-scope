@@ -11,7 +11,7 @@ import { isAbsolute, resolve, sep } from "node:path";
 import type { PromptMode } from "../config.ts";
 import { placementFromLegacyMode, type PersonaAction, type PromptPlacement } from "../placement.ts";
 import { isPlainObject, workspaceKey } from "../shared.ts";
-import type { LayerSnapshot, McpSelection, Overrides, PlanInput, PluginToolsSelection, ProjectMcpSettings, ProjectMcpTrust, PromptInput, PromptPatch, Scope, ScopeLayerInput, SelectionMode, SkillSelection, SkillSettingsInput, TrashKind } from "./types.ts";
+import type { LayerSnapshot, McpSelection, Overrides, PlanInput, PluginToolsSelection, ProjectMcpLayerState, ProjectMcpSettings, PromptInput, PromptPatch, Scope, ScopeLayerInput, SelectionMode, SkillSelection, SkillSettingsInput, TrashKind } from "./types.ts";
 
 /** 错误码：路由层据此决定 HTTP 状态与响应体。 */
 export type StoreErrorCode = "bad-request" | "not-found" | "conflict" | "locked";
@@ -441,7 +441,7 @@ export function validateToolMap(value: unknown, label: string): Record<string, s
 export function validateOverrides(value: unknown): Overrides {
 	if (value === undefined || value === null) return {};
 	const record = assertRecord(value, "overrides");
-	assertKnownKeys(record, ["promptId", "promptAppend", "skills", "mcp", "pluginTools", "agentsMd"], "overrides");
+	assertKnownKeys(record, ["promptId", "promptAppend", "skills", "mcp", "projectMcp", "pluginTools", "agentsMd"], "overrides");
 	const result: Overrides = {};
 	if (record.promptId !== undefined) {
 		result.promptId = record.promptId === null ? null : assertSlug(record.promptId, "overrides.promptId");
@@ -453,9 +453,52 @@ export function validateOverrides(value: unknown): Overrides {
 	}
 	if (record.skills !== undefined) result.skills = validateSkillOverride(record.skills, "overrides.skills");
 	if (record.mcp !== undefined) result.mcp = validateMcpOverride(record.mcp, "overrides.mcp");
+	if (record.projectMcp !== undefined) {
+		result.projectMcp = validateProjectMcpLayerState(record.projectMcp, "overrides.projectMcp");
+	}
 	if (record.pluginTools !== undefined) result.pluginTools = validatePluginToolsOverride(record.pluginTools, "overrides.pluginTools");
 	if (record.agentsMd !== undefined) result.agentsMd = validateAgentsMdOverride(record.agentsMd, "overrides.agentsMd");
 	return result;
+}
+
+/** 校验项目 MCP 的 server 名列表：去重，最多 50 个。 */
+function validateProjectMcpServers(value: unknown, label: string): string[] {
+	if (!Array.isArray(value)) throw badRequest(`${label} 必须是字符串数组`);
+	if (value.length > SKILL_SETTINGS_LIMITS.projectMcpServers) {
+		throw badRequest(`${label} 最多 ${String(SKILL_SETTINGS_LIMITS.projectMcpServers)} 项`);
+	}
+	const servers: string[] = [];
+	const seen = new Set<string>();
+	for (const server of value) {
+		if (typeof server !== "string" || !PROJECT_MCP_SERVER_NAME.test(server)) {
+			throw badRequest(`${label} 含非法 server 名：${String(server)}`);
+		}
+		if (seen.has(server)) continue;
+		seen.add(server);
+		servers.push(server);
+	}
+	return servers;
+}
+
+/**
+ * 校验工作区/会话层的项目 MCP 状态。
+ *
+ * `connected` 不要求是 `started` 的子集：继承工作区的会话只保存连接覆盖，
+ * `started` 由工作区层提供。
+ */
+export function validateProjectMcpLayerState(value: unknown, label: string): ProjectMcpLayerState {
+	const record = assertRecord(value, label);
+	assertKnownKeys(record, ["root", "fileHash", "started", "connected"], label);
+	const root = assertText(record.root, `${label}.root`, { max: 4096, min: 1 });
+	if (!isAbsolute(root)) throw badRequest(`${label}.root 必须是绝对路径：${root}`);
+	const fileHash = assertText(record.fileHash, `${label}.fileHash`, { max: 64, min: 64 });
+	if (!SHA256.test(fileHash)) throw badRequest(`${label}.fileHash 必须是 sha256 小写十六进制`);
+	return {
+		root,
+		fileHash,
+		started: validateProjectMcpServers(record.started ?? [], `${label}.started`),
+		connected: validateProjectMcpServers(record.connected ?? [], `${label}.connected`),
+	};
 }
 
 /**
@@ -499,12 +542,18 @@ export function validateLayerSetInput(value: unknown, options?: { allowSession?:
 	const derived = internal && sessionOnly && record.derived !== undefined
 		? assertBoolean(record.derived, "layer.derived")
 		: undefined;
+	const overrides = validateOverrides(record.overrides);
+	// 临时追加文本是会话级内容：工作区/全局层写它没有语义，还会把「该层对方案的选择
+	// 覆盖」和会话临时要求混在一起。写入直接拒绝，读取由合并层忽略（见 runtime/merge）。
+	if (scope !== "session" && overrides.promptAppend !== undefined) {
+		throw badRequest("临时追加文本只属于会话层，工作区/全局层不支持 promptAppend");
+	}
 	return {
 		scope,
 		key: normalized.key,
 		planId,
 		...(cwd !== undefined ? { cwd } : {}),
-		overrides: validateOverrides(record.overrides),
+		overrides,
 		...(snapshot !== undefined ? { snapshot } : {}),
 		...(frozenAt !== undefined ? { frozenAt } : {}),
 		...(derived !== undefined ? { derived } : {}),
@@ -608,9 +657,7 @@ const SKILL_SETTINGS_LIMITS = {
 	sources: 64,
 	/** 排除的插件工具组个数。 */
 	toolSources: 64,
-	/** 项目 MCP 信任记录的项目数上限。 */
-	projectMcpProjects: 50,
-	/** 单个项目信任的 server 数上限。 */
+	/** 单个项目状态里的 server 数上限。 */
 	projectMcpServers: 50,
 } as const;
 
@@ -739,50 +786,14 @@ export function validateSkillSettingsInput(value: unknown): Partial<SkillSetting
 /**
  * 校验项目 MCP 设置（部分更新）。
  *
- * 信任记录里的 `root` 只要求绝对路径，不要求目录仍存在：项目可能被删除或移动，
+ * 自动连接记录里的 `root` 只要求绝对路径，不要求目录仍存在：项目可能被删除或移动，
  * 记录本身不应因此让整份设置保存失败。
  */
 export function validateProjectMcpSettings(value: unknown): Partial<ProjectMcpSettings> {
 	const record = assertRecord(value, "projectMcp");
-	assertKnownKeys(record, ["enabled", "trusted"], "projectMcp");
+	assertKnownKeys(record, ["enabled"], "projectMcp");
 	const result: Partial<ProjectMcpSettings> = {};
 	if (record.enabled !== undefined) result.enabled = assertBoolean(record.enabled, "projectMcp.enabled");
-	if (record.trusted !== undefined) {
-		if (!Array.isArray(record.trusted)) throw badRequest("projectMcp.trusted 必须是数组");
-		if (record.trusted.length > SKILL_SETTINGS_LIMITS.projectMcpProjects) {
-			throw badRequest(`projectMcp.trusted 最多 ${String(SKILL_SETTINGS_LIMITS.projectMcpProjects)} 项`);
-		}
-		const trusted: ProjectMcpTrust[] = [];
-		const seen = new Set<string>();
-		for (const item of record.trusted) {
-			const entry = assertRecord(item, "projectMcp.trusted 条目");
-			assertKnownKeys(entry, ["root", "fileHash", "servers"], "projectMcp.trusted 条目");
-			const root = assertText(entry.root, "projectMcp.trusted.root", { max: 4096, min: 1 });
-			if (!isAbsolute(root)) throw badRequest(`projectMcp.trusted.root 必须是绝对路径：${root}`);
-			const fileHash = assertText(entry.fileHash, "projectMcp.trusted.fileHash", { max: 64, min: 64 });
-			if (!SHA256.test(fileHash)) throw badRequest("projectMcp.trusted.fileHash 必须是 sha256 小写十六进制");
-			const rawServers = entry.servers;
-			if (!Array.isArray(rawServers)) throw badRequest("projectMcp.trusted.servers 必须是字符串数组");
-			if (rawServers.length > SKILL_SETTINGS_LIMITS.projectMcpServers) {
-				throw badRequest(`projectMcp.trusted.servers 最多 ${String(SKILL_SETTINGS_LIMITS.projectMcpServers)} 项`);
-			}
-			const servers: string[] = [];
-			const seenServers = new Set<string>();
-			for (const server of rawServers) {
-				if (typeof server !== "string" || !PROJECT_MCP_SERVER_NAME.test(server)) {
-					throw badRequest(`projectMcp.trusted.servers 含非法 server 名：${String(server)}`);
-				}
-				if (seenServers.has(server)) continue;
-				seenServers.add(server);
-				servers.push(server);
-			}
-			const key = `${root}\u0000${fileHash}`;
-			if (seen.has(key)) continue;
-			seen.add(key);
-			trusted.push({ root, fileHash, servers });
-		}
-		result.trusted = trusted;
-	}
 	return result;
 }
 

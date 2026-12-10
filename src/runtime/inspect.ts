@@ -183,13 +183,17 @@ export async function mcpCatalog(
 				? true
 				: entry.group !== undefined
 					? isPluginGroupEnabled(effective.pluginTools, entry.group)
-					: runtime.isServerEnabled(effective, server));
+					// 项目 server 与宿主 MCP 的启用来源不同：前者看项目级层覆盖，
+					// 后者看能力方案的 mcp 名单。用带 Agent 的判定分流。
+					: runtime.isServerEnabledForAgent(agent!, effective, server));
 		const tools: McpToolItem[] = [...entry.toolNames.values()]
 			.map((tool) => ({
 				...tool,
 				enabled: groupExcluded
 					? false
-					: (effective === undefined ? true : SessionRuntime.isToolEnabled(effective, tool.publicName, excluded)),
+					: (effective === undefined
+						? true
+						: runtime.isToolEnabledForAgent(agent!, effective, tool.publicName, excluded)),
 			}))
 			.sort((left, right) => left.name.localeCompare(right.name));
 		items.push({

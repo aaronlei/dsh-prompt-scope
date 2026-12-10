@@ -46,6 +46,24 @@ export interface MergeInput {
 const LAYER_ORDER: readonly ScopeName[] = ["global", "workspace", "session"];
 
 /**
+ * 方案来源层在 `layers` 里的下标。
+ *
+ * 从最细到最粗找到第一个「显式绑定」了能力方案的层；`planId === null` 表示该层
+ * 没有绑定方案、跟随上层，不能挡住更粗层的方案。没有方案时返回 0（从最粗层开始）。
+ *
+ * 这个下标同时决定覆盖项的起点：**方案与覆盖同源**。会话显式选方案时只取会话层
+ * 的覆盖，不再把工作区/全局层的覆盖叠到选中的方案上；继承工作区方案时才从工作区
+ * 层开始累计。
+ */
+function planSourceIndex(layers: readonly LayerRecord[]): number {
+	for (let index = layers.length - 1; index >= 0; index -= 1) {
+		const candidate = layers[index]?.planId;
+		if (candidate !== undefined && candidate !== null) return index;
+	}
+	return 0;
+}
+
+/**
  * 合并三层作用域，得到会话生效配置。
  *
  * @param input - 三层记录与能力方案查询。
@@ -57,23 +75,24 @@ export function mergeEffective(input: MergeInput): EffectiveConfigRecord {
 		.filter((layer): layer is LayerRecord => layer !== null && layer !== undefined);
 
 	// 从最细到最粗找到第一个「显式绑定」了能力方案的层。
-	// `planId === null` 表示该层没有绑定方案、跟随上层，不能挡住更粗层的方案：
-	// 否则「会话层未绑定 → 继承工作区/全局方案」与「工作区层未绑定 → 继承全局方案」
-	// 都不成立（会话/工作区层一旦存在就会把上层方案吃掉）。
 	let planId: string | null = null;
 	let hasPlan = false;
-	for (let index = layers.length - 1; index >= 0; index -= 1) {
-		const layer = layers[index]!;
-		if (layer.planId !== undefined && layer.planId !== null) {
-			planId = layer.planId;
+	const planIndex = planSourceIndex(layers);
+	if (planIndex < layers.length) {
+		const candidate = layers[planIndex]!.planId;
+		if (candidate !== undefined && candidate !== null) {
+			planId = candidate;
 			hasPlan = true;
-			break;
 		}
 	}
 	const plan = planId === null ? undefined : input.getPlan(planId);
 	const overrides: OverridesRecord = {};
-	for (const layer of layers) {
-		applyOverrides(overrides, layer.overrides);
+	// 覆盖项只从方案来源层开始累计：显式选中方案时，工作区/全局层的覆盖不参与，
+	// 否则「工作区绑定了一个方案」就会变成「该方案全面约束这个目录的所有会话」。
+	for (let index = planIndex; index < layers.length; index += 1) {
+		const layer = layers[index]!;
+		// `promptAppend` 只属于会话层：更宽层上的旧数据按非法字段忽略，不参与合并。
+		applyOverrides(overrides, layer.overrides, layer.scope === "session");
 	}
 	const baseSkills = plan?.skills ?? EMPTY_SKILLS;
 	const baseMcp = plan?.mcp ?? EMPTY_MCP;
@@ -97,11 +116,15 @@ export function mergeEffective(input: MergeInput): EffectiveConfigRecord {
 	};
 }
 
-/** 逐字段合并覆盖（后者覆盖前者）。 */
-function applyOverrides(target: OverridesRecord, next: OverridesRecord | undefined): void {
+/**
+ * 逐字段合并覆盖（后者覆盖前者）。
+ *
+ * @param allowPromptAppend - 是否采纳 `promptAppend`；只有会话层为 true。
+ */
+function applyOverrides(target: OverridesRecord, next: OverridesRecord | undefined, allowPromptAppend: boolean): void {
 	if (next === undefined) return;
 	if (next.promptId !== undefined) target.promptId = next.promptId;
-	if (next.promptAppend !== undefined) target.promptAppend = next.promptAppend;
+	if (allowPromptAppend && next.promptAppend !== undefined) target.promptAppend = next.promptAppend;
 	if (next.skills !== undefined) target.skills = { ...target.skills, ...next.skills };
 	if (next.agentsMd !== undefined) {
 		target.agentsMd = { disabled: [...(next.agentsMd.disabled ?? [])] };

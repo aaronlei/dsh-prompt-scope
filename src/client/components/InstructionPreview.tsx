@@ -26,20 +26,23 @@ export function InstructionPreview(props: {
 	t: Translate;
 	open: boolean;
 	onClose: () => void;
-	sessionId: string;
+	/** 会话预览；与 `cwd` 二选一。 */
+	sessionId?: string;
+	/** 层预演：按该目录解析（缺省由 Host 用中性根）。 */
+	cwd?: string;
 	/** 面板草稿里的禁用名单：未保存的勾选也要反映到预览里。 */
 	disabled?: readonly string[];
 }): ReactNode {
-	const { t, open, onClose, sessionId, disabled } = props;
+	const { t, open, onClose, sessionId, cwd, disabled } = props;
 	const [toast, showToast] = useToast();
 	// 数组每次渲染都是新引用，依赖里用序列化后的值，避免无效重载。
 	const disabledKey = (disabled ?? []).join("\u0000");
 	const load = useCallback(async (): Promise<InstructionPreviewResult | undefined> => {
 		if (!open) return undefined;
-		const result = await previewInstructions(sessionId, disabled);
+		const result = await previewInstructions(sessionId, disabled, cwd);
 		if (!result.ok) throw new Error(failureText(result, t));
 		return result;
-	}, [open, sessionId, disabled, disabledKey, t]);
+	}, [open, sessionId, cwd, disabled, disabledKey, t]);
 	const state = useAsync(load, [load]);
 	// 每条消息的展开状态：没记录过的按「第一条展开、其余收起」处理，避免一次刷满屏。
 	const [expanded, setExpanded] = useState<Record<string, boolean>>({});

@@ -11,7 +11,7 @@
 export type ScopeName = "global" | "workspace" | "session";
 
 import type { PromptPlacement } from "../placement.ts";
-import type { LayerSnapshot, ProjectMcpSettings } from "../store/types.ts";
+import type { LayerSnapshot, ProjectMcpLayerState, ProjectMcpSettings } from "../store/types.ts";
 
 /** 提示词注入方式（四态；旧值 `replace` 加载时迁移为 `replace-both`；仅兼容保留）。 */
 export type PromptMode = "append" | "replace-prefix" | "replace-suffix" | "replace-both";
@@ -76,6 +76,8 @@ export interface OverridesRecord {
 	promptAppend?: string | null;
 	skills?: Partial<SkillSelection>;
 	mcp?: Partial<McpSelection>;
+	/** 项目 `.mcp.json` 的启动与连接状态；与宿主 MCP 名单互不混用。 */
+	projectMcp?: ProjectMcpLayerState;
 	pluginTools?: Partial<PluginToolsSelection>;
 	/** AGENTS.md 等指令文件的会话级禁用（按 displayPath 记录）。 */
 	agentsMd?: Partial<AgentsMdSelection>;

@@ -89,6 +89,7 @@ function fakeRuntime(store, warnings = []) {
 		pending: new Map(),
 		cwdOf: (agent) => agent.session.header.cwd,
 		promptById: () => undefined,
+		projectMcp: { freezeState: () => undefined },
 	};
 	for (const name of [
 		"sessionLayerOf", "readLayer", "snapshotOf", "materialize", "refreshSnapshot", "mergedFor", "mergeLayers",

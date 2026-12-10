@@ -13,6 +13,7 @@ import { OpError, type OpRegistry } from "../http.ts";
 import { hostSkillRoots, skillSourceLabels, skillSourceList, skillSourceRoots } from "./host-roots.ts";
 import { instructionSourceList } from "./instruction-roots.ts";
 import { mcpCatalog, previewPrompt, skillsCatalog } from "./inspect.ts";
+import { mergeEffective } from "./merge.ts";
 import { listInstalledPlugins, pluginToolSources } from "./plugin-inventory.ts";
 import { SessionRuntime } from "./session-runtime.ts";
 import { markOrphanSessionLayers } from "./session-presence.ts";
@@ -126,6 +127,20 @@ function readOverrides(value: unknown): OverridesRecord {
 				: {}),
 		};
 	}
+	if (value.projectMcp !== undefined) {
+		if (!isPlainObject(value.projectMcp)) throw new OpError("bad-request", "overrides.projectMcp 必须是对象");
+		const project = value.projectMcp as Record<string, unknown>;
+		output.projectMcp = {
+			root: readString(project, "root", {
+				required: true,
+				max: 4096,
+				allowAbsolutePath: true,
+			})!,
+			fileHash: readString(project, "fileHash", { required: true, max: 64 })!,
+			started: readStringArray(project.started, "overrides.projectMcp.started", 50, 32),
+			connected: readStringArray(project.connected, "overrides.projectMcp.connected", 50, 32),
+		};
+	}
 	if (value.pluginTools !== undefined) {
 		if (!isPlainObject(value.pluginTools)) throw new OpError("bad-request", "overrides.pluginTools 必须是对象");
 		output.pluginTools = {
@@ -158,11 +173,90 @@ function layersOfSession(store: StoreLike, sessionId: string, cwd: string | unde
 	};
 }
 
+/** 层预演的固定口径说明：只含本插件贡献的段。 */
+const LAYER_PREVIEW_NOTE = "只含本插件贡献的段；宿主装配（技能目录、MCP 段等）不在此预览";
+
+/**
+ * 无 Agent 的层预演：按该层已保存配置（可带草稿覆盖）投射本插件贡献的提示词段。
+ *
+ * 不注册 scope、不写会话层、不读会话快照；`effective` 供界面展示「跟随 / 覆盖」后的
+ * 选择结果。只渲染人设三位置——技能目录、MCP 段与指令文件属于宿主装配，不在预览内。
+ *
+ * @param store - 存储层。
+ * @param scope - 目标层作用域。
+ * @param layer - 已保存的层记录。
+ * @param cwdArg - 调用方指定的 cwd（工作区层缺省用层里记录的 cwd）。
+ * @param draft - 未保存的草稿覆盖（整块字段替换）。
+ */
+function previewLayer(
+	store: StoreLike,
+	scope: "global" | "workspace",
+	layer: LayerRecord | null,
+	key: string,
+	cwdArg: string | undefined,
+	draft: OverridesRecord | undefined,
+) {
+	// 新建草稿还没有层文件：按空层计算上层合并结果，供编辑中的「跟随」展示。
+	const saved: LayerRecord = layer ?? { scope, key, planId: null, overrides: {}, updatedAt: new Date().toISOString() };
+	const mergedLayer: LayerRecord = draft === undefined
+		? saved
+		: { ...saved, overrides: { ...saved.overrides, ...draft } };
+	const global = scope === "global" ? mergedLayer : (store.getLayer("global", "global") ?? undefined);
+	const workspace = scope === "workspace" ? mergedLayer : undefined;
+	const effective = mergeEffective({
+		...(global === undefined ? {} : { global }),
+		...(workspace === undefined ? {} : { workspace }),
+		getPlan: (id) => store.getPlan(id),
+	});
+	const cwd = scope === "workspace" ? (cwdArg ?? mergedLayer.cwd ?? "") : (cwdArg ?? "");
+	const prompt = effective.promptId === null ? undefined : store.getPrompt(effective.promptId);
+	const vars = {
+		cwd,
+		model: "",
+		provider: "",
+		session: "",
+		workspace: "",
+		date: new Date().toISOString().slice(0, 10),
+	};
+	const parts = prompt === undefined || prompt.deletedAt !== undefined
+		? []
+		: placementPreviewSections(prompt.placement, prompt.body, "", (text) => renderTemplate(text, vars));
+	const text = parts.map((part) => part.text).filter((part) => part.trim() !== "").join("\n\n");
+	return {
+		mode: "layer",
+		sections: parts.map((part) => ({
+			name: part.name,
+			order: part.order,
+			// 与 session / prompt-only 模式同一口径：来源只给归属。
+			source: "prompt-scope",
+			text: part.text,
+			chars: part.text.length,
+			tokens: estimateTokens(part.text),
+			enabled: true,
+			readonly: false,
+		})),
+		rendered: text,
+		chars: text.length,
+		tokens: estimateTokens(text),
+		effective,
+		note: LAYER_PREVIEW_NOTE,
+		...(layer === null ? { unsaved: true } : {}),
+	};
+}
+
 /** 注册运行时 op。 */
 export function registerRuntimeOps(registry: OpRegistry, deps: RuntimeOpDeps): void {
 	const { runtime, store, config } = deps;
 	const assertWritable = (): void => {
 		if (config.locked) throw new OpError("locked", "插件处于只读模式（locked=true），写操作被拒绝");
+	};
+	/**
+	 * 项目 MCP 的连接状态属于会话能力的一部分：会话开始后与提示词、技能、MCP 名单
+	 * 一样定型，不允许再改连。撤销项目自动连接是项目级设置，不受此限制。
+	 */
+	const assertSessionUnfrozen = (sessionId: string): void => {
+		if (!runtime.isFrozen(sessionId)) return;
+		throw new OpError("locked", "本会话已开始对话，项目 MCP 的连接状态已锁定；如需不同配置，请新建会话。");
 	};
 
 	// 活性来自宿主注册表，接管来自 bindings：两者分别返回，不合并成单一布尔。
@@ -394,19 +488,31 @@ export function registerRuntimeOps(registry: OpRegistry, deps: RuntimeOpDeps): v
 
 	registry.register("catalog.mcp", async (args) => {
 		const sessionId = readString(args, "sessionId", { max: 200 });
+		const cwd = readString(args, "cwd", { max: 4096, allowAbsolutePath: true });
 		const agent = sessionId === undefined ? undefined : runtime.liveAgentOf(sessionId);
 		if (sessionId !== undefined && agent === undefined) {
 			throw new OpError("not-active", `会话不在运行中：${sessionId}`);
 		}
 		// 管理页（无会话）要看到已被全局排除的组才能取消排除；会话面板不展示它们。
 		const servers = await mcpCatalog(runtime, agent, { includeExcluded: agent === undefined });
+		// 工作区层预演：无会话时按 cwd 附上项目 `.mcp.json` 的只读发现结果（不连接）。
+		const project = agent === undefined && cwd !== undefined ? runtime.projectMcp.viewForCwd(cwd) : undefined;
 		// PTC 根下模型只能直接调用 run_code：面板据此提示「其余工具在程序里调用」。
-		return { servers, ptc: agent !== undefined && runtime.isPtcSession(agent) };
+		return {
+			servers,
+			ptc: agent !== undefined && runtime.isPtcSession(agent),
+			...(project === undefined ? {} : { project }),
+		};
 	});
 
 	// 项目 .mcp.json：发现只读，连接/断开是显式用户操作；管理页开关走 settings.save。
 	registry.register("mcp.discovery", (args) => {
-		const sessionId = readSessionId(args);
+		const sessionId = readString(args, "sessionId", { max: 200 });
+		// 无会话的层预演：按 cwd 只读发现，不连接、不写自动连接。
+		if (sessionId === undefined) {
+			const cwd = readString(args, "cwd", { required: true, max: 4096, allowAbsolutePath: true })!;
+			return { discovery: runtime.projectMcp.viewForCwd(cwd) };
+		}
 		const agent = runtime.liveAgentOf(sessionId);
 		if (agent === undefined) throw new OpError("not-active", `会话不在运行中：${sessionId}`);
 		return { discovery: runtime.projectMcp.view(agent) };
@@ -417,9 +523,16 @@ export function registerRuntimeOps(registry: OpRegistry, deps: RuntimeOpDeps): v
 		const sessionId = readSessionId(args);
 		const agent = runtime.liveAgentOf(sessionId);
 		if (agent === undefined) throw new OpError("not-active", `会话不在运行中：${sessionId}`);
+		assertSessionUnfrozen(sessionId);
 		const names = readStringArray(args.names, "names", 50, 32);
 		if (names.length === 0) throw new OpError("bad-request", "names 不能为空");
-		return { discovery: await runtime.projectMcp.connect(agent, names) };
+		try {
+			return { discovery: await runtime.projectMcp.connect(agent, names) };
+		}
+		catch (error) {
+			// 未启用的 server 不能连接：这是用户可修正的输入，不是服务器内部错误。
+			throw new OpError("bad-request", error instanceof Error ? error.message : String(error));
+		}
 	});
 
 	registry.register("mcp.discovery.disconnect", async (args) => {
@@ -427,33 +540,51 @@ export function registerRuntimeOps(registry: OpRegistry, deps: RuntimeOpDeps): v
 		const sessionId = readSessionId(args);
 		const agent = runtime.liveAgentOf(sessionId);
 		if (agent === undefined) throw new OpError("not-active", `会话不在运行中：${sessionId}`);
+		assertSessionUnfrozen(sessionId);
 		const names = readStringArray(args.names, "names", 50, 32);
 		if (names.length === 0) throw new OpError("bad-request", "names 不能为空");
 		return { discovery: await runtime.projectMcp.disconnect(agent, names) };
 	});
 
-	registry.register("mcp.discovery.forget", (args) => {
-		assertWritable();
-		const sessionId = readSessionId(args);
-		const agent = runtime.liveAgentOf(sessionId);
-		if (agent === undefined) throw new OpError("not-active", `会话不在运行中：${sessionId}`);
-		return { discovery: runtime.projectMcp.forgetProject(agent) };
-	});
-
 	registry.register("catalog.agents", async (args) => {
 		const sessionId = readString(args, "sessionId", { max: 200 });
+		const cwd = readString(args, "cwd", { max: 4096, allowAbsolutePath: true });
+		const disabled = args.disabled === undefined ? [] : readStringArray(args.disabled, "disabled", 500, 4096);
 		const agent = sessionId === undefined ? undefined : runtime.liveAgentOf(sessionId);
 		if (sessionId !== undefined && agent === undefined) {
 			throw new OpError("not-active", `会话不在运行中：${sessionId}`);
 		}
-		// 指令清单依赖具体会话的 cwd；没有活跃 Agent 时无从解析。
-		if (agent === undefined) return { items: [] };
 		// 带读取序号、来源标签与重复标记：面板据此分组，并把「同一份内容只发一次」写明。
-		return { items: await runtime.agentsFileItems(agent) };
+		if (agent !== undefined) return { items: await runtime.agentsFileItems(agent) };
+		// 无会话的层预演：按工作区 cwd 解析宿主指令链与插件追加目录；全局层没有 cwd，
+		// 用中性根 `$DSH_HOME` 解析，只会有用户级两条根与插件追加目录。
+		const root = cwd ?? resolveDshHome();
+		return { items: await runtime.agentsFileItemsForCwd(root, disabled) };
 	});
 
 	registry.register("preview.prompt", async (args) => {
-		// 两种模式：sessionId（真实装配）或 promptId（档案预演，供编辑器预览）。
+		// 层预演：无 Agent，按作用域层（可带草稿覆盖）投射本插件贡献的段。
+		const previewScope = readString(args, "scope", { max: 20 });
+		if (previewScope !== undefined) {
+			if (previewScope !== "global" && previewScope !== "workspace") {
+				throw new OpError("bad-request", "scope 只支持 global / workspace");
+			}
+			const cwdArg = readString(args, "cwd", { max: 4096, allowAbsolutePath: true });
+			// workspace 层可由 cwd 推导 key；global 层固定 "global"。空串按「未提供」处理。
+			const keyArg = readString(args, "key", { max: 200 });
+			const key = keyArg === undefined || keyArg === ""
+				? (previewScope === "workspace"
+					? (cwdArg === undefined ? "" : workspaceKey(cwdArg))
+					: "global")
+				: keyArg;
+			if (key === "") {
+				throw new OpError("bad-request", "工作区层预览需要 key 或 cwd");
+			}
+			const draft = args.draft === undefined || args.draft === null ? undefined : readOverrides(args.draft);
+			// 层文件不存在（新建草稿）时按空层计算，返回 `unsaved: true` 供界面提示。
+			return previewLayer(store, previewScope, store.getLayer(previewScope, key) ?? null, key, cwdArg, draft);
+		}
+		// 原有两种模式：sessionId（真实装配）或 promptId（档案预演，供编辑器预览）。
 		const sessionId = readString(args, "sessionId", { max: 200 });
 		const promptId = args.promptId === undefined || args.promptId === null
 			? undefined
@@ -550,12 +681,17 @@ export function registerRuntimeOps(registry: OpRegistry, deps: RuntimeOpDeps): v
 	// 指令预览：与提示词预览分开——指令是 durable user 消息，不是 system prompt 段。
 	// 按当前配置推算（含草稿里的禁用改动），不等会话先发一次请求。
 	registry.register("preview.instructions", async (args) => {
-		const sessionId = readSessionId(args);
-		const agent = runtime.liveAgentOf(sessionId);
-		if (agent === undefined) throw new OpError("not-active", `会话不在运行中：${sessionId}`);
+		const sessionId = readString(args, "sessionId", { max: 200 });
 		const disabled = args.disabled === undefined
 			? undefined
 			: readStringArray(args.disabled, "disabled", 500, 4096);
+		// 无会话的层预演：按 cwd 解析（全局层用中性根），与 catalog.agents 同一口径。
+		if (sessionId === undefined) {
+			const cwd = readString(args, "cwd", { max: 4096, allowAbsolutePath: true }) ?? resolveDshHome();
+			return runtime.previewInstructionsForCwd(cwd, disabled);
+		}
+		const agent = runtime.liveAgentOf(sessionId);
+		if (agent === undefined) throw new OpError("not-active", `会话不在运行中：${sessionId}`);
 		return runtime.previewInstructions(agent, disabled);
 	});
 

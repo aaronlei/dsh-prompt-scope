@@ -165,12 +165,21 @@ export function previewPrompt(args: {
 	planId?: string;
 	/** 保存后才会提交的会话覆盖项。 */
 	overrides?: Record<string, unknown>;
+	/** 层预演：作用域（global / workspace），与 sessionId / promptId 三选一。 */
+	scope?: "global" | "workspace";
+	/** 层预演：作用域层 key；workspace 可省略、由 cwd 推导。 */
+	key?: string;
+	/** 层预演：解析项目级来源的 cwd（global 层可省略）。 */
+	cwd?: string;
 }): Promise<ApiResult<PreviewResult>> {
 	const payload: Record<string, unknown> = {};
 	if (args.sessionId !== undefined) payload.sessionId = args.sessionId;
 	if (args.promptId !== undefined) payload.promptId = args.promptId;
 	if (args.append !== undefined) payload.append = args.append;
 	if (args.planId !== undefined) payload.planId = args.planId;
+	if (args.scope !== undefined) payload.scope = args.scope;
+	if (args.key !== undefined && args.key !== "") payload.key = args.key;
+	if (args.cwd !== undefined) payload.cwd = args.cwd;
 	if (args.overrides !== undefined) payload.draft = args.overrides;
 	return postOp<PreviewResult>("preview.prompt", payload);
 }
@@ -181,11 +190,16 @@ export function previewPrompt(args: {
  * @param sessionId - 目标会话。
  * @param disabled - 草稿里的禁用名单（面板未保存的勾选）；缺省用会话生效配置。
  */
-export function previewInstructions(sessionId: string, disabled?: readonly string[]): Promise<ApiResult<InstructionPreviewResult>> {
-	return postOp("preview.instructions", {
-		sessionId,
-		...(disabled === undefined ? {} : { disabled: [...disabled] }),
-	});
+export function previewInstructions(
+	sessionId?: string,
+	disabled?: readonly string[],
+	cwd?: string,
+): Promise<ApiResult<InstructionPreviewResult>> {
+	const payload: Record<string, unknown> = {};
+	if (sessionId !== undefined) payload.sessionId = sessionId;
+	if (cwd !== undefined) payload.cwd = cwd;
+	if (disabled !== undefined) payload.disabled = [...disabled];
+	return postOp("preview.instructions", payload);
 }
 
 /** 能力方案。 */
@@ -264,17 +278,13 @@ export const projectMcp = {
 	discovery(sessionId: string): Promise<ApiResult<{ discovery: ProjectMcpDiscovery }>> {
 		return postOp("mcp.discovery", { sessionId });
 	},
-	/** 显式连接选中的 server；成功后写入项目信任记录。 */
+	/** 连接选中的 server；继承会话要求工作区已启动，显式方案会话会同时打开合并开关。 */
 	connect(sessionId: string, names: string[]): Promise<ApiResult<{ discovery: ProjectMcpDiscovery }>> {
 		return postOp("mcp.discovery.connect", { sessionId, names });
 	},
-	/** 断开当前会话的 server（保留项目信任）。 */
+	/** 断开当前会话的 server；继承会话只改本会话覆盖，显式方案会话同时关闭启动。 */
 	disconnect(sessionId: string, names: string[]): Promise<ApiResult<{ discovery: ProjectMcpDiscovery }>> {
 		return postOp("mcp.discovery.disconnect", { sessionId, names });
-	},
-	/** 撤销当前项目的信任（不强制断开当前会话）。 */
-	forget(sessionId: string): Promise<ApiResult<{ discovery: ProjectMcpDiscovery }>> {
-		return postOp("mcp.discovery.forget", { sessionId });
 	},
 };
 
@@ -287,8 +297,11 @@ export const catalog = {
 		if (cwd !== undefined) payload.cwd = cwd;
 		return postOp("catalog.skills", payload);
 	},
-	mcp(sessionId?: string): Promise<ApiResult<McpCatalogInfo>> {
-		return postOp("catalog.mcp", sessionId === undefined ? {} : { sessionId });
+	mcp(sessionId?: string, cwd?: string): Promise<ApiResult<McpCatalogInfo>> {
+		const payload: Record<string, unknown> = {};
+		if (sessionId !== undefined) payload.sessionId = sessionId;
+		if (cwd !== undefined) payload.cwd = cwd;
+		return postOp("catalog.mcp", payload);
 	},
 	/**
 	 * 插件工具来源：按已安装插件包归属，带工具说明与全局排除态。
@@ -301,8 +314,16 @@ export const catalog = {
 		return postOp("catalog.plugin-tools");
 	},
 	/** AGENTS.md 等指令文件清单（与 AGENTS.md 的"会话 agent 列表"无关）。 */
-	instructionFiles(sessionId?: string): Promise<ApiResult<{ items: AgentsFileInfo[] }>> {
-		return postOp("catalog.agents", sessionId === undefined ? {} : { sessionId });
+	instructionFiles(
+		sessionId?: string,
+		cwd?: string,
+		disabled?: readonly string[],
+	): Promise<ApiResult<{ items: AgentsFileInfo[] }>> {
+		const payload: Record<string, unknown> = {};
+		if (sessionId !== undefined) payload.sessionId = sessionId;
+		if (cwd !== undefined) payload.cwd = cwd;
+		if (disabled !== undefined) payload.disabled = [...disabled];
+		return postOp("catalog.agents", payload);
 	},
 };
 

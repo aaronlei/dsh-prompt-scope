@@ -39,7 +39,13 @@ import type {} from "@deepseek-ai/dsh-system-prompt";
 import type {} from "@deepseek-ai/dsh-tools";
 import type { Config } from "../config.ts";
 import { pluginToolGroupOf } from "../plugin-tools.ts";
-import { isMcpServerEnabled, isMcpToolEnabled, isPluginToolEnabled, isSkillEnabled, mergeEffective } from "./merge.ts";
+import {
+	isMcpServerEnabled,
+	isMcpToolEnabled,
+	isPluginToolEnabled,
+	isSkillEnabled,
+	mergeEffective,
+} from "./merge.ts";
 import { ProjectMcpRuntime } from "./project-mcp-runtime.ts";
 import {
 	filterMcpResourceSection,
@@ -84,7 +90,7 @@ import type {
 	StoreLike,
 	ToolDefinitionLike,
 } from "./types.ts";
-import type { LayerSnapshot } from "../store/types.ts";
+import type { LayerSnapshot, ProjectMcpLayerState } from "../store/types.ts";
 import { nowIso, workspaceKey } from "../shared.ts";
 import { errorMessage, renderTemplate, type TemplateVars } from "./util.ts";
 
@@ -376,6 +382,30 @@ function snapshotOf(config: EffectiveConfigRecord): LayerSnapshot {
 }
 
 /**
+ * 保存会话配置时保留项目 MCP 状态。
+ *
+ * 会话面板只编辑宿主 MCP/技能等字段，不会提交 `projectMcp`；直接替换 overrides 会把
+ * 连接覆盖或显式方案的合并状态清掉。切换能力方案时则丢弃旧状态：继承/显式两种模式
+ * 的状态语义不同，不能跨模式复用。
+ */
+function preserveProjectMcp(
+	existing: LayerRecord | undefined,
+	planId: string | null,
+	overrides: OverridesRecord,
+): OverridesRecord {
+	const next = { ...overrides };
+	if (
+		next.projectMcp === undefined
+		&& existing !== undefined
+		&& existing.planId === planId
+		&& existing.overrides.projectMcp !== undefined
+	) {
+		next.projectMcp = existing.overrides.projectMcp;
+	}
+	return next;
+}
+
+/**
  * 快照 → 生效配置。
  *
  * `sources` 按「该会话已物化」补齐：装配不再合并上层，因此 workspace/global 恒为 false。
@@ -451,6 +481,7 @@ export class SessionRuntime {
 			logger: deps.logger,
 			cwdOf: (agent) => this.cwdOf(agent),
 			toolDefinitions: (agent) => this.mcpToolDefinitions(agent),
+			saveSessionState: (agent, state) => this.saveProjectMcpState(agent, state),
 		});
 	}
 
@@ -666,12 +697,13 @@ export class SessionRuntime {
 		cwd: string | undefined,
 	): LayerRecord {
 		const existing = this.readLayer("session", sessionId);
+		const nextOverrides = preserveProjectMcp(existing, planId, overrides);
 		const draft: LayerRecord = {
 			scope: "session",
 			key: sessionId,
 			planId,
 			...(cwd !== undefined ? { cwd } : existing?.cwd !== undefined ? { cwd: existing.cwd } : {}),
-			overrides,
+			overrides: nextOverrides,
 			updatedAt: existing?.updatedAt ?? nowIso(),
 		};
 		// 按三层实时合并：会话层未绑定方案时继承上层（`planId=null` 不阻断），
@@ -682,7 +714,7 @@ export class SessionRuntime {
 			key: sessionId,
 			planId,
 			...(draft.cwd !== undefined ? { cwd: draft.cwd } : {}),
-			overrides,
+			overrides: nextOverrides,
 			...(config !== undefined ? { snapshot: snapshotOf(config) } : {}),
 			derived: planId !== null && Object.keys(overrides).length > 0,
 		});
@@ -693,8 +725,51 @@ export class SessionRuntime {
 		for (const binding of this.bindings.values()) {
 			if (!binding.ready || String(binding.agent.id) !== sessionId) continue;
 			binding.refresh();
+			this.syncProjectMcp(binding.agent);
 			return;
 		}
+	}
+
+	/**
+	 * 让已挂载的项目 MCP 跟随工作区/会话层状态。
+	 *
+	 * 冻结会话不在此列：它的启动与连接状态在冻结时已写回会话层，接管时按那份状态恢复。
+	 */
+	private syncProjectMcp(agent: Agent): void {
+		this.projectMcp.sync(agent);
+	}
+
+	/**
+	 * 带 Agent 的 server 判定：已挂载的项目 server 恒可用，宿主 MCP 看能力方案名单。
+	 *
+	 * 项目 server 的启动/连接在挂载前已由 {@link ProjectMcpRuntime} 裁决；能走到这里的
+	 * 项目工具都是已挂载的，不能再被能力方案的 `mcp` 名单二次过滤。
+	 */
+	isServerEnabledForAgent(agent: Agent, config: EffectiveConfigRecord, server: string): boolean {
+		if (this.projectMcp.isProjectServer(agent, server)) return true;
+		return isMcpServerEnabled(config.mcp, server);
+	}
+
+	/**
+	 * 带 Agent 的工具判定：项目 server 的工具按项目级名单，其余沿用现有规则。
+	 */
+	isToolEnabledForAgent(
+		agent: Agent,
+		config: EffectiveConfigRecord,
+		publicName: string,
+		disabledPluginToolSources: readonly string[] = [],
+	): boolean {
+		const parsed = SessionRuntime.parseMcpToolName(publicName);
+		if (parsed !== undefined) {
+			if (this.projectMcp.isProjectServer(agent, parsed.server)) {
+				return true;
+			}
+			return isMcpToolEnabled(config.mcp, parsed.server, parsed.raw);
+		}
+		const group = pluginToolGroupOf(publicName);
+		if (group === undefined) return true;
+		if (disabledPluginToolSources.includes(group)) return false;
+		return isPluginToolEnabled(config.pluginTools, group, publicName);
 	}
 
 	/**
@@ -757,6 +832,7 @@ export class SessionRuntime {
 			if (!binding.ready) continue;
 			binding.refresh();
 			const agent = binding.agent;
+			this.syncProjectMcp(agent);
 			this.notifyClientSkillCatalog(String(agent.id), this.effective(agent).config.sources.planId);
 		}
 	}
@@ -1174,13 +1250,17 @@ export class SessionRuntime {
 		// 冻结即定型：用当前实时合并结果物化快照，而不是沿用建档时的旧值。
 		// 「先打开会话、后配方案」的会话必须在这里拿到最新配置，否则会带着空快照定型。
 		const config = this.mergedFor(agent);
+		// 项目 MCP 的状态也要一起定型：重启后按这份状态恢复，不再跟随工作区变化。
+		const overrides = { ...existing.overrides };
+		const projectState = this.projectMcp.freezeState(agent);
+		if (projectState !== undefined) overrides.projectMcp = projectState;
 		try {
 			this.deps.store.setLayer({
 				scope: "session",
 				key: sessionId,
 				planId: existing.planId,
 				cwd: this.cwdOf(agent),
-				overrides: existing.overrides,
+				overrides,
 				...(config !== undefined
 					? { snapshot: snapshotOf(config) }
 					: existing.snapshot !== undefined ? { snapshot: existing.snapshot } : {}),
@@ -1298,12 +1378,12 @@ export class SessionRuntime {
 		const { config } = this.effective(agent);
 		const parsed = SessionRuntime.parseMcpToolName(publicName);
 		if (parsed !== undefined) {
-			if (SessionRuntime.isToolEnabled(config, publicName)) return undefined;
+			if (this.isToolEnabledForAgent(agent, config, publicName)) return undefined;
 			return `[prompt-scope] 本会话已禁用 MCP 工具 ${publicName}（server：${parsed.server}）；如需使用请在会话能力面板中启用。`;
 		}
 		const excluded = this.disabledPluginToolSources();
 		const group = pluginToolGroupOf(publicName);
-		if (group === undefined || SessionRuntime.isToolEnabled(config, publicName, excluded)) return undefined;
+		if (group === undefined || this.isToolEnabledForAgent(agent, config, publicName, excluded)) return undefined;
 		if (excluded.includes(group)) {
 			return `[prompt-scope] 插件工具组 ${group} 已在「MCP → 插件工具」中被排除；如需使用请取消排除。`;
 		}
@@ -1334,11 +1414,23 @@ export class SessionRuntime {
 	 * @returns 宿主清单；宿主包不可用时返回空数组。
 	 */
 	private async hostedAgentsFiles(agent: Agent, signal?: AbortSignal): Promise<{ displayPath: string; absolutePath: string }[]> {
+		return this.hostedAgentsFilesAt(this.cwdOf(agent), signal);
+	}
+
+	/**
+	 * 指定 cwd 的宿主指令文件（user-global 两条根 + 仓库根到 cwd 逐层）。
+	 *
+	 * 与 {@link hostedAgentsFiles} 共用同一套发现；无会话的层预演直接按工作区 cwd 调用。
+	 *
+	 * @param cwd - 工作区目录。
+	 * @param signal - 取消信号。
+	 */
+	private async hostedAgentsFilesAt(cwd: string, signal?: AbortSignal): Promise<{ displayPath: string; absolutePath: string }[]> {
 		const files: { displayPath: string; absolutePath: string }[] = [];
 		try {
 			const mod = await import("@deepseek-ai/dsh-agent-instructions");
 			const discovered = await mod.discoverBaselineInstructionFiles({
-				cwd: this.cwdOf(agent),
+				cwd,
 				...(signal === undefined ? {} : { signal }),
 			});
 			for (const file of discovered) {
@@ -1399,7 +1491,26 @@ export class SessionRuntime {
 	 * @returns 按读取顺序排列的指令文件。
 	 */
 	async agentsFileItems(agent: Agent): Promise<AgentsFileItem[]> {
-		const entries = await this.instructionEntries(agent, new Set(this.effective(agent).config.agentsMd.disabled));
+		return this.fileItemsOf(
+			await this.instructionEntries(agent, new Set(this.effective(agent).config.agentsMd.disabled)),
+		);
+	}
+
+	/**
+	 * 无会话的指令清单（工作区层预演）：按 cwd 解析宿主指令链与插件追加目录。
+	 *
+	 * 与 `agentsFileItems` 共用同一套发现、读取序号与去重标记；`disabled` 传该层合并后的
+	 * 禁用名单（层预演里就是「跟随 / 覆盖」后的结果）。
+	 *
+	 * @param cwd - 工作区目录。
+	 * @param disabled - 视为禁用的 displayPath 集合。
+	 */
+	async agentsFileItemsForCwd(cwd: string, disabled: readonly string[] = []): Promise<AgentsFileItem[]> {
+		return this.fileItemsOf(await this.instructionEntriesAt(cwd, new Set(disabled)));
+	}
+
+	/** 指令条目 → 面板清单（读取序号、来源、合并标记）。 */
+	private fileItemsOf(entries: readonly InstructionEntry[]): AgentsFileItem[] {
 		const marks = markInstructionDuplicates(toDedupeInputs(entries));
 		return entries.map((entry, index) => {
 			const mark = marks[index];
@@ -1439,13 +1550,46 @@ export class SessionRuntime {
 	}
 
 	/**
+	 * 无会话的指令预览（工作区层 / 全局层预演）：按 cwd 解析待下发的指令消息。
+	 *
+	 * 与 `previewInstructions` 共用同一套发现、去重与消息帧构造；`disabled` 传该层合并后的
+	 * 禁用名单（层预演里就是「跟随 / 覆盖」后的结果）。
+	 *
+	 * @param cwd - 工作区目录（全局层用中性根 `$DSH_HOME`）。
+	 * @param disabledOverride - 层合并后的禁用名单。
+	 */
+	async previewInstructionsForCwd(cwd: string, disabledOverride?: readonly string[]): Promise<InstructionPreviewResult> {
+		const entries = await this.instructionEntriesAt(cwd, new Set(disabledOverride ?? []));
+		const marks = markInstructionDuplicates(toDedupeInputs(entries));
+		// 禁用、读不到、以及合并组里不下发的那几份都不进预览。
+		const files = sendableEntries(entries, marks).map((entry): PreviewInstructionFile => ({
+			displayPath: entry.displayPath,
+			content: entry.content,
+			step: entry.step,
+		}));
+		return previewInstructionMessages(files);
+	}
+
+	/**
 	 * 指令文件的全部候选（宿主读取的位置 + 本插件追加目录）：面板清单、预览、注入共用。
 	 *
 	 * @param agent - 目标会话。
 	 * @param disabled - 本次判定下视为禁用的 displayPath 集合（可以是草稿）。
 	 */
 	private async instructionEntries(agent: Agent, disabled: ReadonlySet<string>): Promise<InstructionEntry[]> {
-		const hosted = await this.hostedAgentsFiles(agent);
+		return this.instructionEntriesAt(this.cwdOf(agent), disabled);
+	}
+
+	/**
+	 * 指定 cwd 的指令文件全部候选（宿主读取的位置 + 本插件追加目录）。
+	 *
+	 * 无会话的层预演直接按工作区 cwd 调用；追加目录与 cwd 无关，仍按全局设置。
+	 *
+	 * @param cwd - 工作区目录。
+	 * @param disabled - 本次判定下视为禁用的 displayPath 集合。
+	 */
+	private async instructionEntriesAt(cwd: string, disabled: ReadonlySet<string>): Promise<InstructionEntry[]> {
+		const hosted = await this.hostedAgentsFilesAt(cwd);
 		const extra = this.extraAgentsFiles(hosted);
 		const dshGlobal = join(resolveDshHome(), "AGENTS.md");
 		const agentsGlobal = join(resolveAgentsHome(), "AGENTS.md");
@@ -1839,18 +1983,45 @@ export class SessionRuntime {
 
 	/** 把一个 agent 的当前状态写入会话层（恢复默认时用 null 覆盖）。 */
 	setSessionLayer(agent: Agent, planId: string | null, overrides: PendingSelection["overrides"]): LayerRecord {
+		const existing = this.sessionLayerOf(agent);
+		const nextOverrides = preserveProjectMcp(existing, planId, overrides);
 		// 写层与物化快照属于同一次操作：快照按三层实时合并（未冻结的会话装配也走这条路径），
 		// 因此「继承自工作区/全局方案 + 本会话覆盖」不会在保存时丢失。
-		const config = this.mergedFor(agent, { planId, overrides });
+		const config = this.mergedFor(agent, { planId, overrides: nextOverrides });
 		// updatedAt 由存储层生成，调用方只提交可写字段。
 		return this.deps.store.setLayer({
 			scope: "session",
 			key: String(agent.id),
 			planId,
 			cwd: this.cwdOf(agent),
-			overrides,
+			overrides: nextOverrides,
 			...(config !== undefined ? { snapshot: snapshotOf(config) } : {}),
 		});
+	}
+
+	/**
+	 * 写入会话层的项目 MCP 状态。
+	 *
+	 * 只改 `overrides.projectMcp`，保留计划绑定、快照与其他覆盖；冻结后拒绝写入，
+	 * 与 `mcp.discovery.connect/disconnect` 的锁定语义一致。
+	 */
+	private saveProjectMcpState(agent: Agent, state: ProjectMcpLayerState | undefined): void {
+		this.ensureSessionLayer(agent);
+		const existing = this.sessionLayerOf(agent);
+		if (existing === undefined) throw new Error("会话层尚未建立，不能保存项目 MCP 状态");
+		if (existing.frozenAt !== undefined) throw new Error("本会话已开始对话，项目 MCP 状态已锁定");
+		const overrides = { ...existing.overrides };
+		if (state === undefined) delete overrides.projectMcp;
+		else overrides.projectMcp = state;
+		this.deps.store.setLayer({
+			scope: "session",
+			key: String(agent.id),
+			planId: existing.planId,
+			cwd: this.cwdOf(agent),
+			overrides,
+			...(existing.snapshot !== undefined ? { snapshot: existing.snapshot } : {}),
+			...(existing.derived !== undefined ? { derived: existing.derived } : {}),
+		}, { allowMissingPlan: true });
 	}
 
 	/** 清理过期的 pending 记录。 */
@@ -1983,10 +2154,11 @@ export class SessionRuntime {
 			// 历史会话补判：`agent/pre-step` 只在产生新消息时触发，插件上线前就聊过很多轮的
 			// 会话不会走到那段逻辑，否则它们要等下一次发言才被冻结，期间界面允许编辑。
 			if (!subagent) this.freezeIfStarted(agent);
-			// 项目 .mcp.json：顶层会话按开关 + 信任后台连接；子代理复制父会话已挂载的
-			// 项目 server（Agent scope 是 loop 层的兄弟，不复制就看不到父会话的运行时挂载）。
+			// 项目 .mcp.json：子代理复制父会话已挂载的项目 server；冻结会话按冻结时写入
+			// 的状态恢复；未冻结会话跟随工作区/会话层状态同步。
 			if (subagent) this.inheritProjectMcp(agent);
-			else this.projectMcp.autoConnect(agent);
+			else if (this.isFrozen(String(agent.id))) this.projectMcp.restore(agent);
+			else this.projectMcp.sync(agent);
 		}
 		catch (error) {
 			this.deps.logger.warn(`[prompt-scope] 接管会话 ${String(agent.id)} 失败：${errorMessage(error)}`);
@@ -2167,7 +2339,8 @@ export class SessionRuntime {
 		scoped.tools.guard((execution) => {
 			if (!MCP_RESOURCE_TOOLS.includes(execution.name as (typeof MCP_RESOURCE_TOOLS)[number])) return undefined;
 			const server = resourceToolServer(execution.arguments);
-			if (server === undefined || this.isServerEnabled(this.effective(agent).config, server)) return undefined;
+			if (server === undefined) return undefined;
+			if (this.isServerEnabledForAgent(agent, this.effective(agent).config, server)) return undefined;
 			return `[prompt-scope] 本会话已禁用 MCP server ${server}；如需使用请在会话能力面板中启用。`;
 		});
 
@@ -2249,7 +2422,7 @@ export class SessionRuntime {
 			const parsed = SessionRuntime.parseMcpToolName(name);
 			if (parsed !== undefined) {
 				if (!restritable.has(name)) continue;
-				if (!isMcpToolEnabled(config.mcp, parsed.server, parsed.raw)) names.push(name);
+				if (!this.isToolEnabledForAgent(agent, config, name)) names.push(name);
 				continue;
 			}
 			// 插件工具：deny 名单不校验名字，可以直接写父 scope 里看不到的更深层注册
@@ -2257,7 +2430,7 @@ export class SessionRuntime {
 			if (pluginToolGroupOf(name) === undefined) continue;
 			// `run_code` 是 PTC 根保留的程序入口：宿主拒绝把它写进 restrict，由 guard 兜底。
 			if (name === RUN_CODE_NAME) continue;
-			if (!SessionRuntime.isToolEnabled(config, name, excluded)) names.push(name);
+			if (!this.isToolEnabledForAgent(agent, config, name, excluded)) names.push(name);
 		}
 		return names.sort();
 	}
@@ -2346,14 +2519,14 @@ export class SessionRuntime {
 		const effective = this.effective(agent);
 		let changed = false;
 		const sections = presentation.sections.map((section) => {
-			if (this.hiddenSection(section, effective.config) && section.text !== "") {
+			if (this.hiddenSection(section, agent, effective.config) && section.text !== "") {
 				changed = true;
 				return { ...section, text: "" };
 			}
 			if (section.name === MCP_RESOURCE_SECTION) {
 				const text = filterMcpResourceSection(
 					section.text,
-					(server) => isMcpServerEnabled(effective.config.mcp, server),
+					(server) => this.isServerEnabledForAgent(agent, effective.config, server),
 				);
 				if (text !== section.text) {
 					changed = true;
@@ -2367,13 +2540,13 @@ export class SessionRuntime {
 	}
 
 	/** 判断一个 MCP 段是否应被置空。 */
-	private hiddenSection(section: AssembledSection, config: EffectiveConfigRecord): boolean {
+	private hiddenSection(section: AssembledSection, agent: Agent, config: EffectiveConfigRecord): boolean {
 		if (!section.name.startsWith(MCP_SECTION_PREFIX)) return false;
 		// `mcp-client` 每个 server 可能贡献两个段：`mcp:<server>`（instructions）
 		// 与 `mcp:<server>:tools`（on-demand 目录）。两者必须同时处理，
 		// 否则禁用 server 时目录段残留，模型仍能看到"有这么些工具"。
 		const server = mcpSectionServer(section.name);
-		return server === undefined || !this.isServerEnabled(config, server);
+		return server === undefined || !this.isServerEnabledForAgent(agent, config, server);
 	}
 
 	/**

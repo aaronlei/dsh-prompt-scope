@@ -11,6 +11,7 @@ import { join } from "node:path";
 import { PromptScopeStore } from "../src/store/store.ts";
 import { StoreError } from "../src/store/validate.ts";
 import { registerStoreOps } from "../src/ops/store-ops.ts";
+import { workspaceKey } from "../src/shared.ts";
 import * as opsTypes from "../src/ops/types.ts";
 
 /** 基线配置。 */
@@ -462,6 +463,21 @@ test("store: setLayer 校验 planId 引用、必填与未知字段", (t) => {
 	assert.equal(layer.cwd, "/work/demo");
 	assert.deepEqual(layer.overrides.mcp.knownTools, { github: ["a"] });
 	assert.equal(store.getLayer("session", "session-1").cwd, "/work/demo");
+});
+
+test("store: 非会话层写入 promptAppend 被拒（临时追加文本只属于会话层）", (t) => {
+	const { store } = setup(t);
+	assertStoreError(
+		() => store.setLayer({ scope: "global", key: "global", planId: null, overrides: { promptAppend: "x" } }),
+		"bad-request",
+	);
+	assertStoreError(
+		() => store.setLayer({ scope: "workspace", key: "", cwd: "/work/demo", planId: null, overrides: { promptAppend: "x" } }),
+		"bad-request",
+	);
+	// 会话层仍允许：会话抽屉的「临时追加文本」写在这里。
+	const session = store.setLayer({ scope: "session", key: "s1", planId: null, overrides: { promptAppend: "x" } });
+	assert.equal(session.overrides.promptAppend, "x");
 });
 
 test("store: listLayers 按 global→workspace→session 排序", (t) => {
@@ -967,4 +983,59 @@ test("ops: 影响会话生效配置的写入会通知运行时刷新", (t) => {
 	assert.equal(calls, 2, "能力方案会被未冻结会话实时继承，必须刷新");
 	call("layer.set", { scope: "global", key: "global", planId: null, overrides: {} });
 	assert.equal(calls, 3, "作用域层变化会改变继承来的配置，必须刷新");
+});
+
+test("store: 工作区层的项目 MCP 启动/连接状态可持久化", (t) => {
+	const { dataDir, store } = setup(t);
+	const fileHash = "a".repeat(64);
+	const layer = store.setLayer({
+		scope: "workspace",
+		key: workspaceKey(dataDir),
+		cwd: dataDir,
+		planId: null,
+		overrides: {
+			projectMcp: {
+				root: dataDir,
+				fileHash,
+				started: ["srv"],
+				connected: ["srv"],
+			},
+		},
+	});
+	assert.deepEqual(layer.overrides.projectMcp, {
+		root: dataDir,
+		fileHash,
+		started: ["srv"],
+		connected: ["srv"],
+	});
+});
+
+test("store: 项目 MCP 状态拒绝非法 hash", (t) => {
+	const { dataDir, store } = setup(t);
+	assertStoreError(
+		() => store.setLayer({
+			scope: "workspace",
+			key: workspaceKey(dataDir),
+			cwd: dataDir,
+			planId: null,
+			overrides: {
+				projectMcp: { root: dataDir, fileHash: "nope", started: [], connected: [] },
+			},
+		}),
+		"bad-request",
+	);
+});
+
+test("store: 旧 settings.json 的 projectMcp.trusted 被忽略，只保留发现开关", (t) => {
+	const { dataDir, store } = setup(t);
+	writeFileSync(join(dataDir, "settings.json"), JSON.stringify({
+		skillRoots: [],
+		disabledSkillSources: [],
+		updatedAt: "2026-01-01T00:00:00.000Z",
+		projectMcp: {
+			enabled: true,
+			trusted: [{ root: dataDir, fileHash: "a".repeat(64), servers: ["srv"] }],
+		},
+	}));
+	assert.deepEqual(store.getSkillSettings()?.projectMcp, { enabled: true });
 });

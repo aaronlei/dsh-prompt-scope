@@ -47,7 +47,6 @@ import {
 	callApi,
 	failureText,
 	formatTime,
-	isAbsolutePath,
 	matchesKeyword,
 	parseTags,
 	tagsToText,
@@ -99,8 +98,6 @@ interface PlanData {
 	skills: SkillSummary[];
 	/** 技能来源表：分组排序与组说明都取这里（旧版 Host 缺省时为空）。 */
 	sources: SkillRootInfo[];
-	/** Host 实际使用的技能解析根（配置页默认是中性根，不取 dsh web 的启动目录）。 */
-	skillCwd?: string;
 	servers: McpServerInfo[];
 	/** 插件工具来源表（全集）：把伪 server 归并成「一个插件一张卡」，并补齐全局视图里没有的小组。 */
 	pluginSources: PluginToolSourceInfo[];
@@ -315,8 +312,6 @@ export function PlanEditor(props: { t: Translate }): ReactNode {
 	const locked = useLocked();
 	const [draft, setDraft] = useState<PlanDraft | null>(null);
 	const [search, setSearch] = useState("");
-	const [skillCwdInput, setSkillCwdInput] = useState("");
-	const [appliedSkillCwd, setAppliedSkillCwd] = useState("");
 	const [saving, setSaving] = useState(false);
 	const [actionError, setActionError] = useState<string | undefined>(undefined);
 	const [confirm, setConfirm] = useState<{ id: string; name: string } | undefined>(undefined);
@@ -333,7 +328,7 @@ export function PlanEditor(props: { t: Translate }): ReactNode {
 		const [planResult, promptResult, skillResult, mcpResult, pluginResult] = await Promise.all([
 			plans.list(),
 			prompts.list(),
-			catalog.skills(undefined, appliedSkillCwd === "" ? undefined : appliedSkillCwd),
+			catalog.skills(),
 			catalog.mcp(),
 			catalog.pluginTools(),
 		]);
@@ -344,14 +339,13 @@ export function PlanEditor(props: { t: Translate }): ReactNode {
 			prompts: promptResult.items,
 			skills: skillResult.ok ? skillResult.items : [],
 			sources: skillResult.ok ? (skillResult.sources ?? []) : [],
-			...(skillResult.ok && skillResult.cwd !== undefined ? { skillCwd: skillResult.cwd } : {}),
 			servers: mcpResult.ok ? mcpResult.servers : [],
 			// 归属表取不到时退回一组一卡，方案仍可按伪 server 名单勾选。
 			pluginSources: pluginResult.ok ? pluginResult.items : [],
 			...(skillResult.ok ? {} : { skillsError: failureText(skillResult, t) }),
 			...(mcpResult.ok ? {} : { mcpError: failureText(mcpResult, t) }),
 		};
-	}, [t, appliedSkillCwd]);
+	}, [t]);
 	const state = useAsync(load, [load]);
 
 	const data = state.data;
@@ -443,21 +437,6 @@ export function PlanEditor(props: { t: Translate }): ReactNode {
 		() => groupSkills(data?.skills ?? [], data?.sources ?? []),
 		[data?.skills, data?.sources],
 	);
-
-	/** 应用项目级技能解析目录：留空回到全局/用户级视图；非空必须是绝对路径。 */
-	const applySkillCwd = (): void => {
-		const value = skillCwdInput.trim();
-		setActionError(undefined);
-		if (value === "") {
-			setAppliedSkillCwd("");
-			return;
-		}
-		if (!isAbsolutePath(value)) {
-			setActionError(t("plan.skillCwdInvalid"));
-			return;
-		}
-		setAppliedSkillCwd(value);
-	};
 
 	/** 保存草稿（新建或更新）。 */
 	const saveDraft = async (): Promise<void> => {
@@ -601,20 +580,6 @@ export function PlanEditor(props: { t: Translate }): ReactNode {
 									<option value="only">{t("plan.skillModeOnly")}</option>
 								</Select>
 							</Field>
-							<Field label={t("plan.skillCwd")} hint={t("plan.skillCwdHint")}>
-								<div className="dps-rowWrap">
-									<TextInput
-										className="dps-grow"
-										value={skillCwdInput}
-										onChange={setSkillCwdInput}
-										placeholder={t("plan.skillCwdPlaceholder")}
-									/>
-									<Button size="small" onClick={applySkillCwd}>{t("plan.skillCwdApply")}</Button>
-								</div>
-							</Field>
-							{data?.skillCwd === undefined ? null : (
-								<div className="dps-hint">{t("plan.skillCwdCurrent", { cwd: data.skillCwd })}</div>
-							)}
 							{data?.skillsError === undefined ? null : <ErrorNotice message={data.skillsError} />}
 							<SkillGroups
 								t={t}

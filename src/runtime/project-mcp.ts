@@ -55,9 +55,9 @@ export interface ProjectMcpItem {
 export interface ProjectMcpDiscovery {
 	/** `.mcp.json` 绝对路径。 */
 	file: string;
-	/** 文件所在目录（信任记录的作用域键）。 */
+	/** 文件所在目录（自动连接记录的作用域键）。 */
 	root: string;
-	/** 文件内容 sha256（内容变化后旧信任失效）。 */
+	/** 文件内容 sha256（内容变化后旧自动连接失效）。 */
 	hash: string;
 	items: ProjectMcpItem[];
 	/** 文件级错误（JSON 损坏、缺少 mcpServers 等）；此时 items 为空。 */

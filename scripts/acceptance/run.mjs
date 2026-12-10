@@ -19,6 +19,7 @@
  * @module dsh-prompt-scope/acceptance/run
  */
 import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
@@ -630,6 +631,23 @@ async function waitForProjectMcpInheritance(call, sessionId, timeoutMs = 15_000)
 		if (Date.now() >= deadline) return undefined;
 		await new Promise((resolve) => setTimeout(resolve, 250));
 	}
+}
+
+/** 轮询会话的 catalog.mcp，等待 minimal 从工具列表消失。 */
+async function waitForProjectMcpAbsent(call, sessionId, timeoutMs = 15_000) {
+	const deadline = Date.now() + timeoutMs;
+	for (;;) {
+		const catalog = await call("catalog.mcp", { sessionId });
+		const found = (catalog.json?.servers ?? []).find((server) => server?.name === "minimal");
+		if (found === undefined) return true;
+		if (Date.now() >= deadline) return false;
+		await new Promise((resolve) => setTimeout(resolve, 250));
+	}
+}
+
+/** 与 `src/shared.ts` 的 workspaceKey 一致：sha1(cwd) 前 16 位。 */
+function workspaceKeyOf(cwd) {
+	return createHash("sha1").update(cwd, "utf8").digest("hex").slice(0, 16);
 }
 
 /** 排序后比较两个字符串数组。 */
@@ -1320,15 +1338,15 @@ async function checkPluginTools(ctx) {
 }
 
 // ---------------------------------------------------------------------------
-// 检查 10c：项目 .mcp.json 的发现、显式连接与信任
+// 检查 10c：项目 .mcp.json 的发现、启动与连接
 // ---------------------------------------------------------------------------
 
 /**
  * 项目 MCP 检查。
  *
  * 在探针会话 A 的 workDir 写一份 `.mcp.json`（最小 stdio MCP server + 冲突/不支持项），
- * 验证：发现只展示不执行、显式连接后工具进入会话、信任记录按文件 hash 失效、
- * 断开后工具消失、撤销信任清空记录。检查结束删除声明并恢复设置。
+ * 验证：发现只展示不执行；工作区层「启动+连接」后继承会话连上；继承会话可断开/重连；
+ * 工作区停止后会话无法连接；文件变化使状态失效；子代理继承；检查结束恢复设置与工作区层。
  */
 async function checkProjectMcp(ctx) {
 	const { state } = ctx;
@@ -1346,7 +1364,28 @@ async function checkProjectMcp(ctx) {
 	assert(existsSync(fixture), `缺少最小 MCP server 夹具：${fixture}`);
 
 	const before = expectOk(await call("settings.get", {}), "settings.get(project-mcp)");
-	const original = before.settings?.projectMcp ?? { enabled: false, trusted: [] };
+	const originalSettings = before.settings?.projectMcp ?? { enabled: false };
+	const beforeLayers = expectOk(await call("layer.list", {}), "layer.list(project-mcp)");
+	const originalLayer = (beforeLayers.items ?? []).find(
+		(layer) => asRecord(layer, "layer").scope === "workspace" && asRecord(layer, "layer").cwd === workDir,
+	);
+	const workspaceKey = workspaceKeyOf(workDir);
+	/** 保存工作区的项目 MCP 状态；保留该层原有的其他覆盖与方案绑定。 */
+	const saveWorkspaceState = async (started, connected, fileHash) => {
+		const current = expectOk(await call("layer.list", {}), "layer.list(current)").items?.find(
+			(layer) => asRecord(layer, "layer").scope === "workspace" && asRecord(layer, "layer").cwd === workDir,
+		);
+		const existing = current === undefined ? undefined : asRecord(current, "layer");
+		expectOk(await call("layer.set", {
+			scope: "workspace",
+			cwd: workDir,
+			planId: existing?.planId ?? null,
+			overrides: {
+				...(asRecord(existing?.overrides ?? {}, "workspace overrides")),
+				projectMcp: { root: workDir, fileHash, started, connected },
+			},
+		}), "layer.set(项目 MCP 状态)");
+	};
 	try {
 		expectOk(await call("settings.save", { projectMcp: { enabled: true } }), "settings.save(项目 MCP 开关)");
 		writeFileSync(
@@ -1371,6 +1410,7 @@ async function checkProjectMcp(ctx) {
 		const discovered = expectOk(await call("mcp.discovery", { sessionId }), "mcp.discovery");
 		const view = asRecord(discovered.discovery, "mcp.discovery.discovery");
 		assert(view.enabled === true, "项目 MCP 开关应已打开");
+		assert(view.mode === "inherited", `探针会话应继承工作区，实际 mode=${String(view.mode)}`);
 		assert(view.file === file, `发现文件应为 ${file}，实际 ${String(view.file)}`);
 		assert(view.root === workDir, `项目根应为 ${workDir}，实际 ${String(view.root)}`);
 		assert(typeof view.fileHash === "string" && /^[0-9a-f]{64}$/u.test(view.fileHash), "项目 MCP 文件应计算 sha256");
@@ -1378,32 +1418,32 @@ async function checkProjectMcp(ctx) {
 			const item = asRecord(raw, "mcp.discovery item");
 			return [String(item.name), item];
 		}));
-		assert(items.get("minimal")?.status === "pending", "发现后 minimal 应处于待连接状态（不自动执行）");
+		assert(items.get("minimal")?.status === "pending", "发现后 minimal 应处于待命状态（不自动执行）");
+		assert(items.get("minimal")?.started === false, "工作区未启动时 minimal 不应处于启动态");
+		assert(items.get("minimal")?.shouldConnect === false, "工作区未启动时不应触发连接");
 		assert(items.get("fake")?.status === "conflict", "与宿主同名 server 应标记冲突");
 		assert(items.get("sse-server")?.status === "unsupported", "sse transport 应标记不支持");
 		assert(items.get("templated")?.status === "unsupported", "${...} 变量展开应标记不支持");
 
-		// 显式连接：只有 minimal 应成功，冲突/不支持项不挂载。
-		const connected = expectOk(
-			await call("mcp.discovery.connect", { sessionId, names: ["minimal"] }),
-			"mcp.discovery.connect",
+		// 工作区层：启动 + 默认连接，继承会话应自动连上。
+		await saveWorkspaceState(["minimal"], ["minimal"], view.fileHash);
+		const connectedServer = await waitForProjectMcpInheritance(call, sessionId);
+		assert(connectedServer !== undefined, "工作区启动并连接后，继承会话应自动挂上 minimal");
+		const afterStart = asRecord(
+			expectOk(await call("mcp.discovery", { sessionId }), "mcp.discovery(已启动)").discovery,
+			"mcp.discovery(已启动)",
 		);
-		const connectedItems = new Map((connected.discovery?.items ?? []).map((raw) => {
-			const item = asRecord(raw, "mcp.discovery.connect item");
-			return [String(item.name), item];
-		}));
-		const minimal = connectedItems.get("minimal");
-		assert(minimal?.status === "connected", `minimal 应连接成功：${JSON.stringify(minimal)}`);
-		assert(Number(minimal?.toolCount) >= 1, "连接后应至少有 1 个工具");
+		const startedItem = (afterStart.items ?? []).map((raw) => asRecord(raw, "已启动 item"))
+			.find((item) => item.name === "minimal");
+		assert(startedItem?.started === true, "工作区启动后视图应标记 started");
+		assert(startedItem?.shouldConnect === true, "工作区默认连接后视图应标记 shouldConnect");
+		assert(Number(startedItem?.toolCount) >= 1, "连接后应至少有 1 个工具");
 
-		// 信任记录：按 root + 文件 hash 记住 minimal。
-		const trustedSettings = expectOk(await call("settings.get", {}), "settings.get(信任)");
-		const trusted = trustedSettings.settings?.projectMcp?.trusted ?? [];
+		// 旧的信任字段已删除；设置里只保留发现开关。
+		const afterConnect = expectOk(await call("settings.get", {}), "settings.get(连接后)");
 		assert(
-			trusted.some((entry) => asRecord(entry, "信任记录").root === workDir
-				&& asRecord(entry, "信任记录").fileHash === view.fileHash
-				&& (asRecord(entry, "信任记录").servers ?? []).includes("minimal")),
-			"连接成功后应写入项目信任记录",
+			afterConnect.settings?.projectMcp?.trusted === undefined,
+			"项目 MCP 设置不应再有 trusted 字段",
 		);
 
 		// 真实会话目录里出现 minimal server 与工具。
@@ -1419,8 +1459,23 @@ async function checkProjectMcp(ctx) {
 			"minimal 的工具 mcp__minimal__project_mcp_echo 应进入会话",
 		);
 
+		// 继承会话只能管连接：断开后回到待命，工作区状态不变。
+		expectOk(await call("mcp.discovery.disconnect", { sessionId, names: ["minimal"] }), "mcp.discovery.disconnect");
+		const afterDisconnect = asRecord(
+			expectOk(await call("mcp.discovery", { sessionId }), "mcp.discovery(断开后)").discovery,
+			"mcp.discovery(断开后)",
+		);
+		const disconnectedItem = (afterDisconnect.items ?? []).map((raw) => asRecord(raw, "断开后 item"))
+			.find((item) => item.name === "minimal");
+		assert(disconnectedItem?.started === true, "会话断开不应改变工作区启动态");
+		assert(disconnectedItem?.shouldConnect === false, "会话断开后不应再自动连接");
+		assert(await waitForProjectMcpAbsent(call, sessionId), "断开后工具应从会话消失");
+
+		// 继承会话可以重新连接（工作区仍处于启动态）。
+		expectOk(await call("mcp.discovery.connect", { sessionId, names: ["minimal"] }), "mcp.discovery.connect(重连)");
+		assert(await waitForProjectMcpInheritance(call, sessionId) !== undefined, "重新连接后 minimal 应恢复");
+
 		// 子代理继承：父会话挂载的项目 MCP 应复制到新的子 Agent scope。
-		// DSH 的父子 Agent scope 是兄弟，插件在子代理接管时重放父会话的挂载配置。
 		rmSync(triggerResult, { force: true });
 		writeFileSync(trigger, "go", "utf8");
 		const childSession = await waitForMcpChildSession(triggerResult);
@@ -1432,7 +1487,25 @@ async function checkProjectMcp(ctx) {
 			"子代理继承的项目 MCP 工具应进入其会话",
 		);
 
-		// 文件内容变化：旧信任按 hash 失效，需要重新确认。
+		// 工作区停止：继承会话不能再连接，已挂载项应被断开。
+		await saveWorkspaceState([], [], view.fileHash);
+		assert(await waitForProjectMcpAbsent(call, sessionId), "工作区停止后已挂载项应断开");
+		const stopped = asRecord(
+			expectOk(await call("mcp.discovery", { sessionId }), "mcp.discovery(未启动)").discovery,
+			"mcp.discovery(未启动)",
+		);
+		const stoppedItem = (stopped.items ?? []).map((raw) => asRecord(raw, "未启动 item"))
+			.find((item) => item.name === "minimal");
+		assert(stoppedItem?.started === false, "工作区停止后视图应标记未启动");
+		expectBusinessError(
+			await call("mcp.discovery.connect", { sessionId, names: ["minimal"] }),
+			"未启动时连接应被拒绝",
+			"bad-request",
+		);
+
+		// 重新启动并连接，再修改文件：旧 hash 状态失效，需要重新启动。
+		await saveWorkspaceState(["minimal"], ["minimal"], view.fileHash);
+		assert(await waitForProjectMcpInheritance(call, sessionId) !== undefined, "重新启动后 minimal 应恢复");
 		writeFileSync(
 			file,
 			JSON.stringify({
@@ -1446,28 +1519,15 @@ async function checkProjectMcp(ctx) {
 			}, null, 2),
 			"utf8",
 		);
+		// 文件变化本身不会触发同步；重写一次工作区层让运行时重新对账（旧 hash 因此失效）。
+		await saveWorkspaceState(["minimal"], ["minimal"], view.fileHash);
 		const changed = expectOk(await call("mcp.discovery", { sessionId }), "mcp.discovery(文件变化)");
-		assert(changed.discovery?.trusted === false, "文件内容变化后旧信任应失效");
-		assert(
-			(changed.discovery?.items ?? []).every((raw) => asRecord(raw, "变更后 item").trusted === false),
-			"变更后所有发现项都不应再标记为已信任",
-		);
-
-		// 断开后工具从会话消失。
-		expectOk(await call("mcp.discovery.disconnect", { sessionId, names: ["minimal"] }), "mcp.discovery.disconnect");
-		const afterDisconnect = expectOk(await call("catalog.mcp", { sessionId }), "catalog.mcp(断开后)");
-		assert(
-			!(afterDisconnect.servers ?? []).some((raw) => asRecord(raw, "server").name === "minimal"),
-			"断开后 catalog.mcp 不应再有 minimal",
-		);
-
-		// 撤销项目信任。
-		expectOk(await call("mcp.discovery.forget", { sessionId }), "mcp.discovery.forget");
-		const afterForget = expectOk(await call("settings.get", {}), "settings.get(撤销信任)");
-		assert(
-			!(afterForget.settings?.projectMcp?.trusted ?? []).some((entry) => asRecord(entry, "信任记录").root === workDir),
-			"撤销信任后不应再有该项目的记录",
-		);
+		assert(changed.discovery?.stale === true, "文件内容变化后旧状态应标记 stale");
+		const changedItem = (changed.discovery?.items ?? []).map((raw) => asRecord(raw, "变更后 item"))
+			.find((item) => item.name === "minimal");
+		assert(changedItem?.started === false, "文件变化后启动状态应失效");
+		assert(changedItem?.shouldConnect === false, "文件变化后不应再自动连接");
+		assert(await waitForProjectMcpAbsent(call, sessionId), "文件变化后工具应从会话消失");
 	}
 	finally {
 		try {
@@ -1478,8 +1538,20 @@ async function checkProjectMcp(ctx) {
 		catch {
 			// 清理失败不掩盖主体断言。
 		}
-		// 恢复原设置；即使主体失败也要执行。
-		await call("settings.save", { projectMcp: original }).catch(() => undefined);
+		// 恢复原设置与工作区层；即使主体失败也要执行。
+		await call("settings.save", { projectMcp: { enabled: originalSettings.enabled === true } }).catch(() => undefined);
+		if (originalLayer === undefined) {
+			await call("layer.clear", { scope: "workspace", key: workspaceKey }).catch(() => undefined);
+		}
+		else {
+			const layer = asRecord(originalLayer, "original layer");
+			await call("layer.set", {
+				scope: "workspace",
+				cwd: workDir,
+				planId: layer.planId ?? null,
+				overrides: asRecord(layer.overrides ?? {}, "original overrides"),
+			}).catch(() => undefined);
+		}
 	}
 }
 
@@ -2453,7 +2525,7 @@ const CHECKS = [
 	{ id: "catalog", title: "能力目录 skills/mcp", fn: checkCatalog },
 	{ id: "mcp-all-off", title: "MCP server 全部停用（显式 only + 空名单）", fn: checkMcpAllOff },
 	{ id: "plugin-tools", title: "插件工具来源/全局排除/会话级启停", fn: checkPluginTools },
-	{ id: "project-mcp", title: "项目 .mcp.json 发现/显式连接/信任", fn: checkProjectMcp },
+	{ id: "project-mcp", title: "项目 .mcp.json 发现/启动/连接", fn: checkProjectMcp },
 	{ id: "settings-sources", title: "技能来源设置与热生效", fn: checkSettingsSources },
 	{ id: "agents-md", title: "AGENTS.md 会话级禁用", fn: checkAgentsMd },
 	{ id: "extra-roots", title: "追加指令目录", fn: checkExtraRoots },

@@ -6,7 +6,12 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { cloneToolMap } from "../src/store/merge.ts";
-import { isMcpServerEnabled, isMcpToolEnabled, isSkillEnabled, mergeEffective } from "../src/runtime/merge.ts";
+import {
+	isMcpServerEnabled,
+	isMcpToolEnabled,
+	isSkillEnabled,
+	mergeEffective,
+} from "../src/runtime/merge.ts";
 import { isAllowed, workspaceKey } from "../src/shared.ts";
 
 /** 构造一层记录。 */
@@ -157,7 +162,8 @@ test("merge: 覆盖从粗到细累计，mcp 工具映射按 server 合并", () =
 				mcp: { disabledTools: { github: ["b"], filesystem: ["x"] }, knownTools: { github: ["b", "c"] } },
 				skills: { enabled: ["global-skill"] },
 			}),
-			layer("session", "s1", "p1", {
+			// 会话不显式绑定方案：plan 来源是 global，global 的覆盖才参与累计。
+			layer("session", "s1", null, {
 				mcp: { disabledTools: { filesystem: ["y"] }, knownTools: { filesystem: ["z"] } },
 				skills: { disabled: ["session-skill"] },
 			}),
@@ -171,12 +177,42 @@ test("merge: 覆盖从粗到细累计，mcp 工具映射按 server 合并", () =
 	assert.deepEqual(result.mcp.knownTools, { github: ["b", "c"], filesystem: ["z"] });
 });
 
+test("merge: 覆盖只从方案来源层开始累计", () => {
+	// 工作区层绑定 laravel 方案，且 MCP 块切成本层覆盖、取消勾选 laravel-boost 后保存为空名单。
+	const laravel = plan("laravel", { mcp: mcp({ mode: "only", servers: ["laravel-boost"] }) });
+	const workspace = layer("workspace", "0123456789abcdef", "laravel", {
+		mcp: { mode: "only", servers: [], disabled: [], disabledTools: {} },
+	});
+	// 继承工作区：方案来源是 workspace，workspace 覆盖生效。
+	const inherited = merge([workspace, layer("session", "s1", null)], { plans: [laravel] });
+	assert.equal(inherited.sources.planId, "laravel", "方案仍从工作区继承");
+	assert.equal(isMcpServerEnabled(inherited.mcp, "laravel-boost"), false, "继承时工作区覆盖生效");
+
+	// 显式选方案：方案来源是 session，工作区覆盖不参与。
+	const ownPlan = merge([workspace, layer("session", "s2", "laravel")], { plans: [laravel] });
+	assert.equal(ownPlan.sources.planId, "laravel");
+	assert.equal(isMcpServerEnabled(ownPlan.mcp, "laravel-boost"), true, "显式选方案时不叠工作区覆盖");
+});
+
 test("merge: promptAppend 为 null 时清空", () => {
 	const result = merge([
 		layer("global", "global", null, { promptAppend: "global" }),
 		layer("session", "s1", null, { promptAppend: null }),
 	]);
 	assert.equal(result.promptAppend, "");
+});
+
+test("merge: promptAppend 只采纳会话层，非会话层的旧值忽略", () => {
+	const legacy = merge([
+		layer("global", "global", null, { promptAppend: "global 旧值" }),
+		layer("workspace", "0123456789abcdef", null, { promptAppend: "workspace 旧值" }),
+	]);
+	assert.equal(legacy.promptAppend, "");
+	const withSession = merge([
+		layer("global", "global", null, { promptAppend: "global 旧值" }),
+		layer("session", "s1", null, { promptAppend: "会话临时要求" }),
+	]);
+	assert.equal(withSession.promptAppend, "会话临时要求");
 });
 
 test("merge: 能力方案不存在时安全回退，不抛错", () => {

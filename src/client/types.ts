@@ -218,9 +218,23 @@ export interface Overrides {
 	promptAppend?: string | null;
 	skills?: { mode?: SelectionMode; enabled?: string[]; disabled?: string[] };
 	mcp?: { mode?: SelectionMode; servers?: string[]; disabled?: string[]; disabledTools?: Record<string, string[]> };
+	/** 项目 `.mcp.json` 的启动与连接状态；与宿主 MCP 名单互不混用。 */
+	projectMcp?: ProjectMcpLayerState;
 	pluginTools?: { mode?: SelectionMode; groups?: string[]; disabled?: string[]; disabledTools?: Record<string, string[]> };
 	/** AGENTS.md 等指令文件的会话级禁用（按 displayPath）。 */
 	agentsMd?: { disabled?: string[] };
+}
+
+/** 项目 `.mcp.json` 在某一层上的启动与连接状态。 */
+export interface ProjectMcpLayerState {
+	/** 项目根（`.mcp.json` 所在目录）绝对路径。 */
+	root: string;
+	/** 保存时的文件内容 sha256。 */
+	fileHash: string;
+	/** 已启动的 server 名。 */
+	started: string[];
+	/** 已连接/默认连接的 server 名。 */
+	connected: string[];
 }
 
 /** 作用域层。`key`：global 固定 "global"；workspace=sha1(cwd) 前 16 位；session=sessionId。 */
@@ -248,6 +262,8 @@ export interface EffectiveConfig {
 	skills: PlanSkills;
 	mcp: PlanMcp;
 	pluginTools: PlanPluginTools;
+	/** 被禁用的指令文件（displayPath）；Host 合并结果里始终是完整名单。 */
+	agentsMd: { disabled: string[] };
 	sources: {
 		planId: string | null;
 		sessionLayer: boolean;
@@ -347,6 +363,10 @@ export interface PreviewResult {
 	tokens: number;
 	/** 预览时实际生效的合并配置（Host 返回时展示来源）。 */
 	effective?: EffectiveConfig;
+	/** 层预演的口径说明（Host 返回）：只含本插件贡献的段。 */
+	note?: string;
+	/** 层预演时该层尚未保存（按空层合并计算）。 */
+	unsaved?: boolean;
 	/** 旧字段兼容：若 Host 仍返回 totalChars。 */
 	totalChars?: number;
 }
@@ -443,20 +463,9 @@ export interface InstructionSourceInfo {
 	unresolved?: string;
 }
 
-/** 一个已确认的项目 MCP 信任记录。 */
-export interface ProjectMcpTrustInfo {
-	/** 项目根（`.mcp.json` 所在目录）。 */
-	root: string;
-	/** 确认时的文件内容 hash。 */
-	fileHash: string;
-	/** 该项目允许自动连接的 server 名。 */
-	servers: string[];
-}
-
 /** 项目 `.mcp.json` 自动发现设置。 */
 export interface ProjectMcpSettingsInfo {
 	enabled: boolean;
-	trusted: ProjectMcpTrustInfo[];
 }
 
 /** 会话面板：一个项目 MCP 发现项。 */
@@ -469,19 +478,28 @@ export interface ProjectMcpViewItem {
 	reason?: string;
 	/** 已连接时的工具数。 */
 	toolCount?: number;
-	/** 当前文件是否已被信任（下次会话自动连接）。 */
-	trusted: boolean;
+	/** 当前作用域是否已启动。 */
+	started: boolean;
+	/** 按启动和连接状态，当前会话是否应当连接它。 */
+	shouldConnect: boolean;
+	/** 当前会话是否真的挂上了 mcp-client。 */
+	connected: boolean;
+	/** 现在能否发起连接。 */
+	canConnect: boolean;
 }
 
 /** `mcp.discovery` 返回的会话视图。 */
 export interface ProjectMcpDiscovery {
 	enabled: boolean;
+	/** 继承工作区 / 显式选能力方案。 */
+	mode: "inherited" | "plan";
 	cwd: string;
 	file?: string;
 	root?: string;
 	fileHash?: string;
-	trusted: boolean;
 	pending: boolean;
+	/** 已保存状态绑定的文件内容与当前文件不一致，需要重新启动。 */
+	stale: boolean;
 	items: ProjectMcpViewItem[];
 	error?: string;
 }
@@ -531,6 +549,8 @@ export interface McpCatalogInfo {
 	servers: McpServerInfo[];
 	/** 会话运行在 PTC 根注册表下：模型只能直接调用 `run_code`，其余工具在程序里调用。 */
 	ptc?: boolean;
+	/** 无会话、按 cwd 预览时附带的项目 `.mcp.json` 发现结果（只读，不连接）。 */
+	project?: ProjectMcpDiscovery;
 }
 
 /** 一条插件工具。 */

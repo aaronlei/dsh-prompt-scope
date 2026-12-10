@@ -80,12 +80,25 @@ function fakeRuntime(store, warnings = []) {
 		pending: new Map(),
 		cwdOf: (agent) => agent.session.header.cwd,
 		promptById: () => undefined,
+		projectMcp: {
+			sync: () => {},
+			restore: () => {},
+			freezeState: () => undefined,
+			inherit: () => {},
+			disposeAgent: async () => {},
+			awaitPending: async () => {},
+			mountedNames: () => [],
+			isProjectServer: () => false,
+			disconnect: async () => {},
+		},
+		effective: () => ({ config: { mcp: { mode: "all", servers: [], disabled: [], disabledTools: {} } } }),
 	};
 	for (const name of [
 		"sessionLayerOf", "readLayer", "snapshotOf", "materialize", "refreshSnapshot", "mergedFor", "mergeLayers",
 		"ensureSessionLayer", "isFrozen", "freeze", "migrateSessionLayers", "mergedForLayer",
 		"effectiveWith", "setSessionLayerOffline", "freezeIfStarted", "hasUserMessage",
-		"sessionArchiveIndex", "archiveHasUserMessage",
+		"sessionArchiveIndex", "archiveHasUserMessage", "syncProjectMcp",
+		"isServerEnabledForAgent", "isToolEnabledForAgent",
 	]) {
 		runtime[name] = SessionRuntime.prototype[name];
 	}
@@ -151,6 +164,24 @@ test("未冻结：上层方案改动穿透到会话生效配置", () => {
 	store.setLayer({ scope: "global", key: "global", planId: null, overrides: {} });
 	const after = runtime.effectiveWith(AGENT).config;
 	assert.deepEqual(after.skills.enabled, [], "未冻结的会话应按实时合并，而不是沿用建档快照");
+});
+
+test("项目 MCP：未冻结会话的配置变化交给运行时同步", () => {
+	const runtime = fakeRuntime(fakeStore([]));
+	let synced = 0;
+	runtime.projectMcp.sync = () => {
+		synced += 1;
+	};
+	runtime.syncProjectMcp(AGENT);
+	assert.equal(synced, 1, "SessionRuntime 只负责触发，启动/连接判定由 ProjectMcpRuntime 负责");
+});
+
+test("项目 MCP 判定：已挂载的项目 server 不受宿主 MCP 名单二次过滤", () => {
+	const runtime = fakeRuntime(fakeStore([]));
+	runtime.projectMcp.isProjectServer = (_agent, name) => name === "server-a";
+	const config = { mcp: { mode: "only", servers: [], disabled: ["server-a"], disabledTools: {} } };
+	assert.equal(runtime.isServerEnabledForAgent(AGENT, config, "server-a"), true, "项目 server 已由运行时裁决");
+	assert.equal(runtime.isServerEnabledForAgent(AGENT, config, "host-a"), false, "宿主 server 仍按 config.mcp");
 });
 
 test("冻结：首次见到用户消息后写入 frozenAt，此后不可撤销", () => {

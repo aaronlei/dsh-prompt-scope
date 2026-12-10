@@ -33,6 +33,12 @@ export interface PreviewProps {
 	planId?: string;
 	/** 未保存的会话覆盖项。 */
 	overrides?: Record<string, unknown>;
+	/** 层预演：作用域（global / workspace），与 sessionId / promptId 三选一。 */
+	scope?: "global" | "workspace";
+	/** 层预演：作用域层 key；workspace 可省略、由 cwd 推导。 */
+	layerKey?: string;
+	/** 层预演：解析项目级来源的 cwd。 */
+	cwd?: string;
 }
 
 /** 单段落来源徽标：本插件注入的段落标注可编辑来源。 */
@@ -103,7 +109,7 @@ function SectionTexts(props: { t: Translate; sections: PreviewResult["sections"]
 
 /** 预览弹窗。 */
 export function Preview(props: PreviewProps): ReactNode {
-	const { t, open, onClose, sessionId, promptId, append, planId, overrides } = props;
+	const { t, open, onClose, sessionId, promptId, append, planId, overrides, scope, layerKey, cwd } = props;
 	const [toast, showToast] = useToast();
 	const load = useCallback(async (): Promise<PreviewResult | undefined> => {
 		if (!open) return undefined;
@@ -113,10 +119,13 @@ export function Preview(props: PreviewProps): ReactNode {
 			...(append === undefined ? {} : { append }),
 			...(planId === undefined ? {} : { planId }),
 			...(overrides === undefined ? {} : { overrides }),
+			...(scope === undefined ? {} : { scope }),
+			...(layerKey === undefined ? {} : { key: layerKey }),
+			...(cwd === undefined ? {} : { cwd }),
 		});
 		if (!result.ok) throw new Error(failureText(result, t));
 		return result;
-	}, [open, sessionId, promptId, append, planId, overrides, t]);
+	}, [open, sessionId, promptId, append, planId, overrides, scope, layerKey, cwd, t]);
 	const state = useAsync(load, [load]);
 	// 段落清单动辄几十行，默认收起，让「渲染全文」直接露出来；逐段文本同理。
 	const [sectionsOpen, setSectionsOpen] = useState(false);
@@ -153,6 +162,8 @@ export function Preview(props: PreviewProps): ReactNode {
 				{state.error === undefined ? null : <div className="dps-error" role="alert">{state.error}</div>}
 				{state.data === undefined ? null : (
 					<div className="dps-stack">
+						{state.data.note === undefined ? null : <div className="dps-hint">{state.data.note}</div>}
+						{state.data.unsaved === true ? <div className="dps-hint">{t("preview.unsavedLayer")}</div> : null}
 						<div className="dps-previewMeta">
 							<span className="dps-previewStat">{t("preview.summary", { count: state.data.sections.length, tokens: state.data.tokens })}</span>
 							<span className="dps-previewStat">{t("preview.totalTokens", { tokens: state.data.tokens })}</span>

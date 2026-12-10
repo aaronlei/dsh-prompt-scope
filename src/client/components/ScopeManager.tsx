@@ -28,15 +28,11 @@ import {
 	ConfirmDialog,
 	EmptyState,
 	ErrorNotice,
-	Field,
 	Icon,
 	IconButton,
 	Loading,
 	Modal,
-	Select,
 	TabPage,
-	TextArea,
-	TextInput,
 	Toast,
 	callApi,
 	failureText,
@@ -45,6 +41,7 @@ import {
 	useLocked,
 	useToast,
 } from "./shared.tsx";
+import { LayerEditor, type LayerDraft } from "./LayerEditor.tsx";
 
 /** 作用域下拉与列表分组的顺序：由具体到通用。 */
 const SCOPE_ORDER: ScopeKind[] = ["session", "workspace", "global"];
@@ -210,19 +207,6 @@ type ScopeRow =
 	| { kind: "layer"; layer: ScopeLayer }
 	| { kind: "live"; agent: AgentSession };
 
-/** 编辑中的作用域层草稿。 */
-interface LayerDraft {
-	scope: ScopeKind;
-	key: string;
-	cwd: string;
-	/** 空串表示不绑定能力方案（提交为 null）。 */
-	planId: string;
-	promptAppend: string;
-	/** 除 promptAppend 外的覆盖项 JSON。 */
-	overridesText: string;
-	overridesError?: string;
-}
-
 /** 作用域中文名对应的 locale key。 */
 const SCOPE_LABEL_KEY: Record<ScopeKind, string> = {
 	session: "scope.session",
@@ -236,46 +220,28 @@ function shortSessionId(key: string): string {
 	return core.length > 12 ? `${core.slice(0, 8)}…` : core;
 }
 
-/** 解析覆盖项 JSON；非对象返回 `undefined`。 */
-function parseOverrides(text: string): Overrides | undefined {
-	const trimmed = text.trim();
-	if (trimmed === "") return {};
-	let parsed: unknown;
-	try {
-		parsed = JSON.parse(trimmed);
-	}
-	catch {
-		return undefined;
-	}
-	if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) return undefined;
-	return parsed as Overrides;
-}
-
 /** 把已存在的层转成草稿。 */
 function draftOfLayer(layer: ScopeLayer): LayerDraft {
-	const overrides = layer.overrides ?? {};
-	const promptAppend = typeof overrides.promptAppend === "string" ? overrides.promptAppend : "";
-	const rest: Overrides = { ...overrides };
-	delete rest.promptAppend;
+	const overrides: Overrides = { ...(layer.overrides ?? {}) };
+	// 临时追加文本只属于会话层：工作区/全局层不再允许，旧数据里的该字段直接丢弃。
+	delete overrides.promptAppend;
 	return {
-		scope: layer.scope,
+		scope: layer.scope === "global" ? "global" : "workspace",
 		key: layer.key,
 		cwd: layer.cwd ?? "",
 		planId: layer.planId ?? "",
-		promptAppend,
-		overridesText: JSON.stringify(rest, null, 2),
+		overrides,
 	};
 }
 
 /** 新建草稿。 */
-function emptyDraft(scope: ScopeKind): LayerDraft {
+function emptyDraft(scope: "global" | "workspace"): LayerDraft {
 	return {
 		scope,
 		key: scope === "global" ? "global" : "",
 		cwd: "",
 		planId: "",
-		promptAppend: "",
-		overridesText: "",
+		overrides: {},
 	};
 }
 
@@ -420,20 +386,10 @@ export function ScopeManager(props: {
 		setDraft(emptyDraft("global"));
 	};
 
-	/** 保存草稿：workspace 层可只给 cwd，由 Host 推导 key；手填 key 时由 Host 校验一致性。 */
-	const saveDraft = async (): Promise<void> => {
+	/** 保存草稿：overrides 由结构化面板按「跟随 / 覆盖」状态构造。 */
+	const saveDraft = async (overrides: Overrides): Promise<void> => {
 		if (draft === null) return;
 		setActionError(undefined);
-		const parsed = parseOverrides(draft.overridesText);
-		if (parsed === undefined) {
-			patchDraft({ overridesError: t("scope.invalidJson", { error: t("error.badRequest") }) });
-			return;
-		}
-		const overrides = parsed;
-		const append = draft.promptAppend.trim();
-		if (append === "") delete overrides.promptAppend;
-		else overrides.promptAppend = draft.promptAppend;
-
 		const cwd = draft.cwd.trim();
 		const key = draft.scope === "global" ? "global" : draft.key.trim();
 		// workspace 层给 cwd 即可，key 由 Host 按 sha1(cwd) 推导；手填 key 时 Host 会校验一致性。
@@ -602,65 +558,24 @@ export function ScopeManager(props: {
 							{/* 作用域由入口决定（工作区页签建工作区层，全局「+」建全局层），
 							    表单里不再允许切换，免得「编辑全局」变成「新建工作区」。 */}
 							<Button onClick={() => setDraft(null)} disabled={saving}>{t("cancel")}</Button>
-							<Button variant="primary" onClick={() => void saveDraft()} disabled={saving || locked}>
+							<Button variant="primary" onClick={() => void saveDraft(draft.overrides)} disabled={saving || locked}>
 								{saving ? t("saving") : t("save")}
 							</Button>
 						</div>
 					</div>
-					<div className="dps-cardBody dps-stack">
-						<div className="dps-fieldRow">
-							<Field label={t("scope.plan")}>
-								<Select value={draft.planId} onChange={(planId) => patchDraft({ planId })}>
-									<option value="">{t("scope.planNone")}</option>
-									{(data?.plans ?? []).map((plan) => (
-										<option key={plan.id} value={plan.id}>{plan.name}</option>
-									))}
-								</Select>
-							</Field>
-						</div>
-
-						{draft.scope === "global" ? (
-							<div className="dps-hint">{t("scope.globalKeyHint")}</div>
-						) : draft.scope === "workspace" ? (
-							<>
-								<Field label={t("scope.knownCwd")}>
-									<div className="dps-rowWrap">
-										{knownCwds.length === 0 ? <span className="dps-muted">{t("empty")}</span> : null}
-										{knownCwds.map((cwd) => (
-											<Button key={cwd} size="small" onClick={() => patchDraft({ cwd, key: "" })}>
-												{cwd}
-											</Button>
-										))}
-									</div>
-								</Field>
-								<Field label="cwd" hint={t("scope.workspaceKeyHint")}>
-									<TextInput value={draft.cwd} onChange={(cwd) => patchDraft({ cwd })} placeholder="/path/to/workspace" />
-								</Field>
-								<Field label={t("scope.key")}>
-									<TextInput value={draft.key} onChange={(key) => patchDraft({ key })} placeholder="sha1(cwd) 前 16 位" />
-								</Field>
-							</>
-						) : null}
-
-						<Field label={t("scope.promptAppend")}>
-							<TextArea
-								value={draft.promptAppend}
-								onChange={(promptAppend) => patchDraft({ promptAppend })}
-								rows={3}
-							/>
-						</Field>
-						<Field
-							label={t("scope.overrides")}
-							hint={draft.overridesError ?? t("scope.overridesHint")}
-						>
-							<TextArea
-								value={draft.overridesText}
-								onChange={(overridesText) => patchDraft({ overridesText, overridesError: undefined })}
-								rows={8}
-								placeholder={'{\n  "promptId": null,\n  "skills": { "disabled": ["x"] }\n}'}
-							/>
-						</Field>
+					<div className="dps-cardBody">
+						<LayerEditor
+							t={t}
+							draft={draft}
+							plans={data?.plans ?? []}
+							sessionLayers={data?.layers ?? []}
+							knownCwds={knownCwds}
+							locked={locked}
+							onPatch={patchDraft}
+							onOverridesChange={(overrides) => patchDraft({ overrides })}
+						/>
 					</div>
+
 				</div>
 			)}
 

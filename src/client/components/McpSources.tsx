@@ -47,7 +47,7 @@ export function McpSources(props: { t: Translate }): ReactNode {
 		return {
 			servers: result.servers.filter((server) => server.kind !== "plugin"),
 			...(settingsResult.ok
-				? { projectMcp: settingsResult.settings?.projectMcp ?? { enabled: false, trusted: [] } }
+				? { projectMcp: settingsResult.settings?.projectMcp ?? { enabled: false } }
 				: { projectMcpError: failureText(settingsResult, t) }),
 		};
 	}, [t]);
@@ -55,12 +55,10 @@ export function McpSources(props: { t: Translate }): ReactNode {
 
 	/** 保存项目发现设置（部分更新；store 会保留未提交的字段）。 */
 	const saveProjectMcp = async (next: Partial<ProjectMcpSettingsInfo>): Promise<void> => {
-		const current = state.data?.projectMcp ?? { enabled: false, trusted: [] };
 		const result = await callApi(
 			settingsApi.save({
 				projectMcp: {
-					enabled: next.enabled ?? current.enabled,
-					trusted: next.trusted ?? current.trusted,
+					enabled: next.enabled ?? state.data?.projectMcp?.enabled ?? false,
 				},
 			}),
 			(failure) => showToast(failureText(failure, t)),
@@ -68,12 +66,6 @@ export function McpSources(props: { t: Translate }): ReactNode {
 		if (result === undefined) return;
 		state.reload();
 		showToast(t("mcp.projectDiscoverySaved"));
-	};
-
-	/** 撤销一个项目的信任记录。 */
-	const revoke = (root: string): void => {
-		const trusted = (state.data?.projectMcp?.trusted ?? []).filter((entry) => entry.root !== root);
-		void saveProjectMcp({ trusted });
 	};
 
 	return (
@@ -104,28 +96,7 @@ export function McpSources(props: { t: Translate }): ReactNode {
 									label={t("mcp.projectDiscoveryEnabled")}
 									onChange={(checked) => void saveProjectMcp({ enabled: checked })}
 								/>
-								<div className="dps-hint">{t("mcp.projectDiscoveryTrustHint")}</div>
-								{state.data.projectMcp.trusted.length === 0 ? (
-									<div className="dps-hint">{t("mcp.projectDiscoveryNoTrust")}</div>
-								) : (
-									<div className="dps-list">
-										{state.data.projectMcp.trusted.map((entry) => (
-											<div key={`${entry.root}:${entry.fileHash}`} className="dps-listItem dps-listItemStack">
-												<div className="dps-listHeader">
-													<span className="dps-listName dps-mono" title={entry.root}>{entry.root}</span>
-													<Badge tone="default">
-														{t("mcp.projectDiscoveryServers", { count: entry.servers.length })}
-													</Badge>
-													<span className="dps-grow" />
-													<Button size="small" disabled={locked} onClick={() => revoke(entry.root)}>
-														{t("mcp.projectDiscoveryRevoke")}
-													</Button>
-												</div>
-												<div className="dps-hint dps-mono">{entry.servers.join(", ")}</div>
-											</div>
-										))}
-									</div>
-								)}
+								<div className="dps-hint">{t("mcp.projectDiscoveryScopeHint")}</div>
 							</>
 						)}
 					</div>

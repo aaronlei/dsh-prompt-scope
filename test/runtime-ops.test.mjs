@@ -14,6 +14,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { registerRuntimeOps } from "../src/runtime/ops.ts";
 import { OpError, createOpRegistry } from "../src/http.ts";
+import { SessionRuntime } from "../src/runtime/session-runtime.ts";
 
 const BASE_CONFIG = {
 	storageDir: "",
@@ -80,6 +81,16 @@ function fakeRuntime(agents, boundIds, staleBoundIds = [], frozenIds = []) {
 			config: { promptId: null, sources: { planId: null, sessionLayer: true } },
 		}),
 		cwdOf: (agent) => agent.session.header.cwd,
+		projectMcp: {
+			async connect(agent, names) {
+				calls.push(["projectMcp.connect", agent.id, names]);
+				return { enabled: true, mode: "inherited", cwd: agent.session.header.cwd, pending: false, stale: false, items: [] };
+			},
+			async disconnect(agent, names) {
+				calls.push(["projectMcp.disconnect", agent.id, names]);
+				return { enabled: true, mode: "inherited", cwd: agent.session.header.cwd, pending: false, stale: false, items: [] };
+			},
+		},
 	};
 	return runtime;
 }
@@ -325,6 +336,11 @@ function stubMcpRuntime({ names, excluded = [], mcp, pluginTools = { mode: "all"
 	runtime.mcpToolDefinitions = () => names.map((name) => ({ name }));
 	runtime.isPtcSession = () => false;
 	runtime.isServerEnabled = (effective, server) => !effective.mcp.disabled.includes(server);
+	// `catalog.mcp` 现在按「有无 Agent」分流项目 server 与宿主 MCP；桩件沿用旧判定即可。
+	runtime.isServerEnabledForAgent = (_agent, effective, server) => runtime.isServerEnabled(effective, server);
+	runtime.isToolEnabledForAgent = (_agent, effective, publicName, excluded) => (
+		SessionRuntime.isToolEnabled(effective, publicName, excluded)
+	);
 	runtime.effective = (agent) => ({
 		cwd: agent.session.header.cwd,
 		prompt: undefined,
@@ -469,4 +485,47 @@ test("op 注册: 运行时 op 名全部符合真实注册表的命名约束", ()
 		"新增 op 名含大写或非法字符会在 DSH 启动时打不开管理界面",
 	);
 	assert.ok(registry.list().includes("catalog.plugin-tools"));
+});
+
+test("mcp.discovery.connect/disconnect: 冻结会话返回 locked，不触碰运行时连接", async () => {
+	const runtime = fakeRuntime([fakeAgent("session-a")], [], [], ["session-a"]);
+	const call = setupOps(runtime);
+	for (const op of ["mcp.discovery.connect", "mcp.discovery.disconnect"]) {
+		await assert.rejects(
+			() => call(op, { sessionId: "session-a", names: ["srv"] }),
+			(error) => error instanceof OpError && error.code === "locked",
+			`${op} 在会话开始后应拒绝`,
+		);
+	}
+	assert.equal(
+		runtime.calls.some(([name]) => String(name).startsWith("projectMcp.")),
+		false,
+		"被冻结守卫拒绝时不得再调用连接/断开",
+	);
+});
+
+test("mcp.discovery.connect: 未启用等业务错误按 bad-request 返回", async () => {
+	const runtime = fakeRuntime([fakeAgent("session-a")], []);
+	runtime.projectMcp.connect = async () => {
+		throw new Error("项目 MCP srv 未在工作区启动，当前会话不能连接。");
+	};
+	const call = setupOps(runtime);
+	await assert.rejects(
+		() => call("mcp.discovery.connect", { sessionId: "session-a", names: ["srv"] }),
+		(error) => error instanceof OpError && error.code === "bad-request" && /未在工作区启动/.test(error.message),
+		"可修正的输入错误不能落成 500",
+	);
+});
+
+test("mcp.discovery.connect/disconnect: 未冻结会话正常走运行时", async () => {
+	const runtime = fakeRuntime([fakeAgent("session-a")], ["session-a"]);
+	const call = setupOps(runtime);
+	const connected = await call("mcp.discovery.connect", { sessionId: "session-a", names: ["srv"] });
+	assert.equal(connected.discovery.mode, "inherited");
+	const disconnected = await call("mcp.discovery.disconnect", { sessionId: "session-a", names: ["srv"] });
+	assert.equal(disconnected.discovery.mode, "inherited");
+	assert.deepEqual(runtime.calls, [
+		["projectMcp.connect", "session-a", ["srv"]],
+		["projectMcp.disconnect", "session-a", ["srv"]],
+	]);
 });
