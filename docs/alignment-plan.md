@@ -131,13 +131,15 @@ MCP 例外：无 rank，同一 scope 内重名直接报错。
   不重复扫描 DSH 已覆盖的 `~/.agents/skills`、`$DSH_HOME/skills`、`bundled`，也不读 Codex 目录。
 - `openai-project`(150) 与 `openai-custom`(400) 的 rank 插在语义最接近的 DSH 档位之间。
 - 没有活跃会话时（配置页）按默认 Agent 预设的 scope 读取；解析根默认 `$DSH_HOME`，避免把
-  `dsh web` 的启动目录当项目根。需要核查项目级来源时，能力方案编辑器可指定「项目级技能解析目录」。
+  `dsh web` 的启动目录当项目根。需要核查某个工作区的项目级来源时，在「作用域」页打开该工作区层
+  的结构化面板按 cwd 预览（design.md §4.4）；能力方案编辑器只列稳定来源，不提供解析目录输入。
 - 目录按来源分组：组顺序取自 `sourceRoots()` 的 rank，配置页组说明用同一张来源表的 `note`；
   「技能来源」页按 rank 列出全部来源，当前有技能的来源高亮，可点开浮层查看该来源的全部技能与真实路径。
 
 ### 3.2 AGENTS.md
 
-- `catalog.agents` 复用宿主 `discoverBaselineInstructionFiles`，不自己重写扫描。
+- `catalog.agents` 复用宿主 `discoverBaselineInstructionFiles`，不自己重写扫描；无会话但传 `cwd`
+  时也走同一函数解析指令链，供工作区层预演（design.md §4.4）。
 - `Overrides` / `Plan` / `EffectiveConfig` 有 `agentsMd.disabled`，按 `session > workspace > global` 合并。
 - 禁用走 agent scope 的 `agent/pre-step` 减法：按 `Instructions from: <displayPath>` 前缀切段；
   先用 `source.changes[].path` 确认文件确在本次消息里以降低误切；**不改 `source` 字段**，保住宿主 baseline 对账。

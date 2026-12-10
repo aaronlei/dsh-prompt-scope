@@ -4,7 +4,9 @@
 > 目标宿主：DeepSeek Harness **0.2.2-rc.3 ~ 0.2.3-alpha.2**（安装版 `dsh`，web profile，Node ≥ 22）。
 > 脚本：`scripts/acceptance/run.mjs`（机制层 `scripts/acceptance/harness.mjs`）。
 
-**最近一次全量回归（2026-12-10，dsh 0.2.3-alpha.4）：`pnpm run accept --with-assembly` → `PASS 41 / FAIL 0 / SKIP 0`。**
+**最近一次全量回归（2026-12-11，dsh 0.2.3-alpha.4，项目 MCP 冻结/未启用修复后）：
+`node scripts/acceptance/run.mjs --profile pscope-qa --fresh --with-assembly --cleanup`
+→ `PASS 41 / FAIL 0 / SKIP 0`。**
 
 ## 1. 安全边界（先读）
 
@@ -130,7 +132,8 @@ node scripts/acceptance/assembly-check.mjs   # 单独跑装配专项（18 项断
 | `catalog` | `catalog.skills` 返回条目结构、`sources` 来源表（按 rank 升序、覆盖技能出现的每个来源）、显式 `cwd` 原样回显、无会话时解析根为 `$DSH_HOME`、所有带 `path` 的技能指向真实文件（含 `bundled` 等无单一目录来源）；`catalog.mcp` 返回 `servers` 数组 | FR-1/FR-2 |
 | `mcp-all-off` | 全部停用写成 `mode='only'` + 空 `servers` 名单：保存后 `session.state` 生效配置为 `only`/空名单，`catalog.mcp` 的 server/工具都显示停用，再恢复探针覆盖 | FR-2 |
 | `plugin-tools` | `catalog.plugin-tools` 来源表形状：一个插件包一张卡（`plugin.packageName` 唯一）、卡内按工具小组，`key`/`builtin`/`excluded`/`groups[].tools` 字段齐全，组名取工具名公共前缀，未匹配到已安装包的组标「运行时注册」；`settings.save` 写入 `disabledPluginToolSources` 后对应 `group.excluded=true`、会话面板不再列出该组（管理页仍列出且显示停用），`finally` 恢复原值；会话层 `overrides.pluginTools`（`mode='only'` + 指定组）使 `catalog.mcp({sessionId})` 的 `plugin:<组名>` 伪 server/工具 `enabled` 与选择一致，恢复原覆盖；来源全集含而会话视图缺失的组（未被全局排除）即「当前会话未提供」置灰的数据前提，环境默认预设覆盖全集时以说明柔性处理 | FR-12 |
-| `project-mcp` | `settings.save` 打开项目发现开关后，在探针 workDir 写 `.mcp.json`（最小 stdio MCP server + 与宿主同名的 fake + `sse` + `${...}` 项）：`mcp.discovery` 只返回发现结果（minimal 待连接、fake 冲突、sse/变量不支持）；显式 `connect` 后 minimal 工具 `mcp__minimal__project_mcp_echo` 进入 `catalog.mcp`，并按 root+文件 hash 写入信任；探针创建的新子代理接管时继承父会话已挂载的 minimal（其 `catalog.mcp` 出现该 server 与工具）；改文件后旧信任失效；`disconnect` 后工具消失；`forget` 清空该项目信任。检查结束删除声明、触发器与设置 | FR-13 |
+| `project-mcp` | `settings.save` 打开项目发现开关后，在探针 workDir 写 `.mcp.json`（最小 stdio MCP server + 与宿主同名的 fake + `sse` + `${...}` 项）：`mcp.discovery` 只返回发现结果（minimal 待命、fake 冲突、sse/变量不支持、`mode=inherited`）；工作区层保存 `overrides.projectMcp` 的启动+连接状态后，继承会话自动挂上 minimal，工具 `mcp__minimal__project_mcp_echo` 进入 `catalog.mcp`；会话 `disconnect` 后工具消失、工作区状态不变，再 `connect` 可恢复；把工作区状态改为未启动后已挂载项断开，`connect` 返回 `bad-request`；改文件后 `stale=true`、启动状态失效、工具消失；探针创建的新子代理继承父会话已挂载的 minimal。检查结束删除声明、触发器并恢复工作区层与设置 | FR-13 |
+| `project-mcp-freeze` | 冻结会话调用 `mcp.discovery.connect` / `disconnect` 返回 `locked`；冻结时把解析后的启动/连接状态写回会话层，重新接管按它恢复；继承会话未启动时 `connect` 返回 `bad-request` 且不挂载；显式方案会话的合并开关由单测覆盖（`test/project-mcp-runtime.test.mjs`）。**真机冻结恢复待补** | FR-13、冻结补充规格 |
 | `settings-sources` | `settings.get` 结构（`hostRoots` / `knownSources` / `sourceRoots`）；保存存在的自定义根后 `catalog.skills` 发现 `openai-custom` 技能；排除该来源后目录隐藏；相对路径返回 `bad-request`；清理设置 | FR-1、FR-11 |
 | `client-bundle` | index HTML 模块图含本插件条目（id/url/`inject`），client bundle 可 200 服务且 loader id 等于包名 | §7-1、TR-1 |
 | `overview` | 汇总接口返回 plugin/dataDir/locked/promptMode/agents/layers；`bound` 为数字且不超过 `agents.length`，每个 `agents[].bound` 为布尔 | FR-8、TR-6 |
@@ -172,7 +175,7 @@ node scripts/acceptance/assembly-check.mjs   # 单独跑装配专项（18 项断
 | 14 | MCP 模式切换保存生效 | `mcp-all-off`、`catalog.mcp` | 会话面板切到「仅启用勾选」并清空名单后核对；切回「全部启用」后新接入的 server 默认可用 | PASS（API 级）；UI 手动 |
 | 15 | 技能来源与分组（解析根、真实路径、分组顺序） | `catalog`（中性根、path 存在）、`test/skill-groups.test.mjs` | 配置页/会话面板分组与来源页对照 | PASS |
 | 16 | 插件工具（按插件归并、按组排除与启停） | `test/plugin-tools.test.mjs`、`test/plugin-groups.test.mjs`、`test/tool-view.test.mjs`；真机检查项 `plugin-tools`（来源表形状、全局排除、会话级组启停、「当前会话未提供」数据前提） | 「插件工具」页核对归属与工具小组；排除某组后确认工具不再出现在模型工具清单、调用被拒；会话面板取消某组只影响本会话 | 单测 PASS；真机 API 级 PASS；真机 UI 手动待做 |
-| 17 | 项目 `.mcp.json` 发现与会话级挂载 | `test/project-mcp.test.mjs`（解析/映射/不支持项）、`test/project-mcp-runtime.test.mjs`（连接/自动连接/信任/hash 失效/冲突）；真机检查项 `project-mcp` | 管理页打开开关；会话面板确认连接后检查工具进入模型工具清单；修改 `.mcp.json` 后重新确认；断开与撤销信任 | 单测 PASS；真机 API 级 PASS；真机 UI 手动待做 |
+| 17 | 项目 `.mcp.json` 发现、启动与连接 | `test/project-mcp.test.mjs`（解析/映射/不支持项）、`test/project-mcp-runtime.test.mjs`（工作区启动/默认连接、继承会话只连、显式方案合并开关、hash 失效、冲突、冻结恢复、子代理继承）、`test/runtime-ops.test.mjs`（冻结守卫与 `bad-request` 映射）、`test/session-freeze.test.mjs`（项目 MCP 判定分流）、`test/store.test.mjs`（层状态持久化与旧 trusted 忽略）；真机检查项 `project-mcp`；`project-mcp-freeze` 冻结恢复待补 | 管理页打开开关；工作区层勾选启动与连接，确认继承会话自动挂上；只启动未连接时确认新会话可手动连接；取消启动后确认断开且无法连接；修改 `.mcp.json` 后确认状态失效；冻结后确认连接/断开不可用，重新接管按冻结状态恢复；显式方案会话确认一个「启动并连接」开关 | 单测 PASS；真机 API 级 PASS；真机 UI 手动待做 |
 
 ## 6. 手动验收步骤
 
@@ -226,11 +229,20 @@ node scripts/acceptance/run.mjs --serve
    `sse` 或 `${TOKEN}` 项作为不支持样例。
 2. 管理页「MCP」打开「允许在会话中发现项目 .mcp.json」，回到会话面板：应出现「项目 .mcp.json」
    区，列出待连接项与不支持原因；此时不应有工具进入会话（发现不执行命令）。
-3. 点某个可用项的「连接」：工具以 `mcp__<name>__<tool>` 进入会话，面板显示「已连接」与工具数；
-   MCP 分区的 server/工具列表与真实装配一致。
-4. 修改 `.mcp.json` 内容：面板的「已信任」消失，需要重新连接确认；点「撤销项目信任」后管理页的
-   信任列表同步删除。
-5. 冻结会话里连接/断开仍可用（配置只读不影响资源管理）；子代理继承父会话已挂载的项目 MCP（同一套 server 配置在子 Agent scope 重放）。
+3. 工作区层项目 MCP 区先勾「启动」、再勾「连接」，保存本层：继承该层的会话应自动连上，
+   工具以 `mcp__<name>__<tool>` 进入会话，面板显示「已连接」与工具数。只勾启动不勾连接时，
+   新会话应显示「待命/未启动连接」并可手动连接。
+4. 继承会话面板里启动状态只读，只有「连接」勾选；断开后工作区状态不变，回到待命；
+   重新勾连接可恢复。会话不能反向修改工作区是否启动。
+5. 到工作区层取消「启动」并保存：继承该层的未冻结会话应立即断开，项目 server 变为「未启动」，
+   会话面板不再提供连接；直接调 `mcp.discovery.connect` 返回 `bad-request`。
+6. 修改 `.mcp.json` 内容后，工作区层与会话面板提示状态失效（stale），工具从会话消失；
+   需要到工作区层重新勾选启动/连接。管理页「MCP」不再有自动连接项目列表。
+7. 同一目录**自己显式选能力方案**的会话不继承工作区：会话面板的项目 MCP 只有一个
+   「启动并连接」勾选；打开即连接，关闭即停止并断开。能力方案的 MCP 名单不影响项目 server。
+8. 冻结会话里连接控件**不可用**：直接调 `mcp.discovery.connect` / `disconnect` 返回
+   `code:"locked"`；重新接管时按冻结时写回的启动/连接状态恢复。
+9. 子代理继承父会话已挂载的项目 MCP（同一套 server 配置在子 Agent scope 重放）。
 
 ## 7. 宿主机制结论（实现验收时的依据）
 
@@ -275,8 +287,9 @@ node scripts/acceptance/run.mjs --serve
     临时会话根目录里有该目录。
 14. **`assembly-check.mjs` 的 `addPlugin` 必须 `await`**：pnpm 安装是异步的，未等待时 `startWeb` 可能在
     profile 写入 bundle 前读取清单，导致插件不在组合树、探针拿不到 `prompt-scope:profile` 段（偶发 FAIL）。
-15. **配置冻结**：会话发出第一条消息后 `frozenAt` 写入会话层，此后 `session.set` 与 `session.reset`
-    均返回 `code:"locked"`。验收须覆盖两个方向：冻结前可正常写入；冻结后被拒绝。
+15. **配置冻结**：会话发出第一条消息后 `frozenAt` 写入会话层，此后 `session.set`、`session.reset`
+    与 `mcp.discovery.connect/disconnect` 均返回 `code:"locked"`。验收须覆盖两个方向：
+    冻结前可正常写入；冻结后被拒绝。
     不要用「新建后立即写」来验收保存路径——那只能证明未冻结分支可用。
 16. **历史会话**：`agent/pre-step` 只在有新消息时触发，覆盖不到插件上线前就聊过很多轮的历史会话。
     接管时另有补判（比对会话事件流里的 `user/message`），启动迁移也会据存档补写 `frozenAt`。

@@ -2,15 +2,48 @@
 
 ## 0.2.3 — 未发布
 
-### 新增：项目 `.mcp.json` 发现与会话级挂载
+### 变更：项目 MCP 收敛为「启动 + 连接」两个状态
 
-- **发现（默认关）**：管理页「MCP」新增开关；打开后会话面板从当前工作目录向上查找最近的 `.mcp.json`（遇到 `.git` 停止），只解析展示，不执行任何命令。支持 stdio（`command`/`args`/`env`/`cwd`）与 streamable-http（`url`/静态 `headers`）；`sse`、OAuth、`${...}` 变量展开标记为不支持，不挂载。
-- **显式连接**：在会话面板点「连接」后才通过 `agent.ctx.plugin(McpClient, config)` 把项目 server 挂到当前 Agent scope；工具以 `mcp__<name>__<tool>` 进入会话，沿用现有 MCP 名单过滤。与宿主同名 server 标记冲突并跳过（避免近层遮蔽后无法排查来源）。
-- **信任**：连接成功后按「项目根 + 文件内容 sha256」写入 `settings.json` 的 `projectMcp.trusted`；同一项目文件未变化时，新会话接管阶段自动连接；文件内容变化后旧信任失效，需重新确认。撤销信任在会话面板或管理页完成。
-- **时序与回收**：自动连接在接管时启动，首轮 `agent/pre-step` 等待连接完成（15s 超时放行，失败在面板可见）；mcp-client 实例挂在 Agent scope，随 Agent 销毁自动卸载，断开/回收同时清理内存表。
-- **安全边界**：默认关；发现不执行命令；只有用户显式连接或已信任项目才挂载；不静默执行项目里的本地命令；子代理继承父会话已挂载的项目 MCP（在子 Agent scope 重放，不重新发现）；OAuth 与凭据展开仍归官方 MCP 连接器。
-- **依赖**：新增 peer/devDependency `@deepseek-ai/dsh-mcp-client`（0.2.3-alpha.3）。
-- **验证**：`pnpm typecheck`、`pnpm test`（339 项）、`pnpm test:client`、`pnpm build` 通过；新增真机检查 `project-mcp`（发现只读、冲突/不支持标记、显式连接后工具进入会话、信任写入与 hash 失效、断开与撤销）。子代理接管时重放父会话已挂载的项目 server（真机检查覆盖）；全量隔离验收 PASS 41 / FAIL 0 / SKIP 0。
+- **工作区层两个状态**：项目 `.mcp.json` 的可用 server 分别有「启动」和「连接」：
+  - 启动只登记配置、不执行命令；继承会话的启动状态只读继承。
+  - 连接是继承会话的默认连接；启动未勾时禁用。两者写入本层
+    `overrides.projectMcp = { root, fileHash, started, connected }`，保存本层后生效。
+- **继承会话只操作连接**：工作区已启动但未连接时，新会话默认待命、可手动连接；工作区未启动
+  时不能连接。连接/断开只写本会话覆盖，不反向修改工作区。
+- **显式方案会话**：不继承工作区，项目 MCP 用一个「启动 + 连接」合并开关；打开即启动并连接，
+  关闭即停止并断开。
+- **删除信任/自动连接概念**：删除 `settings.projectMcp.trusted`、`mcp.discovery.trust` /
+  `untrust` / `forget`、`autoConnect()` 与全部相关文案。旧 `settings.json` 的 `trusted` 字段
+  读取时忽略；管理页只保留发现开关。项目 MCP 设置不再有第二个持久层。
+- **冻结**：冻结时把解析后的启动/连接状态写回会话层；重新接管按它恢复，不跟随工作区后续变化。
+  冻结会话 `connect` / `disconnect` 返回 `locked`。
+- **安全**：`root + fileHash` 绑定项目文件；内容变化后状态整体失效，需要重新启动。启动不执行
+  命令，连接时才挂 `McpClient` 并执行项目命令；OAuth 与凭据展开仍归官方连接器。
+- **UI**：工作区层每个 server 两个勾选，连接依赖启动；继承会话显示只读启动 + 本会话连接；
+  显式方案会话一个「启动并连接」开关；文件变化提示需要重新启动。删除「信任/未信任/自动连接」
+  按钮与状态；项目 MCP 状态与宿主 MCP 名单分离。
+- **修复**：项目 MCP 不再与宿主 MCP 共用 `overrides.mcp` 名单，能力方案/工作区覆盖不会误关
+  项目 server；项目工具连接后不再被方案名单二次过滤。
+- **文档**：`docs/design.md`（§4.1.1、§4.3、§5、§6）、`docs/requirements.md`（FR-13/FR-14）、
+  `docs/requirements-session-freeze.md`、`docs/acceptance.md`、`README.md` 同步；验收脚本
+  `project-mcp` 改为启动/连接路径。
+- **验证**：`pnpm typecheck`；`pnpm test` 356 项全绿；`pnpm test:client` 通过（locale 543 键）；
+  真机 `--only project-mcp` PASS 12 / FAIL 0 / SKIP 0；全量 `--with-assembly --cleanup`
+  PASS 41 / FAIL 0 / SKIP 0。
+
+### 新增：作用域层结构化配置与层预演
+
+- **作用域层编辑**：工作区层 / 全局层在「作用域」页按「指令 / 技能 / MCP」三块编辑，每块
+  「跟随上层 / 本层覆盖」；跟随态仍展示继承后的完整内容与生效来源（只读），切到覆盖时编辑
+  起点与刚才一致；恢复跟随等于清空该字段。移除裸 JSON 覆盖项与「临时追加文本」。
+- **层预演**：`preview.prompt` 支持无 Agent 的层模式（只含本插件贡献的段并标注口径，未保存层
+  返回 `unsaved`）；`preview.instructions` 支持按层 `cwd` 解析。工作区层可分别预览提示词与
+  指令，项目链指令、项目级技能与项目 `.mcp.json` 都按该层 cwd 解析。
+- **`promptAppend` 收敛**：仅会话层可写；非会话层写入返回 `bad-request`，读取时忽略旧值，
+  旧数据不做迁移。
+- **方案编辑器**：移除「项目级技能解析目录」输入；项目级来源改在工作区层按 cwd 预览。
+- **兼容性**：层数据格式向后兼容；非会话层残留的 `promptAppend` 按非法数据忽略，不阻断加载；
+  旧 `projectMcp.trusted` 忽略。
 
 ### 收尾：数据版本检测、技能显式 mode、模式切换确认与验收补全
 

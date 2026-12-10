@@ -127,7 +127,7 @@ interface LayerSnapshot {
 /** 逐字段覆盖（undefined=不覆盖，null=显式清空）。 */
 interface Overrides {
   promptId?: string | null
-  promptAppend?: string | null      // 临时追加文本（追加在最终提示词末尾）
+  promptAppend?: string | null      // 临时追加文本；仅会话层可写（工作区/全局层写入被拒、读取忽略）
   skills?: { mode?: 'all' | 'only'; enabled?: string[]; disabled?: string[] }
   mcp?: {
     mode?: 'all' | 'only'
@@ -135,6 +135,12 @@ interface Overrides {
     disabled?: string[]
     disabledTools?: Record<string, string[]>
     knownTools?: Record<string, string[]>   // 同上，逐字段覆盖
+  }
+  projectMcp?: {                            // 项目 .mcp.json 的启动/连接状态
+    root: string
+    fileHash: string
+    started: string[]                       // 工作区层：启动名单；显式方案会话：合并开启
+    connected: string[]                     // 工作区层：继承会话默认连接；会话层：本会话覆盖
   }
   pluginTools?: {
     mode?: 'all' | 'only'
@@ -163,7 +169,6 @@ interface SkillSettings {
   disabledPluginToolSources: string[] // 全局排除的插件工具组（插件工具页勾选排除的组）
   projectMcp: {              // 项目 .mcp.json 发现设置（默认关闭）
     enabled: boolean
-    trusted: { root: string; fileHash: string; servers: string[] }[]
   }
   updatedAt: string
 }
@@ -172,9 +177,18 @@ interface SkillSettings {
 合并规则：**session > workspace > global**，先取最具体层存在的字段（整对象替换，不深合并），
 未提供的字段继续向上一层取；`overrides` 按字段粒度覆盖能力方案。array 字段整体替换，不做并集。
 
+`overrides.promptAppend` 是合并规则里唯一的层限定字段：**只有会话层能写**。工作区层/全局层的
+`layer.set` 带该字段返回 `bad-request`，读取合并时直接忽略非会话层该字段。插件尚在开发阶段，
+不写旧数据迁移；旧层文件里残留的值按非法数据忽略，启动时不改写磁盘。
+
 方案绑定单独取值：从细到粗找到第一个**显式绑定**（`planId` 非 `null`）的层；`planId: null`
 表示该层没有绑定方案、跟随上层，**不阻断继承**（会话层未绑定 → 继承工作区/全局；工作区层未绑定
 → 继承全局）。各层都未绑定才是空配置。`planId` 的取值同时写进 `sources.planId` 供溯源。
+
+**覆盖项与方案同源**：覆盖从「方案来源层」开始累计。会话显式绑定方案时只取会话层覆盖，不再
+叠工作区/全局覆盖；继承工作区方案时才取工作区+会话覆盖；继承全局或没有方案时才从全局开始。
+因此「`/path` 绑定了某方案」只表示该目录的会话默认继承它，不等于该方案或工作区覆盖约束该目录
+下所有会话。
 
 最终生效技能按 `skills.mode` 判定（`disabled` 恒优先）：`all` 时全部启用（新技能默认开），
 `only` 时只启用 `enabled` 名单（空名单=全部停用）。旧数据没有 `mode` 时按
@@ -186,6 +200,11 @@ interface SkillSettings {
 
 **新接入的真实 MCP server 在 `all` 模式下默认可用**，不需要先改会话/方案；要关闭它，写入
 `disabled`。这是与旧版「空白名单=不限、`servers` 非空=白名单」的关键区别。
+
+**项目 `.mcp.json` 不进入 `mcp` 名单**：项目 server 是项目/工作区级资源，能力方案管不了它。
+它的启动与连接看作用域层的 `overrides.projectMcp`：继承工作区时启动只读工作区、会话只覆盖
+连接；显式方案会话用会话层的合并状态。工具过滤只按「已挂载的项目 server」分流，不读方案的
+`mcp` 或宿主 MCP 名单。
 
 ### 2.1 黑白名单的编辑约束
 
@@ -209,6 +228,18 @@ interface SkillSettings {
 - 同一 server 不能同时出现在 `servers` 与 `disabled`；同一组同理（`validateMcpSelection` /
   `validatePluginToolsSelection` 报 `bad-request`）。
 - `mode='all'` 时名单字段必须为空，否则报 `bad-request`（避免残留名单造成歧义）。
+
+### 2.2 作用域层的跟随与覆盖
+
+工作区层与全局层在界面上按块编辑（指令 / 技能 / MCP），每块只有两种状态，直接映射到 `overrides`：
+
+- **跟随上层**：不写该字段；读取时整对象来自更宽层（工作区跟随全局，全局跟随能力方案/初始状态）。
+- **本层覆盖**：写该块完整对象（`agentsMd` / `skills` / `mcp`）；数组整体替换，不与下层合并名单。
+- **恢复跟随**：删除该字段，回到跟随状态。
+
+`planId` 不参与「跟随」判定：`null` 表示未绑定、继续向宽层找显式绑定（§2 合并规则）；界面上
+工作区层的「跟随上层」即写入 `planId: null`，全局层没有上层，只能显式绑定或不绑定。
+本层面板只覆盖三个块：不单独覆盖 `promptId`（由能力方案决定）与 `pluginTools`（留在会话面板）。
 
 ## 3. 存储布局
 
@@ -237,9 +268,10 @@ $DSH_HOME/prompt-scope/          # config.storageDir 可覆盖，必须绝对路
 指令来源页提交 `agentsRoots`，插件工具页提交 `disabledPluginToolSources`；未提交的字段沿用已有值，
 避免整份替换清空另一项。
 
-本插件当前不接入 MCP：server 定义、连接与 OAuth 归宿主侧的 MCP 接入方——接入方可能是任意插件、
-官方连接器，也可能是将来本插件自身的直接接入，插件不假定其中任何一种。插件只对宿主已注册的
-MCP 做会话级过滤（见 §4 的 MCP 过滤项）。
+本插件不改写宿主已注册的 MCP：这些 server 的定义、连接与 OAuth 归宿主侧的 MCP 接入方——接入方
+可能是任意插件、官方连接器，也可能是将来本插件自身的直接接入，插件不假定其中任何一种；插件只对
+宿主已注册的 MCP 做会话级过滤（见 §4 的 MCP 过滤项）。项目 `.mcp.json` 的会话级挂载是显式例外
+（§4.3）：只挂到当前 Agent scope，不写宿主配置、不管理 OAuth。
 
 ## 4. Host scoped 运行时机制（核心）
 
@@ -317,8 +349,28 @@ Agent 从注册表消失后 `ctx.agents.get` 查不到，而对象上的 `status
 而不是打开会话时的旧值。接管建档时也会写一份快照（占位与历史迁移的降级依据），但未冻结的
 会话装配不读它。
 
+**方案与覆盖同源。** 覆盖项从「方案来源层」开始累计：会话显式绑定方案时只取会话层覆盖，
+不再叠工作区/全局覆盖；继承工作区方案时取工作区+会话覆盖；继承全局方案或没有方案时才从
+全局层开始累计。「`/path` 绑定了某方案」只表示该目录的会话默认继承它，不等于该方案/工作区
+覆盖会约束这个目录下所有会话。
+
 **快照重算。** 任何一次会话配置变更（`session.set`）都必须同步重算并覆盖快照，写入与重算属于
 同一次操作；重算同样走三层实时合并。冻结后不再重算：配置已定型，重算等于改配置。
+
+**项目 MCP 的状态也在冻结范围内。** 项目 `.mcp.json` 的 server 一旦挂到 Agent scope，就会
+改变模型可见的工具与 `mcp:<server>` 段，和切换 MCP 名单一样会废掉前缀缓存。因此：
+
+- 冻结后 `mcp.discovery.connect` / `mcp.discovery.disconnect` 返回 `locked`，会话面板控件置灰。
+- 冻结时把当前解析出的项目 MCP 状态写回会话层：继承会话保存本会话连接状态；显式方案
+  会话保存 `started + connected`。插件重启、会话重新接管时按这份状态恢复连接，不跟随工作区
+  后续变化，也不在会话中途新建计划外的连接。
+- 未冻结的继承会话：启动只读工作区层；本会话只能覆盖连接（连接/断开）。工作区启动但未连接时
+  新会话默认待命，可手动连接；工作区未启动时不能连接。
+- 未冻结的显式方案会话：不继承工作区，项目 MCP 使用一个「启动 + 连接」合并开关；关闭即停止
+  并断开。
+- 保存工作区层后，继承该层且未冻结的会话按新状态同步；显式选方案的会话不受影响。
+- `.mcp.json` 内容变化（hash 变化）使已保存的启动/连接状态整体失效，继承会话断连，需要到
+  工作区层重新启动；显式方案会话重新打开合并开关。
 
 **子 agent 不单独建档**，只继承父会话快照，避免留下无人管理的僵尸层文件；父层已冻结时连同
 快照与冻结标记一起复制，保证子会话与父会话拿到同一份配置。
@@ -343,7 +395,8 @@ persona 等），可以整体增减。本插件注册在 **agent scope**，只�
   读父 scope（global + 预设层），并在 agent 层返回同名 mask 候选；按 registry 的「最具体层同名覆盖」
   规则，它能覆盖 global 与预设层的同名技能。因此预设 `customSkillDirs`（如 `dsh-doc`）、`~/.dsh/skills`
   与内置 `bundled` 技能都能在面板列出并按会话开关。无存活会话时（配置页）按默认预设的 scope 读取；
-  解析根默认 `$DSH_HOME`，避免把 `dsh web` 的启动目录当项目根。
+  解析根默认 `$DSH_HOME`，避免把 `dsh web` 的启动目录当项目根。方案编辑器不提供解析目录输入；
+  项目级来源在工作区层的结构化面板按该层 cwd 预览（§4.4）。
 - **提示词**：三个位置独立配置、可同时生效：keep=不注册同名段（官方 persona 原值生效）；
   remove=注册同名空段（去掉宿主 `complete` 标记、产生撤回写入）；custom/填=注册同名段带该位置
   正文（官方 `dsh-persona` 的 `text: config.prefix` 范式）。切回 keep 时 dispose 注册，宿主原值
@@ -448,9 +501,14 @@ Agent scope（`agentCtx.plugin(McpClient, config)`）上挂载，因此本插件
 
 **数据契约**：
 
-- `settings.json` 新增 `projectMcp: { enabled, trusted: [{ root, fileHash, servers[] }] }`；
-  `enabled` 默认 false；`trusted` 按「`.mcp.json` 所在目录 + 文件内容 sha256」记录允许自动连接的
-  server 名。旧文件缺失该字段按关闭处理。
+- `settings.json` 只保留 `projectMcp: { enabled }`：发现总开关，默认 false。旧文件的
+  `trusted` 字段读取时直接忽略，不再迁移。
+- 启动与连接状态存在作用域层的 `overrides.projectMcp`：
+  `{ root, fileHash, started: string[], connected: string[] }`。
+  - 工作区层：`started` 是启动名单，`connected` 是继承会话的默认连接名单；
+  - 继承会话的会话层：只写 `connected` 作为本会话覆盖，`started` 留空并从工作区只读继承；
+  - 显式方案会话的会话层：`started` 与 `connected` 是合并开关的两面。
+  `root + fileHash` 绑定保存时的项目文件；文件内容变化后整份状态失效。
 - 发现结果只存在于运行时（文件、hash、解析项、连接状态），不写数据目录。
 - `.mcp.json` 只读 `mcpServers` 对象：stdio（`command`/`args`/`env`/`cwd`）与
   streamable-http（`url`/静态 `headers`）。`sse`、OAuth、`${...}` 变量/凭据展开标记为不支持；
@@ -459,29 +517,84 @@ Agent scope（`agentCtx.plugin(McpClient, config)`）上挂载，因此本插件
 **运行时**：
 
 - 从会话 cwd 向上找最近的 `.mcp.json`，遇到 `.git` 或文件系统根停止；文件超过 256KB 跳过。
-- 接管（`agent/created` / 启动补绑）时，若开关打开且当前文件 hash 命中信任记录，`autoConnect()`
-  在后台逐个 `agent.ctx.plugin(McpClient, config)`；首轮 `agent/pre-step` 等待连接完成
-  （15s 超时放行，失败记录并在面板展示）。手动连接走 `mcp.discovery.connect`，等待同一 fiber。
+- **启动只登记配置，不执行命令。** 工作区层保存 `started` 后，继承会话看到 server 进入待命；
+  `connected` 只作为这些会话的默认连接意图。真正执行 `.mcp.json` 命令发生在连接时。
+- 接管（`agent/created` / 启动补绑）时按层状态同步：
+  - 继承会话：`started` 取工作区层且只读；`connected` 优先取会话覆盖，没有覆盖时取工作区默认；
+  - 显式方案会话：取会话层的 `started`/`connected` 合并状态；
+  - 未冻结会话在保存工作区层/会话层后重新对账，断开已不在期望集合里的挂载，补上新增项；
+  - 冻结会话不重新对账，按冻结时写回的会话层状态 `restore`。
+  首轮 `agent/pre-step` 等待同步完成（15s 超时放行，失败记录并在面板展示）。
+- `mcp.discovery.connect`：
+  - 继承会话：要求工作区已启动该 server；只写本会话 `connected` 覆盖，再挂载。
+  - 显式方案会话：同时打开 `started + connected`（一个合并开关），再挂载。
+  未启动/未知/冲突/不支持项返回 `bad-request`；冻结会话返回 `locked`。
+- `mcp.discovery.disconnect`：
+  - 继承会话：从本会话 `connected` 覆盖里移除，工作区状态不变；
+  - 显式方案会话：从 `started + connected` 同时移除，即关闭合并开关；
+  - 只释放当前会话的 fiber；冻结会话返回 `locked`。
 - 挂载点是 `agent.ctx`（Agent scope），随 Agent 销毁自动卸载；`disconnect` 显式 dispose，
   会话回收与插件卸载清理内存表。
 - 与宿主已注册的同名 server（工具视图里已有 `mcp__<name>__*`）标记 conflict 并跳过，避免近层
-  遮蔽后无法判断工具来源。子代理在接管时复制父会话已挂载的项目 server：DSH 的 Agent scope 由 `createScope(loopCtx, agent)` 创建，父子是兄弟而非父子链，不重放则子代理看不到父会话的运行时挂载；复制只针对已确认连接的 server，不重新发现、不写信任。
-- 项目 server 挂载后与普通 MCP server 一样参与会话级 `mcp` 名单过滤（默认 `all` 可见）。
+  遮蔽后无法判断工具来源。子代理在接管时复制父会话已挂载的项目 server：DSH 的 Agent scope
+  由 `createScope(loopCtx, agent)` 创建，父子是兄弟而非父子链，不重放则子代理看不到父会话的
+  运行时挂载；只复制已连接项，不重新发现、不改变层状态。
+- **项目 server 的可用性判定与宿主 MCP 分离**：启动看作用域层 `overrides.projectMcp`；
+  已挂载的项目 server 不再被能力方案的 `mcp` 名单或会话宿主名单二次过滤。运行时按
+  「已挂载的项目 server」集合分流装配段、`tools.restrict`/`guard` 与 `catalog.mcp`。
 
 **安全边界**（对应待办 11 的验收口径）：
 
 - 默认关；开关只表示「允许发现」，发现本身不执行任何命令。
-- 首次连接必须在会话面板显式点击；连接成功才写入信任记录，之后同一项目文件未变化才自动连接。
-- 文件内容变化（hash 变化）使旧信任立即失效，需重新确认；撤销信任可删除记录，不强制断开当前会话。
+- 启动和连接都是显式动作，不存在「自动连接」这一层概念：工作区层决定启动与默认连接，
+  继承会话只决定本会话是否连接；显式方案会话用一个合并开关。
+- 连接才执行项目声明的本地命令；启动不执行命令。会话冻结后不再接受连接/断开（见 §4.1.1）。
+- 文件内容变化（hash 变化）使旧的启动/连接状态立即失效，需要重新启动；不会静默沿用旧授权。
 - 不静默执行项目里的本地命令；OAuth 与凭据引用不在本功能范围内，遇到即标记不支持并提示改用官方
   连接器。
 
-**op**：`mcp.discovery`（只读视图）、`mcp.discovery.connect`、`mcp.discovery.disconnect`、
-`mcp.discovery.forget`（撤销项目信任）；管理页开关走 `settings.save({ projectMcp: { enabled } })`。
+**两个状态的边界**（界面术语同此）：
 
-**客户端**：管理页「MCP」有开关、说明与信任项目列表（可撤销）；会话面板新增「项目 `.mcp.json`」
-区，展示来源文件、每个 server 的 transport/目标/状态（待连接、已连接、连接失败、不支持、冲突）
-与工具数，提供连接、断开、刷新、撤销项目信任。会话冻结不影响连接管理。
+| 动作 | 作用域 | 生效时机 | 含义 |
+|---|---|---|---|
+| 启动 | 工作区层 | 保存本层后 | 让项目 server 待命；继承会话可以连接。不执行命令 |
+| 连接 | 继承会话=本会话；显式方案=合并开关 | 立即 | 在已启动的前提下挂载 mcp-client；此时才执行项目命令。冻结后只读 |
+
+**op**：`mcp.discovery`（只读视图，支持 `cwd` 供工作区层预演，只列发现结果不连接）、
+`mcp.discovery.connect`、`mcp.discovery.disconnect`。工作区层的启动/默认连接随 `layer.set`
+的 `overrides.projectMcp` 保存；管理页发现开关走 `settings.save({ projectMcp: { enabled } })`。
+`forget` / `trust` / `untrust` 已删除。
+
+**客户端**：
+
+- 管理页「MCP」只有发现开关与说明，不再有自动连接项目列表。
+- 工作区层「项目 .mcp.json」区每个 server 两个勾选：「启动」和「连接」。连接依赖启动；
+  启动未勾时连接禁用。两者都保存在本层 `overrides.projectMcp`，保存本层后生效。文件 hash
+  变化后面板提示「需要重新启动」。unsupported 与同名冲突项只读。
+- 继承会话的「项目 .mcp.json」区：启动状态只读展示（已启动/未启动），只提供本会话「连接」
+  勾选；未启动时连接禁用并说明「工作区没有启动」。断开只改本会话覆盖，不反向修改工作区。
+- 显式方案会话：每个 server 只有「启动并连接」一个勾选；打开即启动并连接，关闭即停止并断开。
+- 会话冻结后所有控件置灰并解释原因；状态徽章显示待命/已连接/失败/不支持/冲突与工具数。
+
+### 4.4 无 Agent 的层预演（工作区层 / 全局层）
+
+工作区层与全局层没有 Agent，不能借用真实装配；「作用域」页的预览是**投射预演**，不是「保存后
+效果」。它只回答「该层保存后，这个目录/全局的新会话会拿到什么」，不注册 scope、不写会话层。
+
+- **目录读取按 cwd**：`catalog.skills(cwd)` 已支持；`catalog.agents(cwd)` 用宿主
+  `discoverBaselineInstructionFiles({ cwd })` 解析指令链（与真实注入同一来源）；`catalog.mcp(cwd)`
+  与 `mcp.discovery(cwd)` 列已注册 server 与项目 `.mcp.json` 的发现结果（只读：不连接、不改变启动/连接状态）。
+  工作区层用该层 `cwd`；全局层没有 cwd，只列与目录无关的来源（全局/用户级/内置/预设）。
+- **选择结果按层合并**：用与运行时相同的 `mergeEffective()` 规则算「该层生效后」的选择结果
+  （工作区层合并 global，全局层只合并自己；session 层不参与），不注册任何 scope。
+  目标层还没有层文件（新建草稿）时按空层参与合并，返回 `unsaved: true`；`draft` 参数可叠加
+  未保存的块覆盖，供编辑中的预演使用。
+- **提示词预演**：按合并后的 `promptId` 渲染人设三位置（0 / 3050 / 10200），`cwd` 变量用该层
+  cwd（全局层用占位）；返回 `mode: 'layer'`，`note` 固定说明「只含本插件贡献的段；宿主装配
+  （技能目录、MCP 段等）不在此预览」。不得使用「真实装配」「保存后效果」措辞。
+- **影响范围**：工作区层页面从 `layer.list` 统计该 `cwd` 下会话层的 `frozenAt`：未冻结 N 个
+  「保存后将受影响」，已冻结 M 个「已定型，不受影响」。计数只是提示，不是写入校验。
+- **不做的事**：不预演冻结快照（快照属于会话层数据）、不触发 `skills/change`、不写 `session-*`。
 
 ## 5. HTTP API
 
@@ -505,13 +618,13 @@ HTTP 200 承载业务错误，400=非法请求，500=内部错误。所有 op �
 | | `prompt.update` | `{ id, patch }` | `{ item }` |
 | | `prompt.duplicate` | `{ id }` | `{ item }` |
 | | `prompt.delete` | `{ id }` | `{ item }`（入回收站） |
-| 预览 | `preview.prompt` | `{ sessionId? }` / `{ promptId, cwd?, append? }` / `{ sessionId, planId?, draft?, promptId?, append? }` | `{ mode: 'session'\|'prompt-only', sections, rendered, chars, tokens, effective }`：会话模式为真实装配（要求该会话**已被接管**：真实装配必须包含本插件贡献，未接管时返回 `not-bound`，不用「未运行」混淆）；prompt-only 为档案预演；session+promptId/append 为编辑预演（替换本插件段文本）；**session+planId/draft 为保存前草稿预演**（`withDraftConfig()` 临时按草稿装配，不写会话层；`draft` 为保存后会提交的整份会话覆盖，空 `planId` 表示不绑定） |
-| 指令预览 | `preview.instructions` | `{ sessionId, disabled? }` | `{ messages: [{ label: 'host'\|'plugin', sections, text, chars, tokens }], files: [{ displayPath, chars, tokens }], chars, tokens }`：**按当前配置推算**将下发的指令消息（不用先发一轮请求）；`disabled` 传草稿勾选，缺省用会话生效配置。与 `preview.prompt` 分开，不混 system 段 |
+| 预览 | `preview.prompt` | `{ sessionId? }` / `{ promptId, cwd?, append? }` / `{ sessionId, planId?, draft?, promptId?, append? }` / `{ scope: 'workspace'\|'global', key?, cwd?, draft? }` | `{ mode: 'session'\|'prompt-only'\|'layer', sections, rendered, chars, tokens, effective, note?, unsaved? }`：会话模式为真实装配（要求该会话**已被接管**：真实装配必须包含本插件贡献，未接管时返回 `not-bound`，不用「未运行」混淆）；prompt-only 为档案预演；session+promptId/append 为编辑预演（替换本插件段文本）；**session+planId/draft 为保存前草稿预演**（`withDraftConfig()` 临时按草稿装配，不写会话层；`draft` 为保存后会提交的整份会话覆盖，空 `planId` 表示不绑定）；**`scope` 模式为无 Agent 的层预演**（按该层已保存配置投射，只含本插件贡献的段，`note` 说明口径；workspace 可只给 `cwd` 由 Host 推导 key；层不存在时按空层合并并返回 `unsaved: true`，`draft` 叠加未保存的块覆盖；不写会话层、不注册 scope） |
+| 指令预览 | `preview.instructions` | `{ sessionId?, cwd?, disabled? }` | `{ messages: [{ label: 'host'\|'plugin', sections, text, chars, tokens }], files: [{ displayPath, chars, tokens }], chars, tokens }`：**按当前配置推算**将下发的指令消息（不用先发一轮请求）；`disabled` 传草稿勾选，缺省用会话生效配置；无 `sessionId` 时按 `cwd` 解析（全局层用中性根 `$DSH_HOME`），供层预演。与 `preview.prompt` 分开，不混 system 段 |
 | 能力方案 | `plan.list` / `plan.get` | `{}` / `{id}` | `{ items }` / `{ item }` |
 | | `plan.save` | `{ id?, name, description?, tags?, promptId, skills, mcp, pluginTools }` | `{ item }`（无 id=新建；`mcp`/`pluginTools` 含 mode，未提供按全部启用） |
 | | `plan.delete` / `plan.duplicate` | `{ id }` | `{ item }` |
 | 作用域 | `layer.list` | — | `{ items: ScopeLayer[] }` |
-| | `layer.set` | `{ scope, key, planId, overrides?, cwd? }` | `{ item }`：`scope` 只接受 `global` / `workspace`；传入 `session` 一律拒绝，会话层由运行时建档 |
+| | `layer.set` | `{ scope, key, planId, overrides?, cwd? }` | `{ item }`：`scope` 只接受 `global` / `workspace`；传入 `session` 一律拒绝，会话层由运行时建档。`overrides` 的块可整对象替换，未提供的字段不写（跟随上层）；**`overrides.promptAppend` 只在会话层允许，global/workspace 带该字段返回 `bad-request`** |
 | | `layer.clear` | `{ scope, key }` | `{ ok }`：同样拒绝 `session` |
 | 会话 | `session.state` | `{ sessionId }` | `{ active, bound, frozen, layers, effective?, prompt?, cwd? }`：`active`=宿主存活，`bound`=本插件已接管，`frozen`=配置已定型。`frozen` 与活性无关，会话结束后仍为 `true`。不活 → `active:false, bound:false` 且仅 `layers`；存活未接管 → 给出 `effective` 但覆盖尚未生效 |
 | | `session.set` | `{ sessionId, planId?, overrides? }` | `{ layer, effective? }`：写会话层并同步重算快照。**冻结后返回 `locked`**；已接管时刷新并返回 `effective`，未接管时只落盘、等接管时生效 |
@@ -521,9 +634,12 @@ HTTP 200 承载业务错误，400=非法请求，500=内部错误。所有 op �
 | | `session.prepare` | `{ cwd, planId?, overrides? }` | `{ item: PendingSelection }`（新建会话前选择，agent 创建时按 cwd 消费一次） |
 | | `session.pending` | — | `{ items: PendingSelection[] }` |
 | 设置 | `settings.get` | — | `{ deployment, settings, effective, builtinRoots, knownSources }`：部署配置、用户设置、生效值、内置根与来源候选 |
-| | `settings.save` | `{ skillRoots?, agentsRoots?, disabledSkillSources }` | `{ settings, effective }`：按字段部分更新；校验绝对路径/存在的目录/来源标签后写入 `settings.json`，并热失效技能目录 |
-| 能力 | `catalog.skills` | `{ sessionId?, cwd? }` | `{ items: SkillSummary[], sources: SkillRootInfo[], cwd? }`（`sources` 按 rank 升序，供技能分组排序与组说明；有会话时按会话 cwd，无会话时按默认 Agent 预设的 scope 读取；未显式传 `cwd` 时用中性根 `$DSH_HOME`，不把 `dsh web` 的启动目录当项目根） |
-| | `catalog.mcp` | `{ sessionId? }` | `{ servers: [{ name, enabled, connected, kind?, group?, tools: [{ name, publicName, enabled }] }] }`：按 agent 的父 scope（预设层）列工具，含本会话已禁用的工具（`enabled=false`），便于重新勾选；`kind='plugin'` 的条目是插件工具组（`group` 为组名），`enabled` 由 `pluginTools` 判定 |
+| | `settings.save` | `{ skillRoots?, agentsRoots?, disabledSkillSources?, disabledPluginToolSources?, projectMcp? }` | `{ settings, effective }`：按字段部分更新；校验绝对路径/存在的目录/来源标签后写入 `settings.json`，并热失效技能目录。`projectMcp` 只接受 `{ enabled }`，不再有 `trusted` |
+| 能力 | `catalog.skills` | `{ sessionId?, cwd? }` | `{ items: SkillSummary[], sources: SkillRootInfo[], cwd? }`（`sources` 按 rank 升序，供技能分组排序与组说明；有会话时按会话 cwd，无会话时按默认 Agent 预设的 scope 读取；显式传 `cwd` 时按该目录解析项目级来源，供工作区层预演；未显式传 `cwd` 时用中性根 `$DSH_HOME`，不把 `dsh web` 的启动目录当项目根） |
+| | `catalog.agents` | `{ sessionId?, cwd?, disabled? }` | `{ items }`：指令文件清单（读取序号、真实路径、存在性、合并标记）。有会话时按该会话 agent 解析；无会话但传 `cwd` 时用宿主 `discoverBaselineInstructionFiles({ cwd })` 解析，并合并本插件追加目录——供工作区层预演；`disabled` 传草稿/层合并后的禁用名单（缺省视为全启用）。两者都没有时用中性根 `$DSH_HOME` 解析，只含用户级来源与插件追加目录（全局层视图） |
+| | `catalog.mcp` | `{ sessionId?, cwd? }` | `{ servers: [{ name, enabled, connected, kind?, group?, tools: [{ name, publicName, enabled }] }] }`：按 agent 的父 scope（预设层）列工具，含本会话已禁用的工具（`enabled=false`），便于重新勾选；`kind='plugin'` 的条目是插件工具组（`group` 为组名），`enabled` 由 `pluginTools` 判定；已挂载的项目 server 恒为可用（启动/连接已由运行时裁决），不读方案/宿主名单；无会话但传 `cwd` 时同时列出项目 `.mcp.json` 的发现结果（只读、不连接），供工作区层预演 |
+| 项目 MCP | `mcp.discovery` | `{ sessionId }` / `{ cwd }` | `{ discovery }`：`enabled`（发现开关）、`mode`（`inherited` / `plan`）、文件来源与 hash、`stale`、`pending`；每个 item 带 `started`、`shouldConnect`、`connected`、`canConnect`、状态与工具数。`cwd` 模式是无 Agent 的只读预演，只返回发现结果，不读层状态、不连接 |
+| | `mcp.discovery.connect` / `mcp.discovery.disconnect` | `{ sessionId, names }` | `{ discovery }`：继承会话 connect 要求工作区已启动，只写本会话连接覆盖；显式方案会话 connect 同时打开启动+连接。disconnect 对应写回连接覆盖或关闭合并开关。**冻结会话返回 `locked`**；未启动/未知/冲突/不支持项返回 `bad-request` |
 | 回收站 | `trash.list` / `trash.restore` / `trash.delete` / `trash.clear` | — / `{ ref }` / `{ ref }` / — | items / item / `{ ref }` / ok：条目种类含 `prompt` / `plan` / `layer`；`layer` 条目恢复回 `layers/`；`trash.delete` 永久删除单条快照，其余条目保留 |
 | 数据 | `data.purge` | `{ confirm: 'DELETE' }` | `{ ok }` |
 
@@ -587,6 +703,15 @@ HTTP 200 承载业务错误，400=非法请求，500=内部错误。所有 op �
    恢复入口在管理页「插件工具」页（取消该组或插件的排除勾选）。MCP 页与插件工具页各自标注这
    一点，避免误以为 MCP 面板能覆盖全局排除。
 
+   **作用域页**（管理页「作用域」）：会话层只展示与跳转（编辑入口唯一是会话抽屉）；工作区层与
+   全局层点击行内「编辑」打开结构化面板——顶部绑定能力方案（工作区可「跟随上层」），下方三块
+   （指令 / 技能 / MCP）各自展示「跟随上层 / 本层覆盖」状态：跟随态只读展示合并结果，覆盖态才
+   允许勾选并提交该块完整对象；「恢复跟随」清空字段回到跟随。面板底部给影响范围提示（该 cwd 下
+   未冻结会话 N 个将受影响、已冻结 M 个不变）与「预览」入口：项目级预演——按 cwd 解析项目链
+   指令、项目级技能与 `.mcp.json`，提示词预演标注「只含本插件贡献的段」（§4.4）。
+   每块用固定的「跟随上层 / 本层覆盖」分段控件（文案不随状态变化，避免按钮跳动）；跟随态展示继承后的完整内容与来源（只读），覆盖态在同一位置变为可编辑。
+   表单不含 `promptAppend` 与裸 JSON 编辑；`promptAppend` 只在会话抽屉的「临时追加文本」里编辑。
+
 3. `plugins.bundle.config`（key `dsh-prompt-scope`）：插件卡片列表摘要与引导卡；卡片页提示从
    左侧栏进入，不承载管理页面（来源管理、人设档案等都在 `main` 面板里）。
 
@@ -600,8 +725,8 @@ HTTP 200 承载业务错误，400=非法请求，500=内部错误。所有 op �
    rank 取自 DSH 源码：`skill-filesystem` 的 100/200/300/400/500、`dsh-skill` 的 `RUNTIME_RANK`=250
    与 `BUNDLED_SKILL_RANK`=600；本插件补充的 `openai-project`(150)、`openai-custom`(400) 插在
    语义最接近的档位之间。项目级来源（`project-dsh` / `project-agents` / `openai-project`）随会话
-   cwd 变化；配置页没有会话时按中性根 `$DSH_HOME` 解析，可在能力方案编辑器填写「项目级技能解析
-   目录」按工作区核查。
+   cwd 变化；配置页没有会话时按中性根 `$DSH_HOME` 解析。需要核查某个工作区的项目级来源时，在
+   「作用域」页打开该工作区层的结构化面板按 cwd 预览（§4.4）——能力方案编辑器不提供解析目录输入。
 
    能力方案编辑器里技能按来源分组展示（组标题与来源页同一套 rank），组头可一键全选/取消，组说明
    取自来源表的 `note`。
@@ -674,7 +799,8 @@ UI 只用 baseline 的 `react` 与原生 HTML 元素（不引入 `@deepseek-ai/d
   入口决定，避免「编辑全局」被切成「新建工作区」。
 - 会话面板：配置读写与技能/MCP 目录按 `active` 启用（目录读的是父 scope，不依赖接管）；
   「预览真实装配」按 `bound` 启用；**编辑控件另按 `frozen` 禁用**，冻结时顶部提示条说明原因，
-  保存与恢复默认一并置灰。
+  保存与恢复默认一并置灰；项目 MCP 的连接控件也按 `frozen` 置灰并给出解释。
+  继承会话只能改本会话连接（启动只读继承）；显式方案会话用一个「启动并连接」合并开关。
 
 ### 6.1 界面用词表
 
@@ -703,10 +829,10 @@ UI 只用 baseline 的 `react` 与原生 HTML 元素（不引入 `@deepseek-ai/d
 |---|---|
 | `src/index.ts`、`src/config.ts`、`src/http.ts`、`src/storage.ts` | 插件装配、配置校验、管理路由分发与数据目录 |
 | `src/runtime/**` | SessionRuntime（Agent 接管：agent scope 注册、提示词/技能/MCP 过滤；活性取自宿主注册表）、op 注册、技能来源表（`host-roots.ts`）与指令来源表（`instruction-roots.ts`）、补充发现、装配预览、插件工具来源推导（`plugin-inventory.ts`）与工具视图补齐（`tool-view.ts`） |
-| `src/runtime/project-mcp.ts`、`src/runtime/project-mcp-runtime.ts` | 项目 `.mcp.json` 的纯函数解析/映射（stdio、streamable-http 静态 header、不支持项识别）与 Agent scope 级挂载（信任、自动连接、首轮等待、断开/回收） |
+| `src/runtime/project-mcp.ts`、`src/runtime/project-mcp-runtime.ts` | 项目 `.mcp.json` 的纯函数解析/映射（stdio、streamable-http 静态 header、不支持项识别）与 Agent scope 级挂载（启动/连接状态、首轮等待、冻结恢复、断开/回收） |
 | `src/plugin-tools.ts` | 插件工具的命名规则：工具名 → 工具小组 → 伪 server `plugin:<组名>`（纯函数，store 校验与运行时采集共用） |
 | `src/store/**`、`src/ops/**` | 数据模型与校验、文件存储、数据 schema 版本检测（`store/schema.ts`）、CRUD op |
-| `src/client/**` | Web Client 槽位与组件、locale、样式、会话草稿推导、技能分组、插件工具分组（`plugin-groups.ts`） |
+| `src/client/**` | Web Client 槽位与组件、locale、样式、会话草稿推导、技能分组、插件工具分组（`plugin-groups.ts`）、作用域层结构化编辑（`ScopeManager.tsx`）与层预演 |
 | `scripts/verify-client.mjs`、`scripts/acceptance/**` | Client 产物契约校验与真机验收 |
 | `test/**` | 单元与契约测试 |
 
@@ -719,5 +845,6 @@ store 调用；`src/runtime/**` 通过结构化 `StoreLike` 接口读数据，�
 2. 源码与配置不含开发机绝对路径（测试也校验）。
 3. 所有注册走 `ctx.effect`/`ctx.on`/`ctx.tools.register`，卸载无残留。
 4. 不静默吞异常；写失败返回可读错误并保留原文件。
-5. 服务端渲染/预览只读真实装配，不凭本地配置臆造。
+5. 会话预览只读真实装配，不凭本地配置臆造；无会话的层预演按已保存层配置投射（只含本插件贡献的段），
+   必须标注口径、不得伪装成真实装配（§4.4）。
 6. 活性只问 `ctx.agents`，接管只问 `bindings`；两者不互相顶替，也不合并成单一布尔对外（§4.1）。
