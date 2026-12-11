@@ -658,6 +658,16 @@ button.dps-metricMini:hover { border-color: var(--dps-brand-line); box-shadow: v
 .dps-segBtn.dps-segBtnOn:active:not(:disabled) { filter: brightness(0.96); }
 .dps-segBtn:disabled { opacity: 0.5; cursor: not-allowed; }
 .dps-segBtn.dps-segBtnOn:disabled { opacity: 0.55; }
+/* 作用域层块头的紧凑分段：贴在标题右侧，比常规分段小一档；
+   非当前态压到三级文字色，让当前态的玻璃填充成为唯一焦点。 */
+.dps-segCompact { gap: 1px; padding: 2px; }
+.dps-segCompact .dps-segBtn { padding: 2px 10px; font-size: 12px; line-height: 18px; }
+.dps-segCompact .dps-segBtn:not(.dps-segBtnOn) { color: var(--dps-text-3); }
+.dps-segCompact .dps-segBtn:not(.dps-segBtnOn):hover:not(:disabled) { color: var(--dps-text); }
+/* 块头：标题 + 「跟随上层 / 本层覆盖」，两者紧挨着；放不下时整体换行。 */
+.dps-blockHead { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; min-width: 0; }
+/* 分段控件自带 align-self: flex-start，在行内要按整行居中，不跟着标题顶部跑。 */
+.dps-blockHead > .dps-seg { align-self: center; }
 
 .dps-skillGroups {
 	display: flex; flex-direction: column; gap: 10px; max-height: 360px; overflow: auto;
@@ -1108,6 +1118,11 @@ button.dps-metricMini:hover { border-color: var(--dps-brand-line); box-shadow: v
 	.dps-modal { max-height: calc(100vh - 20px); }
 	.dps-toolbar { padding: 8px 10px; }
 	.dps-searchField { max-width: none; flex-basis: 100%; }
+	/* 窄屏：分段控件换到标题下一行并占满整行，两个 segment 等分，点击区域更大。 */
+	.dps-blockHead { flex-direction: column; align-items: stretch; gap: 6px; }
+	.dps-blockHead > .dps-subTitle { align-self: flex-start; }
+	.dps-blockHead > .dps-seg { align-self: stretch; }
+	.dps-blockHead > .dps-seg > .dps-segBtn { flex: 1 1 0; }
 	.dps-summaryGrid { grid-template-columns: 1fr; }
 }
 @media (prefers-reduced-motion: reduce) {

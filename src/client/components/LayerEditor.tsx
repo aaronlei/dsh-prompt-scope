@@ -68,8 +68,10 @@ interface BlockState {
 /**
  * 分段切换：跟随上层 / 本层覆盖。
  *
- * 文字与宽度固定（没有「恢复跟随」这类会变宽的动作文案），点击只切换当前态，
- * 因此不会出现按钮左右跳动。非当前态用 ghost 样式，当前态用主色。
+ * 是同一轨道里的两个 segment，而不是两个独立按钮：
+ *   - 文字与宽度固定（没有「恢复跟随」这类会变宽的动作文案），切换时不左右跳动；
+ *   - 当前态用主色玻璃填充，非当前态是安静的文字，一眼能看出当前处于哪一种；
+ *   - 点击当前态是空操作——重复点「本层覆盖」不应把未保存的编辑重置回继承值。
  */
 function OverrideSegments(props: {
 	t: Translate;
@@ -78,15 +80,30 @@ function OverrideSegments(props: {
 	onChange(next: boolean): void;
 }): ReactNode {
 	const { t, active } = props;
+	const options: readonly { override: boolean; label: string; hint: string }[] = [
+		{ override: false, label: props.followLabel, hint: t("scope.followHint") },
+		{ override: true, label: t("scope.blockOverride"), hint: t("scope.overrideHint") },
+	];
 	return (
-		<span className="dps-inline" role="group" aria-label={t("scope.overrideGroup")}>
-			<Button size="small" variant={active ? "ghost" : "primary"} onClick={() => props.onChange(false)}>
-				{props.followLabel}
-			</Button>
-			<Button size="small" variant={active ? "primary" : "ghost"} onClick={() => props.onChange(true)}>
-				{t("scope.blockOverride")}
-			</Button>
-		</span>
+		<div className="dps-seg dps-segCompact" role="group" aria-label={t("scope.overrideGroup")}>
+			{options.map((option) => {
+				const on = active === option.override;
+				return (
+					<button
+						key={option.override ? "override" : "follow"}
+						type="button"
+						title={option.hint}
+						className={on ? "dps-segBtn dps-segBtnOn" : "dps-segBtn"}
+						aria-pressed={on}
+						onClick={() => {
+							if (!on) props.onChange(option.override);
+						}}
+					>
+						{option.label}
+					</button>
+				);
+			})}
+		</div>
 	);
 }
 
@@ -388,7 +405,7 @@ export function LayerEditor(props: {
 	/** 一块的公共头部：标题 + 固定分段控件，紧挨着。 */
 	const blockHead = (label: string, key: keyof BlockState): ReactNode => (
 		<>
-			<div className="dps-rowWrap">
+			<div className="dps-blockHead">
 				<h4 className="dps-subTitle">{label}</h4>
 				<OverrideSegments
 					t={t}
