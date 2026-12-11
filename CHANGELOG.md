@@ -2,6 +2,37 @@
 
 ## 0.2.3 — 未发布
 
+### 修复：预览提示词包含草稿里打开的项目 MCP 段
+
+- **问题**：会话面板勾上项目 MCP 的「启动并连接」但没保存时，预览提示词看不到该 server 的
+  `mcp:<server>` 段——它的 instructions 要连上 server 才有，只能先保存再确认，顺序反了。
+- **预览临时连接**：`preview.prompt` 新增 `projectMcp`（草稿里打开的 server 名）。草稿预览时 Host
+  在以本会话为父的派生作用域里临时挂载它们（段参与装配，工具不进本会话），装配结束立即断开、
+  不写任何层；预览弹窗说明「为展示 MCP 段，预览临时连接了……（装配结束已断开，不写配置）」，
+  连接失败也写进说明，不阻断预览。
+- **草稿关闭的项**：已挂载但草稿取消勾选的 server 不真的断开，只从预览结果里排除
+  `mcp:<server>` / `:tools` 段（共享资源段同步去掉），并说明「保存后会断开」。
+- **验证**：`pnpm typecheck`、`pnpm test`（383 项）、`pnpm build`、`pnpm test:client`；
+  真机 `--only project-mcp` PASS 13 / FAIL 0 / SKIP 0（新增预览断言：临时连接后出现非空
+  `mcp:minimal` 段、会话层不变、真实连接不建立；草稿关掉时排除该段）。
+
+### 修复：项目 MCP 的开关不再即时固化，统一为「保存到本会话」后生效
+
+- **问题**：会话面板里勾选/取消项目 MCP 的开关（继承会话的「连接」、显式方案会话的「启动并连接」）
+  会立即写会话层——显式方案会话还会把面板里尚未保存的能力方案一并写入——并马上启动项目命令。
+  用户没点「保存到本会话」配置就变了，与面板里其它配置「保存前只是草稿」的约定不一致。
+- **开关改为草稿**：勾选只改面板草稿，不写会话层、不启动/断开任何 server；点「保存到本会话」后
+  随 `session.set` 的 `overrides.projectMcp` 一次写入，Host 按已保存状态对账挂载/卸载。
+  切换能力方案时同样丢弃未保存的开关，并按目标方案重算基线。
+- **移除即时写层的 op**：`mcp.discovery.connect` / `mcp.discovery.disconnect` 已删除（含
+  `pinPlanForProjectMcp`）；项目 MCP 的启动/连接状态只有 `session.set` 能写。新增
+  `mcp.discovery.retry`：只对「已保存状态要求连接、但上次挂载失败」的 server 重新对账，不改配置。
+- **冻结不变**：会话发出第一条消息后 `session.set` / `session.reset` / `mcp.discovery.retry` 返回 `locked`。
+- **对账串行**：同一会话的对账任务改为串行执行，不再「进行中就丢弃」，保存后的状态一定落地。
+- **验证**：`pnpm typecheck`、`pnpm test`（380 项）、`pnpm build`、`pnpm test:client`（locale 546 键）通过；
+  真机 `node scripts/acceptance/run.mjs --only project-mcp --cleanup`（含 `project-mcp-freeze` 与安装/启动链）
+  PASS 13 / FAIL 0 / SKIP 0。
+
 ### 变更：项目 MCP 收敛为「启动 + 连接」两个状态
 
 - **工作区层两个状态**：项目 `.mcp.json` 的可用 server 分别有「启动」和「连接」：
@@ -11,12 +42,12 @@
 - **继承会话只操作连接**：工作区已启动但未连接时，新会话默认待命、可手动连接；工作区未启动
   时不能连接。连接/断开只写本会话覆盖，不反向修改工作区。
 - **显式方案会话**：不继承工作区，项目 MCP 用一个「启动 + 连接」合并开关；打开即启动并连接，
-  关闭即停止并断开。
+  关闭即停止并断开（开关在上一节改为保存后生效）。
 - **删除信任/自动连接概念**：删除 `settings.projectMcp.trusted`、`mcp.discovery.trust` /
   `untrust` / `forget`、`autoConnect()` 与全部相关文案。旧 `settings.json` 的 `trusted` 字段
   读取时忽略；管理页只保留发现开关。项目 MCP 设置不再有第二个持久层。
 - **冻结**：冻结时把解析后的启动/连接状态写回会话层；重新接管按它恢复，不跟随工作区后续变化。
-  冻结会话 `connect` / `disconnect` 返回 `locked`。
+  冻结会话的连接状态变更（`session.set` / `mcp.discovery.retry`）返回 `locked`。
 - **安全**：`root + fileHash` 绑定项目文件；内容变化后状态整体失效，需要重新启动。启动不执行
   命令，连接时才挂 `McpClient` 并执行项目命令；OAuth 与凭据展开仍归官方连接器。
 - **UI**：工作区层每个 server 两个勾选，连接依赖启动；继承会话显示只读启动 + 本会话连接；

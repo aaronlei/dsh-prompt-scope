@@ -211,7 +211,7 @@
 逐条可验证：
 
 1. 新建会话、未发消息时改任意配置项均成功；发出第一条消息后，所有配置项（含项目 MCP 的
-   连接/断开）变为只读，`mcp.discovery.connect` / `disconnect` 返回 `locked`。
+   连接/断开）变为只读，`session.set` / `session.reset` / `mcp.discovery.retry` 返回 `locked`。
 2. 会话冻结后调用 `session.reset` 被拒绝；未冻结会话可正常重置。
 3. 会话建档后，修改工作区或全局层的能力方案，该会话的系统提示词不变。
 4. 任意被接管的会话都有对应会话层文件；建档失败时列表保留虚线行并标「未保存配置」。

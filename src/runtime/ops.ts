@@ -7,7 +7,7 @@
  */
 import { isAbsolute } from "node:path";
 import { resolveDshHome } from "@deepseek-ai/dsh-home-paths";
-import type { Agent } from "@deepseek-ai/dsh-agent";
+import type { ScopeKey } from "@deepseek-ai/dsh-scope";
 import type { Config } from "../config.ts";
 import { placementPreviewSections } from "../placement.ts";
 import { OpError, type OpRegistry } from "../http.ts";
@@ -63,32 +63,6 @@ function readOptionalPlanId(args: Record<string, unknown>): string | null | unde
 	if (args.planId === null) return null;
 	const raw = readString(args, "planId", { max: 100 }) ?? "";
 	return raw === "" ? null : raw;
-}
-
-/**
- * 项目 MCP 操作前，把面板里选中的能力方案写入会话层。
- *
- * 面板里切换方案只是草稿，而项目 MCP 的「继承 / 启动并连接」由会话层 `planId` 决定。
- * 不先固化，Host 会按旧模式写状态（继承只写连接），用户切到显式方案后仍要再操作一次。
- */
-function pinPlanBeforeProjectMcp(
-	runtime: SessionRuntime,
-	sessionId: string,
-	agent: Agent,
-	args: Record<string, unknown>,
-): void {
-	const planId = readOptionalPlanId(args);
-	if (planId === undefined) return;
-	try {
-		if (!runtime.pinPlanForProjectMcp(agent, planId)) return;
-	}
-	catch (error) {
-		throw new OpError("not-found", error instanceof Error ? error.message : String(error));
-	}
-	// 方案变了：快照、派生注册与浏览器技能目录都要按新方案重算，与 session.set 一致。
-	runtime.refreshSnapshot(agent, planId, planId !== null);
-	runtime.refreshSession(sessionId);
-	runtime.notifyClientSkillCatalog(sessionId, planId);
 }
 
 /** 字符串数组校验。 */
@@ -283,6 +257,30 @@ function previewLayer(
 	};
 }
 
+/**
+ * 项目 MCP 的预览说明：临时连接了哪些 server、哪些连不上、哪些保存后会断开。
+ *
+ * 临时连接会执行项目声明的本地命令（装配结束即断开、不写配置），必须在预览里写明；
+ * 保存后才会断开、因此被排除的段同样要说明，否则用户会以为预览漏了内容。
+ */
+function projectMcpPreviewNote(preview: {
+	connected: readonly string[];
+	failed: ReadonlyArray<{ name: string; message: string }>;
+	hidden: readonly string[];
+}): string | undefined {
+	const parts: string[] = [];
+	if (preview.connected.length > 0) {
+		parts.push(`为展示 MCP 段，预览临时连接了项目 MCP：${preview.connected.join("、")}（装配结束已断开，不写配置）。`);
+	}
+	if (preview.failed.length > 0) {
+		parts.push(`项目 MCP 预览连接失败：${preview.failed.map((item) => `${item.name}（${item.message}）`).join("；")}。`);
+	}
+	if (preview.hidden.length > 0) {
+		parts.push(`保存后会断开：${preview.hidden.join("、")}；预览已排除它们的 MCP 段。`);
+	}
+	return parts.length === 0 ? undefined : parts.join(" ");
+}
+
 /** 注册运行时 op。 */
 export function registerRuntimeOps(registry: OpRegistry, deps: RuntimeOpDeps): void {
 	const { runtime, store, config } = deps;
@@ -291,7 +289,7 @@ export function registerRuntimeOps(registry: OpRegistry, deps: RuntimeOpDeps): v
 	};
 	/**
 	 * 项目 MCP 的连接状态属于会话能力的一部分：会话开始后与提示词、技能、MCP 名单
-	 * 一样定型，不允许再改连。撤销项目自动连接是项目级设置，不受此限制。
+	 * 一样定型，不允许再改连。
 	 */
 	const assertSessionUnfrozen = (sessionId: string): void => {
 		if (!runtime.isFrozen(sessionId)) return;
@@ -392,6 +390,9 @@ export function registerRuntimeOps(registry: OpRegistry, deps: RuntimeOpDeps): v
 			const effective = runtime.effective(agent).config;
 			// 浏览器端按会话缓存技能目录；保存后主动失效，避免 `/` 菜单继续展示旧名单。
 			runtime.notifyClientSkillCatalog(sessionId, effective.sources.planId);
+			// 项目 MCP 的启动/连接随这次保存落地：等对账结束再返回，面板刷新看到的就是
+			// 连接结果而不是「进行中」。层已经写完，等待只影响响应时机。
+			await runtime.projectMcp.awaitPending(agent);
 			return { layer, effective };
 		}
 		const cwd = readString(args, "cwd", { max: 4096 });
@@ -544,7 +545,8 @@ export function registerRuntimeOps(registry: OpRegistry, deps: RuntimeOpDeps): v
 		};
 	});
 
-	// 项目 .mcp.json：发现只读，连接/断开是显式用户操作；管理页开关走 settings.save。
+	// 项目 .mcp.json：发现只读；启动/连接状态只在 session.set 里随会话配置一起固化，
+	// 面板上的勾选在保存前只是草稿。管理页的发现开关走 settings.save。
 	registry.register("mcp.discovery", (args) => {
 		const sessionId = readString(args, "sessionId", { max: 200 });
 		// 无会话的层预演：按 cwd 只读发现，不连接、不写自动连接。
@@ -558,7 +560,8 @@ export function registerRuntimeOps(registry: OpRegistry, deps: RuntimeOpDeps): v
 		return { discovery: runtime.projectMcp.view(agent, readOptionalPlanId(args)) };
 	});
 
-	registry.register("mcp.discovery.connect", async (args) => {
+	// 重试不改任何配置：只对「已保存状态要求连接、但上次挂载失败」的 server 再试一次。
+	registry.register("mcp.discovery.retry", async (args) => {
 		assertWritable();
 		const sessionId = readSessionId(args);
 		const agent = runtime.liveAgentOf(sessionId);
@@ -566,28 +569,8 @@ export function registerRuntimeOps(registry: OpRegistry, deps: RuntimeOpDeps): v
 		assertSessionUnfrozen(sessionId);
 		const names = readStringArray(args.names, "names", 50, 32);
 		if (names.length === 0) throw new OpError("bad-request", "names 不能为空");
-		// 先把面板选中的方案固化，连接才会按「启动并连接」而不是继承语义落库。
-		pinPlanBeforeProjectMcp(runtime, sessionId, agent, args);
-		try {
-			return { discovery: await runtime.projectMcp.connect(agent, names) };
-		}
-		catch (error) {
-			// 未启用的 server 不能连接：这是用户可修正的输入，不是服务器内部错误。
-			throw new OpError("bad-request", error instanceof Error ? error.message : String(error));
-		}
-	});
-
-	registry.register("mcp.discovery.disconnect", async (args) => {
-		assertWritable();
-		const sessionId = readSessionId(args);
-		const agent = runtime.liveAgentOf(sessionId);
-		if (agent === undefined) throw new OpError("not-active", `会话不在运行中：${sessionId}`);
-		assertSessionUnfrozen(sessionId);
-		const names = readStringArray(args.names, "names", 50, 32);
-		if (names.length === 0) throw new OpError("bad-request", "names 不能为空");
-		// 断开同样按面板选中的方案落库：切回继承后断开不能写成显式方案的启动态。
-		pinPlanBeforeProjectMcp(runtime, sessionId, agent, args);
-		return { discovery: await runtime.projectMcp.disconnect(agent, names) };
+		await runtime.projectMcp.retry(agent, names);
+		return { discovery: runtime.projectMcp.view(agent) };
 	});
 
 	registry.register("catalog.agents", async (args) => {
@@ -641,6 +624,11 @@ export function registerRuntimeOps(registry: OpRegistry, deps: RuntimeOpDeps): v
 			? undefined
 			: readString(args, "planId", { max: 100 });
 		const draft = args.draft === undefined || args.draft === null ? undefined : readOverrides(args.draft);
+		// 草稿里打开的项目 MCP：预览要临时连一次，才能拿到 server 的 instructions 段。
+		// `undefined`＝不是草稿预览（按真实装配）；`[]`＝草稿里全部关闭。
+		const draftProjectMcp = args.projectMcp === undefined
+			? undefined
+			: readStringArray(args.projectMcp, "projectMcp", 50, 32);
 		const isDraftPreview = draft !== undefined || draftPlanId !== undefined;
 		if (isDraftPreview && sessionId === undefined) {
 			throw new OpError("bad-request", "草稿预览需要 sessionId");
@@ -710,16 +698,28 @@ export function registerRuntimeOps(registry: OpRegistry, deps: RuntimeOpDeps): v
 		}
 		// 草稿预览：装配期临时把配置读成草稿，所有 section/provider/waterfall
 		// 自动按草稿生效；不写会话层，装配结束即恢复，绝不污染真实会话。
-		const runPreview = (): Promise<PreviewResult> => previewPrompt(
+		const runPreview = (hidden: readonly string[], assembleScope?: ScopeKey): Promise<PreviewResult> => previewPrompt(
 			runtime,
 			agent,
 			overrideText === undefined ? {} : { profileText: overrideText },
+			{
+				...(hidden.length === 0 ? {} : { hiddenMcpServers: hidden }),
+				...(assembleScope === undefined ? {} : { assembleScope }),
+			},
 		);
-		const result = isDraftPreview
-			? await runtime.withDraftConfig(agent, draftPlanId, draft, runPreview)
-			: await runPreview();
+		// 项目 MCP 的开关还在草稿里：临时连接「保存后会打开」的 server（只用于装配，
+		// 不进本会话、不写层），草稿关掉的已挂载项只从结果里排除。
+		const preview = isDraftPreview
+			? await runtime.withDraftConfig(agent, draftPlanId, draft, () => runtime.projectMcp.withPreviewServers(agent, draftProjectMcp, runPreview))
+			: { result: await runPreview([], undefined), connected: [], failed: [], hidden: [] };
 		const effectiveConfig: EffectiveConfigRecord = effective.config;
-		return { ...result, mode: "session", effective: effectiveConfig };
+		const note = projectMcpPreviewNote(preview);
+		return {
+			...preview.result,
+			mode: "session",
+			effective: effectiveConfig,
+			...(note === undefined ? {} : { note }),
+		};
 	});
 
 	// 指令预览：与提示词预览分开——指令是 durable user 消息，不是 system prompt 段。

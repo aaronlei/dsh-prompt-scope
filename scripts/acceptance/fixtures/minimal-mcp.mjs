@@ -54,6 +54,8 @@ input.on("line", (line) => {
 						protocolVersion: params?.protocolVersion ?? "2024-11-05",
 						capabilities: { tools: {} },
 						serverInfo: { name: "minimal-project-mcp", version: "0.0.1" },
+						// 供「预览提示词」验收：连上后 mcp:minimal 段应有非空正文。
+						instructions: "Minimal project MCP instructions for acceptance.",
 					},
 				});
 				break;

@@ -72,10 +72,6 @@ function fakeRuntime(agents, boundIds, staleBoundIds = [], frozenIds = []) {
 		refreshSession: (sessionId) => {
 			calls.push(["refreshSession", sessionId]);
 		},
-		pinPlanForProjectMcp: (agent, planId) => {
-			calls.push(["pinPlanForProjectMcp", agent.id, planId]);
-			return true;
-		},
 		notifyClientSkillCatalog: (sessionId, planId) => {
 			calls.push(["notifyClientSkillCatalog", sessionId, planId]);
 		},
@@ -97,13 +93,11 @@ function fakeRuntime(agents, boundIds, staleBoundIds = [], frozenIds = []) {
 					items: [],
 				};
 			},
-			async connect(agent, names) {
-				calls.push(["projectMcp.connect", agent.id, names]);
-				return { enabled: true, mode: "inherited", cwd: agent.session.header.cwd, pending: false, stale: false, items: [] };
+			async retry(agent, names) {
+				calls.push(["projectMcp.retry", agent.id, names]);
 			},
-			async disconnect(agent, names) {
-				calls.push(["projectMcp.disconnect", agent.id, names]);
-				return { enabled: true, mode: "inherited", cwd: agent.session.header.cwd, pending: false, stale: false, items: [] };
+			async awaitPending(agent) {
+				calls.push(["projectMcp.awaitPending", agent.id]);
 			},
 		},
 	};
@@ -339,26 +333,19 @@ test("mcp.discovery: 带草稿方案时按该模式预览（null＝继承），�
 	assert.deepEqual(runtime.calls.at(-1), ["projectMcp.view", "session-a", undefined]);
 });
 
-test("mcp.discovery.connect: 先固化面板选中的方案，再按该模式连接", async () => {
+test("session.set: 项目 MCP 状态随覆盖一起写入，并等对账结束再返回", async () => {
 	const runtime = fakeRuntime([fakeAgent("session-a")], ["session-a"]);
-	const call = setupOps(runtime);
-	await call("mcp.discovery.connect", { sessionId: "session-a", names: ["srv"], planId: "laravel" });
+	const call = setupOps(runtime, { ...EMPTY_STORE, getPlan: (id) => ({ id }) });
+	const projectMcp = { root: "/tmp/session-a", fileHash: "a".repeat(64), started: ["srv"], connected: ["srv"] };
+	await call("session.set", { sessionId: "session-a", planId: "laravel", overrides: { projectMcp } });
 
+	const written = runtime.calls.find((entry) => entry[0] === "setSessionLayer");
+	assert.deepEqual(written[3].projectMcp, projectMcp, "面板保存的开关状态必须原样写进会话层");
 	const order = runtime.calls.map((entry) => entry[0]);
-	assert.ok(order.includes("pinPlanForProjectMcp"), "连接前必须把面板选中的方案写入会话层");
 	assert.ok(
-		order.indexOf("pinPlanForProjectMcp") < order.indexOf("projectMcp.connect"),
-		"先固化方案，Host 才会按「启动并连接」而不是继承语义写状态",
+		order.indexOf("refreshSession") < order.indexOf("projectMcp.awaitPending"),
+		"保存先触发对账，再等它结束：面板刷新看到的是连接结果而不是「进行中」",
 	);
-	assert.ok(
-		order.indexOf("pinPlanForProjectMcp") < order.indexOf("refreshSession"),
-		"方案写入后要刷新派生注册，否则宿主 MCP/技能仍按旧方案生效",
-	);
-
-	// 旧客户端不带 planId：保持旧行为，不去改方案。
-	const legacy = fakeRuntime([fakeAgent("session-a")], ["session-a"]);
-	await setupOps(legacy)("mcp.discovery.connect", { sessionId: "session-a", names: ["srv"] });
-	assert.equal(legacy.calls.some((entry) => entry[0] === "pinPlanForProjectMcp"), false);
 });
 
 test("session.reset: 冻结后拒绝恢复默认", () => {
@@ -541,45 +528,47 @@ test("op 注册: 运行时 op 名全部符合真实注册表的命名约束", ()
 	assert.ok(registry.list().includes("catalog.plugin-tools"));
 });
 
-test("mcp.discovery.connect/disconnect: 冻结会话返回 locked，不触碰运行时连接", async () => {
+test("op 注册: 项目 MCP 只暴露只读发现与不改配置的重试", () => {
+	const registry = createOpRegistry();
+	registerRuntimeOps(registry, {
+		runtime: fakeRuntime([], []),
+		config: BASE_CONFIG,
+		store: EMPTY_STORE,
+		dataDir: "/tmp/pscope",
+	});
+	const ops = registry.list();
+	assert.ok(ops.includes("mcp.discovery") && ops.includes("mcp.discovery.retry"));
+	assert.ok(!ops.includes("mcp.discovery.connect"), "连接必须随 session.set 保存，不能单独写层");
+	assert.ok(!ops.includes("mcp.discovery.disconnect"), "断开必须随 session.set 保存，不能单独写层");
+});
+
+test("mcp.discovery.retry: 冻结会话返回 locked，不触碰运行时连接", async () => {
 	const runtime = fakeRuntime([fakeAgent("session-a")], [], [], ["session-a"]);
 	const call = setupOps(runtime);
-	for (const op of ["mcp.discovery.connect", "mcp.discovery.disconnect"]) {
-		await assert.rejects(
-			() => call(op, { sessionId: "session-a", names: ["srv"] }),
-			(error) => error instanceof OpError && error.code === "locked",
-			`${op} 在会话开始后应拒绝`,
-		);
-	}
+	await assert.rejects(
+		() => call("mcp.discovery.retry", { sessionId: "session-a", names: ["srv"] }),
+		(error) => error instanceof OpError && error.code === "locked",
+		"会话开始后应拒绝",
+	);
 	assert.equal(
 		runtime.calls.some(([name]) => String(name).startsWith("projectMcp.")),
 		false,
-		"被冻结守卫拒绝时不得再调用连接/断开",
+		"被冻结守卫拒绝时不得再调用运行时",
 	);
 });
 
-test("mcp.discovery.connect: 未启用等业务错误按 bad-request 返回", async () => {
+test("mcp.discovery.retry: 未冻结会话只重试，不写层", async () => {
 	const runtime = fakeRuntime([fakeAgent("session-a")], []);
-	runtime.projectMcp.connect = async () => {
-		throw new Error("项目 MCP srv 未在工作区启动，当前会话不能连接。");
-	};
 	const call = setupOps(runtime);
-	await assert.rejects(
-		() => call("mcp.discovery.connect", { sessionId: "session-a", names: ["srv"] }),
-		(error) => error instanceof OpError && error.code === "bad-request" && /未在工作区启动/.test(error.message),
-		"可修正的输入错误不能落成 500",
-	);
-});
-
-test("mcp.discovery.connect/disconnect: 未冻结会话正常走运行时", async () => {
-	const runtime = fakeRuntime([fakeAgent("session-a")], ["session-a"]);
-	const call = setupOps(runtime);
-	const connected = await call("mcp.discovery.connect", { sessionId: "session-a", names: ["srv"] });
-	assert.equal(connected.discovery.mode, "inherited");
-	const disconnected = await call("mcp.discovery.disconnect", { sessionId: "session-a", names: ["srv"] });
-	assert.equal(disconnected.discovery.mode, "inherited");
+	const result = await call("mcp.discovery.retry", { sessionId: "session-a", names: ["srv"] });
+	assert.equal(result.discovery.mode, "inherited");
 	assert.deepEqual(runtime.calls, [
-		["projectMcp.connect", "session-a", ["srv"]],
-		["projectMcp.disconnect", "session-a", ["srv"]],
+		["projectMcp.retry", "session-a", ["srv"]],
+		["projectMcp.view", "session-a", undefined],
 	]);
+	await assert.rejects(
+		() => call("mcp.discovery.retry", { sessionId: "session-a", names: [] }),
+		(error) => error instanceof OpError && error.code === "bad-request",
+		"空名单没有可重试的对象",
+	);
 });

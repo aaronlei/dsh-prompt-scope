@@ -752,6 +752,20 @@ async function restoreLayer(call, scope, layer, cwd) {
 	}).catch(() => undefined);
 }
 
+/**
+ * 把会话层还原成检查前的样子。
+ *
+ * `session.set` 会保留未提交的 `overrides.projectMcp`（面板只改其它字段时不能把项目 MCP
+ * 状态清掉），所以原层没有项目 MCP 状态时先 `session.reset` 再按原样写回。
+ */
+async function restoreSessionLayer(call, sessionId, original) {
+	const overrides = asRecord(original.overrides ?? {}, "original session overrides");
+	if (overrides.projectMcp === undefined) {
+		await call("session.reset", { sessionId });
+	}
+	await call("session.set", { sessionId, planId: original.planId ?? null, overrides });
+}
+
 /** 排序后比较两个字符串数组。 */
 function assertSortedEqual(actual, expected, label) {
 	assert(Array.isArray(actual), `${label} 必须是数组，实际：${JSON.stringify(actual)}`);
@@ -1450,8 +1464,9 @@ async function checkPluginTools(ctx) {
  * 项目 MCP 检查。
  *
  * 在探针会话 A 的 workDir 写一份 `.mcp.json`（最小 stdio MCP server + 冲突/不支持项），
- * 验证：发现只展示不执行；工作区层「启动+连接」后继承会话连上；继承会话可断开/重连；
- * 工作区停止后会话无法连接；文件变化使状态失效；子代理继承；检查结束恢复设置与工作区层。
+ * 验证：发现只展示不执行；工作区层「启动+连接」后继承会话连上；继承会话保存断开/重连；
+ * 工作区停止后会话保存的连接不会挂载；文件变化使状态失效；子代理继承；显式方案会话
+ * 未保存时只是预览、保存后才启动并连接；检查结束恢复设置、工作区层与会话层。
  */
 async function checkProjectMcp(ctx) {
 	const { state } = ctx;
@@ -1474,6 +1489,10 @@ async function checkProjectMcp(ctx) {
 	const originalLayer = (beforeLayers.items ?? []).find(
 		(layer) => asRecord(layer, "layer").scope === "workspace" && asRecord(layer, "layer").cwd === workDir,
 	);
+	const originalSession = asRecord(
+		expectOk(await call("session.state", { sessionId }), "session.state(project-mcp)").layers?.session ?? {},
+		"session layer(project-mcp)",
+	);
 	const workspaceKey = workspaceKeyOf(workDir);
 	/** 保存工作区的项目 MCP 状态；保留该层原有的其他覆盖与方案绑定。 */
 	const saveWorkspaceState = async (started, connected, fileHash) => {
@@ -1489,8 +1508,30 @@ async function checkProjectMcp(ctx) {
 				...(asRecord(existing?.overrides ?? {}, "workspace overrides")),
 				projectMcp: { root: workDir, fileHash, started, connected },
 			},
-		}), "layer.set(项目 MCP 状态)");
+			}), "layer.set(项目 MCP 状态)");
 	};
+	/**
+	 * 保存会话层的项目 MCP 状态（等同面板点「保存到本会话」）。
+	 *
+	 * 面板上的勾选在保存前只是草稿，Host 侧只有 `session.set` 会写会话层；
+	 * 这里保留会话层原有的其它覆盖，只替换 `projectMcp`。
+	 */
+	const saveSessionState = async (started, connected, fileHash, planId) => {
+		const current = asRecord(
+			expectOk(await call("session.state", { sessionId }), "session.state(current)").layers?.session ?? {},
+			"session layer(current)",
+		);
+		expectOk(await call("session.set", {
+			sessionId,
+			...(planId === undefined ? {} : { planId }),
+			overrides: {
+				...(asRecord(current.overrides ?? {}, "session overrides")),
+				projectMcp: { root: workDir, fileHash, started, connected },
+			},
+		}), "session.set(项目 MCP 状态)");
+	};
+	/** 把会话层还原成检查前的样子。 */
+	const restoreSession = () => restoreSessionLayer(call, sessionId, originalSession);
 	try {
 		expectOk(await call("settings.save", { projectMcp: { enabled: true } }), "settings.save(项目 MCP 开关)");
 		writeFileSync(
@@ -1519,6 +1560,13 @@ async function checkProjectMcp(ctx) {
 		assert(view.file === file, `发现文件应为 ${file}，实际 ${String(view.file)}`);
 		assert(view.root === workDir, `项目根应为 ${workDir}，实际 ${String(view.root)}`);
 		assert(typeof view.fileHash === "string" && /^[0-9a-f]{64}$/u.test(view.fileHash), "项目 MCP 文件应计算 sha256");
+		const ping = expectOk(await call("ping", {}), "ping");
+		const ops = Array.isArray(ping.ops) ? ping.ops : [];
+		assert(
+			!ops.includes("mcp.discovery.connect") && !ops.includes("mcp.discovery.disconnect"),
+			"项目 MCP 不得有不经保存就写会话层的 op",
+		);
+		assert(ops.includes("mcp.discovery.retry"), "重试 op 应保留（只重新对账，不改配置）");
 		const items = new Map((view.items ?? []).map((raw) => {
 			const item = asRecord(raw, "mcp.discovery item");
 			return [String(item.name), item];
@@ -1564,8 +1612,8 @@ async function checkProjectMcp(ctx) {
 			"minimal 的工具 mcp__minimal__project_mcp_echo 应进入会话",
 		);
 
-		// 继承会话只能管连接：断开后回到待命，工作区状态不变。
-		expectOk(await call("mcp.discovery.disconnect", { sessionId, names: ["minimal"] }), "mcp.discovery.disconnect");
+		// 继承会话只能管连接：保存「断开」后回到待命，工作区状态不变。
+		await saveSessionState([], [], view.fileHash);
 		const afterDisconnect = asRecord(
 			expectOk(await call("mcp.discovery", { sessionId }), "mcp.discovery(断开后)").discovery,
 			"mcp.discovery(断开后)",
@@ -1577,7 +1625,7 @@ async function checkProjectMcp(ctx) {
 		assert(await waitForProjectMcpAbsent(call, sessionId), "断开后工具应从会话消失");
 
 		// 继承会话可以重新连接（工作区仍处于启动态）。
-		expectOk(await call("mcp.discovery.connect", { sessionId, names: ["minimal"] }), "mcp.discovery.connect(重连)");
+		await saveSessionState([], ["minimal"], view.fileHash);
 		assert(await waitForProjectMcpInheritance(call, sessionId) !== undefined, "重新连接后 minimal 应恢复");
 
 		// 子代理继承：父会话挂载的项目 MCP 应复制到新的子 Agent scope。
@@ -1592,6 +1640,88 @@ async function checkProjectMcp(ctx) {
 			"子代理继承的项目 MCP 工具应进入其会话",
 		);
 
+		// 显式方案会话：按草稿方案预览不写层、不改变连接；保存「启动并连接」后才挂上，保存关闭后断开。
+		await ensureFixtures(ctx);
+		const planId = state.planA.id;
+		// 先还原会话层，去掉本会话的连接覆盖：会话回到「工作区默认连接」，没有会话级项目 MCP 状态。
+		await restoreSession();
+		assert(await waitForProjectMcpInheritance(call, sessionId) !== undefined, "还原会话层后应按工作区默认连上");
+		const preview = asRecord(
+			expectOk(await call("mcp.discovery", { sessionId, planId }), "mcp.discovery(草稿方案预览)").discovery,
+			"mcp.discovery(草稿方案预览).discovery",
+		);
+		assert(preview.mode === "plan", `按草稿方案预览应为显式方案模式，实际 mode=${String(preview.mode)}`);
+		const previewItem = (preview.items ?? []).map((raw) => asRecord(raw, "预览 item")).find((item) => item.name === "minimal");
+		assert(previewItem?.started === false && previewItem?.shouldConnect === false, "显式方案不继承工作区：预览里 minimal 应未启动");
+		const afterPreview = asRecord(
+			expectOk(await call("session.state", { sessionId }), "session.state(预览后)").layers?.session ?? {},
+			"session layer(预览后)",
+		);
+		assert((afterPreview.planId ?? null) === (originalSession.planId ?? null), "预览不得把方案写进会话层");
+		assert(
+			JSON.stringify(afterPreview.overrides ?? {}) === JSON.stringify(originalSession.overrides ?? {}),
+			"预览不得改写会话层的覆盖项",
+		);
+		assert(await waitForProjectMcpInheritance(call, sessionId) !== undefined, "预览不得改变现有连接");
+
+		await saveSessionState(["minimal"], ["minimal"], view.fileHash, planId);
+		assert(await waitForProjectMcpInheritance(call, sessionId) !== undefined, "保存「启动并连接」后 minimal 应挂上");
+		const explicit = asRecord(
+			expectOk(await call("mcp.discovery", { sessionId }), "mcp.discovery(显式方案)").discovery,
+			"mcp.discovery(显式方案).discovery",
+		);
+		assert(explicit.mode === "plan", "保存后应按显式方案模式运行");
+		await saveSessionState([], [], view.fileHash, planId);
+		assert(await waitForProjectMcpAbsent(call, sessionId), "保存关闭后 minimal 应断开");
+
+		// 预览提示词：草稿里勾上「启动并连接」但没保存时，也要能看到它的 MCP 段。
+		const beforeDraftPreview = asRecord(
+			expectOk(await call("session.state", { sessionId }), "session.state(草稿预览前)").layers?.session ?? {},
+			"session layer(草稿预览前)",
+		);
+		const draftPreview = expectOk(
+			await call("preview.prompt", { sessionId, planId, projectMcp: ["minimal"] }),
+			"preview.prompt(草稿项目 MCP)",
+		);
+		const draftSections = (draftPreview.sections ?? []).map((raw) => asRecord(raw, "草稿预览段"));
+		const draftProjectSection = draftSections.find((section) => section.name === "mcp:minimal");
+		assert(draftProjectSection !== undefined, "勾选「启动并连接」后，预览应包含 mcp:minimal 段");
+		assert(Number(draftProjectSection.chars) > 0, "预览的 mcp:minimal 段应带上 server 的 instructions");
+		assert(
+			typeof draftPreview.note === "string" && draftPreview.note.includes("临时连接"),
+			"预览要说明为展示 MCP 段临时连接了项目 server",
+		);
+		const afterDraftPreview = asRecord(
+			expectOk(await call("session.state", { sessionId }), "session.state(草稿预览后)").layers?.session ?? {},
+			"session layer(草稿预览后)",
+		);
+		assert(JSON.stringify(afterDraftPreview) === JSON.stringify(beforeDraftPreview), "预览不得写会话层");
+		assert(await waitForProjectMcpAbsent(call, sessionId), "预览不得把 minimal 真的挂上");
+
+		// 还原会话层，回到继承工作区（工作区仍是启动+连接）。
+		await restoreSession();
+		assert(await waitForProjectMcpInheritance(call, sessionId) !== undefined, "还原会话层后应按工作区默认重新连上");
+
+		// 草稿里关掉已挂载的项目 MCP：预览要排除它的 MCP 段，但真实连接保持不变。
+		const realPreview = expectOk(await call("preview.prompt", { sessionId }), "preview.prompt(真实装配)");
+		assert(
+			(realPreview.sections ?? []).some((raw) => asRecord(raw, "真实预览段").name === "mcp:minimal"),
+			"真实装配应包含 minimal 的 MCP 段",
+		);
+		const hidePreview = expectOk(
+			await call("preview.prompt", { sessionId, planId: "", projectMcp: [] }),
+			"preview.prompt(草稿关掉项目 MCP)",
+		);
+		assert(
+			!(hidePreview.sections ?? []).some((raw) => asRecord(raw, "排除预览段").name === "mcp:minimal"),
+			"草稿关掉的项目 MCP 段不应出现在预览里",
+		);
+		assert(
+			typeof hidePreview.note === "string" && hidePreview.note.includes("保存后会断开"),
+			"预览要说明该 server 保存后会断开",
+		);
+		assert(await waitForProjectMcpInheritance(call, sessionId) !== undefined, "预览不得真的断开");
+
 		// 工作区停止：继承会话不能再连接，已挂载项应被断开。
 		await saveWorkspaceState([], [], view.fileHash);
 		assert(await waitForProjectMcpAbsent(call, sessionId), "工作区停止后已挂载项应断开");
@@ -1602,11 +1732,9 @@ async function checkProjectMcp(ctx) {
 		const stoppedItem = (stopped.items ?? []).map((raw) => asRecord(raw, "未启动 item"))
 			.find((item) => item.name === "minimal");
 		assert(stoppedItem?.started === false, "工作区停止后视图应标记未启动");
-		expectBusinessError(
-			await call("mcp.discovery.connect", { sessionId, names: ["minimal"] }),
-			"未启动时连接应被拒绝",
-			"bad-request",
-		);
+		// 未启动时即使会话层保存了连接也不会挂载。
+		await saveSessionState([], ["minimal"], view.fileHash);
+		assert(await waitForProjectMcpAbsent(call, sessionId), "工作区未启动时会话保存的连接不得挂载 minimal");
 
 		// 重新启动并连接，再修改文件：旧 hash 状态失效，需要重新启动。
 		await saveWorkspaceState(["minimal"], ["minimal"], view.fileHash);
@@ -1643,6 +1771,7 @@ async function checkProjectMcp(ctx) {
 		catch {
 			// 清理失败不掩盖主体断言。
 		}
+		await restoreSession().catch(() => undefined);
 		// 恢复原设置与工作区层；即使主体失败也要执行。
 		await call("settings.save", { projectMcp: { enabled: originalSettings.enabled === true } }).catch(() => undefined);
 		if (originalLayer === undefined) {
@@ -1667,9 +1796,9 @@ async function checkProjectMcp(ctx) {
 /**
  * 项目 MCP 冻结检查。
  *
- * 1. 冻结会话调用 `connect` / `disconnect`（以及 `session.set` / `session.reset`）返回 `locked`；
+ * 1. 冻结会话调用 `mcp.discovery.retry`（以及 `session.set` / `session.reset`）返回 `locked`；
  * 2. 冻结时写回的启动/连接状态在重新接管时按它恢复，之后不再跟随工作区；
- * 3. 工作区取消启动后，继承会话 `connect` 返回 `bad-request` 且不挂载。
+ * 3. 工作区取消启动后，继承会话保存的连接不会挂载。
  *
  * 冻结本身由「会话层先存在、Agent 后接管」复现：检查方按运行时同形写好
  * `frozenAt` + `snapshot` + `overrides.projectMcp`，再由探针按该 id 建 Agent。
@@ -1692,6 +1821,12 @@ async function checkProjectMcpFreeze(ctx) {
 		(layer) => asRecord(layer, "layer").scope === "workspace" && asRecord(layer, "layer").cwd === workDir,
 	);
 	const frozenId = `qa-frozen-mcp-${String(Date.now())}`;
+	const originalProbeSession = asRecord(
+		expectOk(await call("session.state", { sessionId: probeSession }), "session.state(project-mcp-freeze)").layers?.session ?? {},
+		"probe session layer(project-mcp-freeze)",
+	);
+	/** 把探针会话层还原成检查前的样子（会话层是整份替换，必须带回原有覆盖）。 */
+	const restoreProbeSession = () => restoreSessionLayer(call, probeSession, originalProbeSession);
 	/** 保存工作区层的项目 MCP 状态；保留该层原有的其他覆盖与方案绑定。 */
 	const saveWorkspaceState = async (started, connected, fileHash) => {
 		const current = expectOk(await call("layer.list", {}), "layer.list(current)").items?.find(
@@ -1753,8 +1888,7 @@ async function checkProjectMcpFreeze(ctx) {
 		assert(frozenItem?.shouldConnect === true, "冻结视图应保留连接状态");
 
 		// 冻结后连接状态与配置都不可改。
-		expectBusinessError(await call("mcp.discovery.connect", { sessionId: frozenId, names: ["minimal"] }), "冻结后 connect", "locked");
-		expectBusinessError(await call("mcp.discovery.disconnect", { sessionId: frozenId, names: ["minimal"] }), "冻结后 disconnect", "locked");
+		expectBusinessError(await call("mcp.discovery.retry", { sessionId: frozenId, names: ["minimal"] }), "冻结后 retry", "locked");
 		expectBusinessError(await call("session.set", { sessionId: frozenId, planId: null }), "冻结后 session.set", "locked");
 		expectBusinessError(await call("session.reset", { sessionId: frozenId }), "冻结后 session.reset", "locked");
 
@@ -1766,13 +1900,21 @@ async function checkProjectMcpFreeze(ctx) {
 			"冻结会话不应跟随工作区取消启动",
 		);
 
-		// 未启动时继承会话连接被拒，且不会挂载。
-		expectBusinessError(
-			await call("mcp.discovery.connect", { sessionId: probeSession, names: ["minimal"] }),
-			"未启动时 connect",
-			"bad-request",
+		// 未启动时继承会话保存的连接不会挂载。
+		const probeState = asRecord(
+			expectOk(await call("session.state", { sessionId: probeSession }), "session.state(未启动)").layers?.session ?? {},
+			"probe session layer",
 		);
-		assert(await waitForProjectMcpAbsent(call, probeSession), "未启动时 connect 不得挂载 minimal");
+		expectOk(await call("session.set", {
+			sessionId: probeSession,
+			planId: probeState.planId ?? null,
+			overrides: {
+				...(asRecord(probeState.overrides ?? {}, "probe session overrides")),
+				projectMcp: { root: workDir, fileHash, started: [], connected: ["minimal"] },
+			},
+		}), "session.set(未启动时保存连接)");
+		assert(await waitForProjectMcpAbsent(call, probeSession), "工作区未启动时保存的连接不得挂载 minimal");
+		await restoreProbeSession();
 
 		// 恢复工作区启动态，避免影响后续检查（finally 还会按原始层恢复）。
 		await saveWorkspaceState(["minimal"], ["minimal"], fileHash);
@@ -1781,6 +1923,7 @@ async function checkProjectMcpFreeze(ctx) {
 		rmSync(file, { force: true });
 		rmSync(sessionLayerFile(state, frozenId), { force: true });
 		rmSync(`${state.probe.agentTrigger}.result.json`, { force: true });
+		await restoreProbeSession().catch(() => undefined);
 		await call("settings.save", { projectMcp: { enabled: originalSettings.enabled === true } }).catch(() => undefined);
 		if (originalLayer === undefined) {
 			await call("layer.clear", { scope: "workspace", key: workspaceKeyOf(workDir) }).catch(() => undefined);

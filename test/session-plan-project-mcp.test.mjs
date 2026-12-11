@@ -1,14 +1,15 @@
 /**
- * 复现并锁定：切换能力方案（继承 ⇄ 显式）时，项目 MCP 的启动/连接状态不能被丢弃。
+ * 锁定：切换能力方案（继承 ⇄ 显式）时，项目 MCP 的启动/连接状态不能被丢弃。
  *
  * 现场操作序列：
- *   1. 新会话处于「继承工作区」；用户把方案下拉切到 laravel（草稿），
- *      此时会话层 `planId` 还是 null —— 点「连接」写进会话层的是继承语义
+ *   1. 新会话处于「继承工作区」，会话层里有一条继承形态的连接覆盖
  *      （`started: []`、`connected: [name]`）；
- *   2. 用户点应用：`session.set` 同时写 `planId=laravel` 与整份覆盖；
+ *   2. 用户把方案下拉切到 laravel 并保存：`session.set` 同时写 `planId=laravel` 与整份覆盖；
  *   3. 旧实现 `preserveProjectMcp` 认为「换了方案就丢弃状态」，且不把
  *      `connected` 升级为 `started`；保存后显式方案读 `started=[]`，连接失效，
- *      用户必须再点一次「启动并连接」再保存一次才成功。
+ *      用户必须再点一次开关、再保存一次才成功。
+ *
+ * 开关本身是草稿：保存前不写会话层（见 test/session-draft.test.mjs）。
  *
  * 运行：node --test test/session-plan-project-mcp.test.mjs
  */
@@ -94,7 +95,6 @@ function fakeRuntime(store) {
 	for (const name of [
 		"sessionLayerOf", "readLayer", "snapshotOf", "mergedFor", "mergeLayers",
 		"setSessionLayer", "ensureSessionLayer", "materialize", "refreshSnapshot",
-		"pinPlanForProjectMcp",
 	]) {
 		runtime[name] = SessionRuntime.prototype[name];
 	}
@@ -131,11 +131,11 @@ test("项目 MCP：继承会话已连接后保存显式方案，连接要转成�
 
 	// 保存后的真实读取路径：显式方案会话应当连接并可用。
 	const project = new ProjectMcpRuntime({
+		ctx: {},
 		store,
 		logger: { warn: () => {} },
 		cwdOf: () => dir,
 		toolDefinitions: () => [],
-		saveSessionState: () => {},
 	});
 	const view = project.view(agent);
 	assert.equal(view.mode, "plan");
@@ -155,23 +155,6 @@ test("项目 MCP：显式方案已启动连接后切回继承，保留连接覆�
 
 	assert.deepEqual(layer.overrides.projectMcp.started, [], "继承模式下启动只能由工作区层决定");
 	assert.deepEqual(layer.overrides.projectMcp.connected, ["srv"], "本会话的连接覆盖要保留，否则切方案后要重新点一次");
-});
-
-test("项目 MCP：操作前固化方案，继承层的连接升级为显式方案的启动", (t) => {
-	const { dir, agent, projectMcp } = setup(t);
-	const store = fakeStore([
-		{ scope: "session", key: "session-1", planId: null, cwd: dir, overrides: { projectMcp: projectMcp([], ["srv"]) }, snapshot: EMPTY_SNAPSHOT, updatedAt: "" },
-	]);
-	const runtime = fakeRuntime(store);
-
-	assert.equal(runtime.pinPlanForProjectMcp(agent, PLAN.id), true, "面板选中显式方案后操作项目 MCP，要先把方案写入会话层");
-	const layer = store.getLayer("session", "session-1");
-	assert.equal(layer.planId, PLAN.id);
-	assert.deepEqual(layer.overrides.projectMcp.started, ["srv"], "切到显式方案后，已连接要算作已启动");
-	assert.deepEqual(layer.overrides.projectMcp.connected, ["srv"]);
-
-	// 方案已经是目标值：不再重复写层。
-	assert.equal(runtime.pinPlanForProjectMcp(agent, PLAN.id), false);
 });
 
 test("项目 MCP：面板不提交 projectMcp 时也要按目标方案归一化保留", (t) => {

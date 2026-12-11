@@ -384,8 +384,8 @@ function snapshotOf(config: EffectiveConfigRecord): LayerSnapshot {
 /**
  * 保存会话配置时保留项目 MCP 状态。
  *
- * 会话面板只编辑宿主 MCP/技能等字段，不会提交 `projectMcp`；直接替换 overrides 会把
- * 连接覆盖或显式方案的合并状态清掉。
+ * 会话面板只在项目 MCP 开关有改动时提交 `projectMcp`；只改技能/方案等其它字段的保存
+ * 不带它，直接替换 overrides 会把连接覆盖或显式方案的合并状态清掉。
  *
  * 切换能力方案时**不丢弃**：启动/连接是运行时状态，与方案选择无关，只是两种模式的
  * 表达不同（见 {@link normalizeProjectMcpForMode}）。丢弃会让「先连接、后保存方案」
@@ -495,11 +495,11 @@ export class SessionRuntime {
 	constructor(deps: SessionRuntimeDeps) {
 		this.deps = deps;
 		this.projectMcp = new ProjectMcpRuntime({
+			ctx: deps.ctx,
 			store: deps.store,
 			logger: deps.logger,
 			cwdOf: (agent) => this.cwdOf(agent),
 			toolDefinitions: (agent) => this.mcpToolDefinitions(agent),
-			saveSessionState: (agent, state) => this.saveProjectMcpState(agent, state),
 		});
 	}
 
@@ -2018,53 +2018,6 @@ export class SessionRuntime {
 	}
 
 	/**
-	 * 项目 MCP 操作前，把面板里选中的能力方案写入会话层。
-	 *
-	 * 项目 MCP 的「继承 / 启动并连接」由会话层 `planId` 决定：继承时启动由工作区管、
-	 * 会话只管连接；显式方案时会话自己管启动+连接。面板里切换方案只是草稿，用户点
-	 * 项目 MCP 开关时若不先把方案写入，Host 仍按旧模式写状态（继承只写连接），
-	 * 保存后两者对不上，表现为「切换方案后还要再点一次、再保存一次」。
-	 *
-	 * @param agent - 目标会话。
-	 * @param planId - 目标方案；`null` 表示不绑定（回到继承）。
-	 * @returns 是否发生了写入（方案没变时不动）。
-	 */
-	pinPlanForProjectMcp(agent: Agent, planId: string | null): boolean {
-		const existing = this.sessionLayerOf(agent);
-		if ((existing?.planId ?? null) === planId && existing !== undefined) return false;
-		if (planId !== null && this.deps.store.getPlan(planId) === undefined) {
-			throw new Error(`能力方案不存在：${planId}`);
-		}
-		this.ensureSessionLayer(agent);
-		this.setSessionLayer(agent, planId, this.sessionLayerOf(agent)?.overrides ?? {});
-		return true;
-	}
-
-	/**
-	 * 写入会话层的项目 MCP 状态。
-	 *
-	 * 只改 `overrides.projectMcp`，保留计划绑定、快照与其他覆盖；冻结后拒绝写入，
-	 * 与 `mcp.discovery.connect/disconnect` 的锁定语义一致。
-	 */
-	private saveProjectMcpState(agent: Agent, state: ProjectMcpLayerState | undefined): void {
-		this.ensureSessionLayer(agent);
-		const existing = this.sessionLayerOf(agent);
-		if (existing === undefined) throw new Error("会话层尚未建立，不能保存项目 MCP 状态");
-		if (existing.frozenAt !== undefined) throw new Error("本会话已开始对话，项目 MCP 状态已锁定");
-		const overrides = { ...existing.overrides };
-		if (state === undefined) delete overrides.projectMcp;
-		else overrides.projectMcp = state;
-		this.deps.store.setLayer({
-			scope: "session",
-			key: String(agent.id),
-			planId: existing.planId,
-			cwd: this.cwdOf(agent),
-			overrides,
-			...(existing.snapshot !== undefined ? { snapshot: existing.snapshot } : {}),
-			...(existing.derived !== undefined ? { derived: existing.derived } : {}),
-		}, { allowMissingPlan: true });
-	}
-
 	/** 清理过期的 pending 记录。 */
 	private prunePending(): void {
 		const ttl = this.deps.config.pendingSelectionTtlMs;

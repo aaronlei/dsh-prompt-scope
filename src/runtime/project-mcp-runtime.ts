@@ -8,6 +8,9 @@
  * 继承工作区的会话：启动只读工作区，本会话只能连接/断开；显式选能力方案的会话：
  * 启动与连接合并成一个开关。文件内容变化后，绑定旧 hash 的状态整体失效。
  *
+ * 这两个状态都是会话层配置：只在 `session.set` 保存时写入，本运行时从不自行写层。
+ * 挂载与卸载一律由 {@link ProjectMcpRuntime.sync} 按已保存的层状态对账完成。
+ *
  * @module dsh-prompt-scope/runtime/project-mcp-runtime
  */
 import { readFileSync, statSync } from "node:fs";
@@ -15,6 +18,7 @@ import type { Context } from "@deepseek-ai/cordis";
 import type { Agent } from "@deepseek-ai/dsh-agent";
 import * as McpClient from "@deepseek-ai/dsh-mcp-client";
 import type { ConfigInput } from "@deepseek-ai/dsh-mcp-client";
+import { createScope, type ScopeKey } from "@deepseek-ai/dsh-scope";
 import type { ProjectMcpLayerState } from "../store/types.ts";
 import { workspaceKey } from "../shared.ts";
 import type { LayerRecord, StoreLike } from "./types.ts";
@@ -29,6 +33,9 @@ import {
 /** 首轮等待连接/断开的较长时间；超时放行，后台继续。 */
 export const PROJECT_MCP_AWAIT_MS = 15_000;
 
+/** 预览期临时连接的等待上限：超时按失败处理，不让预览请求一直挂着。 */
+const PREVIEW_CONNECT_TIMEOUT_MS = PROJECT_MCP_AWAIT_MS;
+
 /** 会话如何使用项目 MCP：继承工作区，还是显式选能力方案。 */
 export type ProjectMcpMode = "inherited" | "plan";
 
@@ -42,6 +49,8 @@ interface MountedServer {
 
 /** 运行时依赖。 */
 export interface ProjectMcpRuntimeDeps {
+	/** 插件上下文：预览期以它为 minter 派生只读作用域。 */
+	ctx: Context;
 	/** 存储层（读作用域层与发现开关）。 */
 	store: StoreLike;
 	/** 日志。 */
@@ -50,8 +59,17 @@ export interface ProjectMcpRuntimeDeps {
 	cwdOf(agent: Agent): string;
 	/** 当前会话可见的工具名（用于冲突检测与工具计数）。 */
 	toolDefinitions(agent: Agent): readonly { name: string }[];
-	/** 写入会话层的项目 MCP 状态；由 SessionRuntime 保留快照与冻结校验。 */
-	saveSessionState(agent: Agent, state: ProjectMcpLayerState | undefined): void;
+}
+
+/** 预览期临时连接项目 MCP 的结果（供预览说明与段过滤）。 */
+export interface ProjectMcpPreview<T> {
+	result: T;
+	/** 预览期间临时连接成功的 server。 */
+	connected: string[];
+	/** 预览期间临时连接失败的 server 与原因。 */
+	failed: Array<{ name: string; message: string }>;
+	/** 保存后会断开、因此从预览里排除的项目 server。 */
+	hidden: string[];
 }
 
 /** 一个发现项的运行时状态。 */
@@ -124,6 +142,8 @@ interface ScopeState {
  */
 export class ProjectMcpRuntime {
 	private readonly mounted = new Map<Agent, Map<string, MountedServer>>();
+	/** 预览期临时挂在派生作用域上的 server（不写层、不进 `mounted`）。 */
+	private readonly previewing = new Map<Agent, Set<string>>();
 	private readonly failures = new Map<Agent, Map<string, string>>();
 	private readonly pending = new Map<Agent, Promise<void>>();
 	private readonly deps: ProjectMcpRuntimeDeps;
@@ -268,67 +288,6 @@ export class ProjectMcpRuntime {
 		};
 	}
 
-	/**
-	 * 显式连接：继承会话要求工作区已启动；显式方案会话会同时打开「启动+连接」。
-	 */
-	async connect(agent: Agent, names: readonly string[]): Promise<ProjectMcpView> {
-		await this.pending.get(agent)?.catch(() => {});
-		const found = this.discoveryOf(agent);
-		const discovery = found.discovery;
-		if (discovery === undefined) throw new Error(found.error ?? "未找到项目 .mcp.json");
-		const state = this.scopeState(agent, discovery);
-		const view = this.view(agent);
-		if (!view.enabled) throw new Error("项目 MCP 发现开关未打开");
-		const items = new Map(view.items.map((item) => [item.name, item]));
-		for (const name of names) {
-			const item = items.get(name);
-			if (item === undefined) throw new Error(`项目里没有 server：${name}`);
-			if (item.status === "unsupported") throw new Error(`项目 MCP ${name} 不支持当前 transport`);
-			if (item.status === "conflict") throw new Error(item.reason ?? `项目 MCP ${name} 与宿主 server 冲突`);
-			if (state.mode === "inherited" && !item.started) {
-				throw new Error(`项目 MCP ${name} 未在工作区启动，当前会话不能连接`);
-			}
-		}
-		const next = state.mode === "plan"
-			? {
-				root: discovery.root,
-				fileHash: discovery.hash,
-				started: [...new Set([...state.started, ...names])],
-				connected: [...new Set([...state.shouldConnect, ...names])],
-			}
-			: {
-				root: discovery.root,
-				fileHash: discovery.hash,
-				started: [] as string[],
-				connected: [...new Set([...state.shouldConnect, ...names])],
-			};
-		this.deps.saveSessionState(agent, next);
-		for (const name of names) {
-			const item = discovery.items.find((candidate) => candidate.name === name);
-			if (item !== undefined && !this.mountedOf(agent).has(name)) await this.mount(agent, item);
-		}
-		return this.view(agent);
-	}
-
-	/** 断开当前会话的 server；继承会话写本会话覆盖，显式方案会话同时关闭启动。 */
-	async disconnect(agent: Agent, names: readonly string[]): Promise<ProjectMcpView> {
-		await this.pending.get(agent)?.catch(() => {});
-		const found = this.discoveryOf(agent);
-		const discovery = found.discovery;
-		if (discovery === undefined) return this.view(agent);
-		const state = this.scopeState(agent, discovery);
-		const drop = new Set(names);
-		const next = {
-			root: discovery.root,
-			fileHash: discovery.hash,
-			started: state.mode === "plan" ? [...state.started].filter((name) => !drop.has(name)) : [],
-			connected: [...state.shouldConnect].filter((name) => !drop.has(name)),
-		};
-		this.deps.saveSessionState(agent, next);
-		await this.unmount(agent, names);
-		return this.view(agent);
-	}
-
 	/** 当前会话已挂载的项目 server 名。 */
 	mountedNames(agent: Agent): string[] {
 		return [...(this.mounted.get(agent)?.keys() ?? [])];
@@ -341,7 +300,7 @@ export class ProjectMcpRuntime {
 	 * 宿主 server 误判成项目 server。
 	 */
 	isProjectServer(agent: Agent, name: string): boolean {
-		return this.mounted.get(agent)?.has(name) ?? false;
+		return this.mounted.get(agent)?.has(name) === true || this.previewing.get(agent)?.has(name) === true;
 	}
 
 	/**
@@ -351,22 +310,102 @@ export class ProjectMcpRuntime {
 	 */
 	sync(agent: Agent): void {
 		if (this.isFrozen(agent)) return;
-		this.runTask(agent, async () => {
-			const view = this.view(agent);
-			const desired = new Set(
-				view.items
-					.filter((item) => item.shouldConnect && item.canConnect && item.status !== "unsupported" && item.status !== "conflict")
-					.map((item) => item.name),
-			);
-			const mounted = this.mountedNames(agent);
-			await this.unmount(agent, mounted.filter((name) => !desired.has(name)));
-			for (const item of view.items) {
-				if (!desired.has(item.name) || mounted.includes(item.name)) continue;
-				// 失败项不自动重试，避免每次配置刷新都反复执行坏命令；用户点连接时再试。
-				if (this.failures.get(agent)?.has(item.name) === true) continue;
-				await this.mount(agent, this.discoveryItem(item.name, view));
+		this.runTask(agent, () => this.reconcile(agent));
+	}
+
+	/**
+	 * 重试连接失败的 server：只按已保存状态重新对账，不写任何层。
+	 *
+	 * 普通同步会跳过失败项（避免每次配置刷新都反复执行坏命令），用户点「重试」
+	 * 时才清掉失败记录再试一次。
+	 */
+	async retry(agent: Agent, names: readonly string[]): Promise<void> {
+		const failures = this.failures.get(agent);
+		for (const name of names) failures?.delete(name);
+		this.sync(agent);
+		await this.awaitPending(agent);
+	}
+
+	/**
+	 * 保存前预览：按草稿开关临时连接项目 MCP，装配完立即断开，不写任何层。
+	 *
+	 * 预览要展示「保存后会拿到的系统提示词」，而项目 server 的 instructions 段只有连上
+	 * 才会出现，只能临时连一次；工具注册在派生作用域里，不进本会话的 Agent scope。
+	 * 草稿里关掉、但当前已挂载的 server 不真的断开，只从预览结果里排除它的段。
+	 *
+	 * @param agent - 目标会话。
+	 * @param names - 草稿里打开的 server 名；`undefined` 表示不是草稿预览，按真实装配。
+	 * @param run - 预览装配回调，接收需要排除的项目 server 名与装配作用域
+	 *   （临时挂载了 server 时是派生作用域，否则 `undefined`＝本会话）。
+	 * @returns 装配结果与临时连接/排除信息。
+	 */
+	async withPreviewServers<T>(
+		agent: Agent,
+		names: readonly string[] | undefined,
+		run: (hidden: readonly string[], assembleScope: ScopeKey | undefined) => Promise<T>,
+	): Promise<ProjectMcpPreview<T>> {
+		const empty = { connected: [], failed: [], hidden: [] };
+		// 不是草稿预览、会话已冻结、发现开关关闭：按真实装配，不做任何临时连接。
+		if (names === undefined || this.isFrozen(agent) || !this.discoveryEnabled()) {
+			return { result: await run([], undefined), ...empty };
+		}
+		const found = this.discoveryOf(agent);
+		const discovery = found.discovery;
+		if (discovery === undefined) return { result: await run([], undefined), ...empty };
+		const wanted = new Set(names);
+		const mounted = new Set(this.mountedNames(agent));
+		// 草稿关掉但当前已挂载：真的断开会让运行中的会话闪断，预览只排除它的段。
+		const hidden = [...mounted].filter((name) => !wanted.has(name));
+		const view = this.view(agent);
+		const candidates = view.items.filter((item) =>
+			wanted.has(item.name)
+			&& !mounted.has(item.name)
+			&& item.status !== "unsupported"
+			&& item.status !== "conflict");
+		if (candidates.length === 0) return { result: await run(hidden, undefined), ...empty, hidden };
+
+		// 派生一个以本会话为父的预览作用域：段对它可见，工具不会进入本会话。
+		const previewKey: ScopeKey = {};
+		const scope = createScope(this.deps.ctx, previewKey, { parent: agent });
+		const previewing = this.previewingOf(agent);
+		const connected: string[] = [];
+		const failed: Array<{ name: string; message: string }> = [];
+		const fibers: Array<{ dispose: () => Promise<void> }> = [];
+		for (const candidate of candidates) previewing.add(candidate.name);
+		try {
+			for (const candidate of candidates) {
+				const source = discovery.items.find((item) => item.name === candidate.name);
+				if (source?.config === undefined) continue;
+				try {
+					const fiber = scope.ctx.plugin(McpClient, source.config);
+					await settleWithin(fiber, PREVIEW_CONNECT_TIMEOUT_MS, `项目 MCP ${source.name} 预览连接`);
+					fibers.push(fiber);
+					connected.push(source.name);
+				}
+				catch (error) {
+					failed.push({ name: candidate.name, message: errorMessage(error) });
+					this.deps.logger.warn(`[prompt-scope] 预览项目 MCP ${candidate.name} 失败：${errorMessage(error)}`);
+				}
 			}
-		});
+			return { result: await run(hidden, previewKey), connected, failed, hidden };
+		}
+		finally {
+			for (const candidate of candidates) previewing.delete(candidate.name);
+			for (const fiber of fibers) {
+				try {
+					await fiber.dispose();
+				}
+				catch (error) {
+					this.deps.logger.warn(`[prompt-scope] 结束项目 MCP 预览失败：${errorMessage(error)}`);
+				}
+			}
+			try {
+				await scope.dispose();
+			}
+			catch (error) {
+				this.deps.logger.warn(`[prompt-scope] 回收项目 MCP 预览作用域失败：${errorMessage(error)}`);
+			}
+		}
 	}
 
 	/** 冻结会话接管时按冻结时保存的状态恢复连接，不跟随上层后续变化。 */
@@ -414,11 +453,9 @@ export class ProjectMcpRuntime {
 	 * 这里把父已挂载的配置在子 Agent ctx 上重放。只复制已连接的项目 server。
 	 */
 	inherit(parent: Agent, child: Agent): void {
-		if (this.pending.has(child)) return;
-		const parentMounted = this.mounted.get(parent);
 		const parentPending = this.pending.get(parent);
-		if ((parentMounted === undefined || parentMounted.size === 0) && parentPending === undefined) return;
-		const task = (async (): Promise<void> => {
+		if ((this.mounted.get(parent)?.size ?? 0) === 0 && parentPending === undefined) return;
+		this.runTask(child, async () => {
 			if (parentPending !== undefined) await parentPending.catch(() => {});
 			const mounted = this.mounted.get(parent);
 			if (mounted === undefined) return;
@@ -439,13 +476,10 @@ export class ProjectMcpRuntime {
 					this.deps.logger.warn(`[prompt-scope] 子代理继承项目 MCP ${name} 失败：${errorMessage(error)}`);
 				}
 			}
-		})().finally(() => {
-			this.pending.delete(child);
 		});
-		this.pending.set(child, task);
 	}
 
-	/** 等待进行中的连接/断开（首轮调用），超时后放行。 */
+	/** 等待进行中的对账任务（首轮请求与保存后刷新用），超时后放行。 */
 	async awaitPending(agent: Agent, timeoutMs = PROJECT_MCP_AWAIT_MS): Promise<void> {
 		const task = this.pending.get(agent);
 		if (task === undefined) return;
@@ -470,6 +504,7 @@ export class ProjectMcpRuntime {
 	async disposeAgent(agent: Agent): Promise<void> {
 		const mounted = this.mounted.get(agent);
 		this.mounted.delete(agent);
+		this.previewing.delete(agent);
 		this.failures.delete(agent);
 		this.pending.delete(agent);
 		if (mounted === undefined) return;
@@ -483,15 +518,41 @@ export class ProjectMcpRuntime {
 		}
 	}
 
-	/** 后台执行一次同步任务；同一 Agent 同时只保留一个。 */
+	/** 一次对账：挂载「应连未连」的项，卸载「不该再连」的项。 */
+	private async reconcile(agent: Agent): Promise<void> {
+		const view = this.view(agent);
+		const desired = new Set(
+			view.items
+				.filter((item) => item.shouldConnect && item.canConnect && item.status !== "unsupported" && item.status !== "conflict")
+				.map((item) => item.name),
+		);
+		const mounted = this.mountedNames(agent);
+		await this.unmount(agent, mounted.filter((name) => !desired.has(name)));
+		for (const item of view.items) {
+			if (!desired.has(item.name) || mounted.includes(item.name)) continue;
+			// 失败项不自动重试，避免每次配置刷新都反复执行坏命令；用户点重试时再试。
+			if (this.failures.get(agent)?.has(item.name) === true) continue;
+			await this.mount(agent, this.discoveryItem(item.name, view));
+		}
+	}
+
+	/**
+	 * 后台执行一次同步任务；同一 Agent 的任务串行执行。
+	 *
+	 * 串行而不是「进行中就丢弃」：保存后的对账必须按最新层状态落地，丢掉这次同步
+	 * 会让挂载停在旧状态（例如保存了关闭却仍然连着）。
+	 */
 	private runTask(agent: Agent, run: () => Promise<void>): void {
-		if (this.pending.has(agent)) return;
-		const task = run()
+		const previous = this.pending.get(agent);
+		const task = (async (): Promise<void> => {
+			if (previous !== undefined) await previous.catch(() => {});
+			await run();
+		})()
 			.catch((error: unknown) => {
 				this.deps.logger.warn(`[prompt-scope] 项目 MCP 同步失败：${errorMessage(error)}`);
 			})
 			.finally(() => {
-				this.pending.delete(agent);
+				if (this.pending.get(agent) === task) this.pending.delete(agent);
 			});
 		this.pending.set(agent, task);
 	}
@@ -653,6 +714,16 @@ export class ProjectMcpRuntime {
 		return failures;
 	}
 
+	/** 该 Agent 预览期临时挂载的 server 名。 */
+	private previewingOf(agent: Agent): Set<string> {
+		let names = this.previewing.get(agent);
+		if (names === undefined) {
+			names = new Set();
+			this.previewing.set(agent, names);
+		}
+		return names;
+	}
+
 	/** 会话视图里已有的真实 MCP server 名（冲突检测；不含本插件刚挂载的）。 */
 	private existingServerNames(agent: Agent): Set<string> {
 		const mounted = this.mountedOf(agent);
@@ -678,6 +749,23 @@ export class ProjectMcpRuntime {
 /** 状态存在且绑定的是当前这份文件。 */
 function freshState(state: ProjectMcpLayerState | undefined, discovery: ProjectMcpDiscovery): boolean {
 	return state !== undefined && state.root === discovery.root && state.fileHash === discovery.hash;
+}
+
+/** 等一个 thenable 就绪；超时按失败抛出，避免预览请求挂着。 */
+async function settleWithin<T>(thenable: PromiseLike<T>, timeoutMs: number, label: string): Promise<T> {
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	try {
+		return await Promise.race([
+			Promise.resolve(thenable),
+			new Promise<never>((_resolve, reject) => {
+				timer = setTimeout(() => reject(new Error(`${label}超时（${String(timeoutMs)}ms）`)), timeoutMs);
+				timer.unref?.();
+			}),
+		]);
+	}
+	finally {
+		if (timer !== undefined) clearTimeout(timer);
+	}
 }
 
 /** 错误转文本。 */

@@ -9,6 +9,9 @@
  * 草稿里 `serverEnabled`/`toolEnabled` 只描述真实 server，`pluginEnabled` 只描述
  * 插件组；两个 dirty 标记也独立，互不覆盖。
  *
+ * 项目 `.mcp.json` 的开关（继承＝连接、显式方案＝启动并连接）同样是草稿：勾选只改
+ * `projectMcp.switches`，点保存时才随 `session.set` 一起写进会话层。
+ *
  * 与 React 解耦，便于单元测试。
  *
  * @module dsh-prompt-scope/client/session-draft
@@ -65,10 +68,47 @@ export interface PanelDraft {
 	pluginEnabled: Record<string, boolean>;
 	/** AGENTS.md 勾选：false＝本会话禁用该文件。 */
 	instructionEnabled: Record<string, boolean>;
+	/** 项目 MCP 开关草稿。 */
+	projectMcp: ProjectMcpDraft;
 	/** 覆盖项是否被用户改动（决定保存时是否覆盖该项）。 */
-	dirty: { promptAppend: boolean; skills: boolean; mcp: boolean; pluginTools: boolean; agentsMd: boolean };
+	dirty: { promptAppend: boolean; skills: boolean; mcp: boolean; pluginTools: boolean; agentsMd: boolean; projectMcp: boolean };
 	/** 会话前选择使用的工作区目录。 */
 	prepareCwd: string;
+}
+
+/** 项目 MCP 草稿：开关、已保存基线与文件绑定。 */
+export interface ProjectMcpDraft {
+	/** server 名 → 开关是否打开（继承＝连接；显式方案＝启动并连接）。 */
+	switches: Record<string, boolean>;
+	/** 同一批 server 在已保存配置下解析出的开关状态；与 `switches` 不同即未保存改动。 */
+	saved: Record<string, boolean>;
+	/** 保存时随开关一起写入会话层的文件绑定；没有项目文件时缺省。 */
+	file?: { root: string; fileHash: string };
+}
+
+/**
+ * 由一份项目 MCP 视图推导开关草稿。
+ *
+ * 基线取 `shouldConnect`（已保存状态解析出的「本会话是否应当连接」）：继承会话的开关
+ * 只覆盖工作区已启动的 server，显式方案会话的开关覆盖全部可连项。
+ */
+export function projectMcpDraftOf(view: ProjectMcpDiscovery | undefined): ProjectMcpDraft {
+	if (view === undefined || view.root === undefined || view.fileHash === undefined) {
+		return { switches: {}, saved: {} };
+	}
+	const saved: Record<string, boolean> = {};
+	for (const item of view.items) saved[item.name] = item.shouldConnect;
+	return { switches: { ...saved }, saved, file: { root: view.root, fileHash: view.fileHash } };
+}
+
+/** 用一份视图重置项目 MCP 草稿（方案切换后的预览到达时用）。 */
+export function withProjectMcp(draft: PanelDraft, view: ProjectMcpDiscovery | undefined): PanelDraft {
+	return { ...draft, projectMcp: projectMcpDraftOf(view), dirty: { ...draft.dirty, projectMcp: false } };
+}
+
+/** 项目 MCP 开关是否有未保存改动。 */
+export function isProjectMcpDirty(draft: PanelDraft | undefined): boolean {
+	return draft !== undefined && !sameBoolMap(draft.projectMcp.switches, draft.projectMcp.saved);
 }
 
 /** 会话层：新返回结构优先 `layers.session`，兼容旧的 `layer` 字段。 */
@@ -127,7 +167,8 @@ export function isDraftDirty(draft: PanelDraft | undefined, data: PanelData | un
 		|| !sameNestedBoolMap(draft.toolEnabled, saved.toolEnabled)
 		|| draft.pluginMode !== saved.pluginMode
 		|| !sameBoolMap(draft.pluginEnabled, saved.pluginEnabled)
-		|| !sameBoolMap(draft.instructionEnabled, saved.instructionEnabled);
+		|| !sameBoolMap(draft.instructionEnabled, saved.instructionEnabled)
+		|| isProjectMcpDirty(draft);
 }
 
 /** 两张布尔表是否等价（键集合与值都相同）。 */
@@ -225,7 +266,8 @@ export function draftOf(data: PanelData, previousCwd: string): PanelDraft {
 		toolEnabled,
 		pluginMode: pluginTools.mode,
 		pluginEnabled,
-		dirty: { promptAppend: false, skills: false, mcp: false, pluginTools: false, agentsMd: false },
+		projectMcp: projectMcpDraftOf(data.projectMcp),
+		dirty: { promptAppend: false, skills: false, mcp: false, pluginTools: false, agentsMd: false, projectMcp: false },
 		prepareCwd: layers?.workspace?.cwd ?? previousCwd,
 	};
 }
@@ -251,6 +293,16 @@ export function overridesOf(data: PanelData, draft: PanelDraft): Overrides | und
 	}
 	if (draft.dirty.mcp) overrides.mcp = mcpOverrideOf(data, draft);
 	if (draft.dirty.pluginTools) overrides.pluginTools = pluginToolsOverrideOf(data, draft);
+	if (draft.dirty.projectMcp && draft.projectMcp.file !== undefined) {
+		const on = Object.keys(draft.projectMcp.switches).filter((name) => draft.projectMcp.switches[name] === true);
+		overrides.projectMcp = {
+			root: draft.projectMcp.file.root,
+			fileHash: draft.projectMcp.file.fileHash,
+			// 显式方案：启动与连接是同一个开关；继承：启动由工作区层决定，会话层只写连接。
+			started: draft.planId === "" ? [] : on,
+			connected: on,
+		};
+	}
 	return Object.keys(overrides).length === 0 ? undefined : overrides;
 }
 
@@ -380,6 +432,8 @@ function mergePluginToolsLocal(base: PlanPluginTools, override: Partial<PlanPlug
  * 技能 / MCP / AGENTS.md 仍被旧改动覆盖，看起来像「切了方案却没反应」。
  * 会话层只叠加已保存的 `overrides`，与保存后重算快照的输入保持一致——下面每个
  * 控件显示的就是「点保存后会生效的样子」，用户不用先保存再回看。
+ * 项目 MCP 开关同样丢弃：目标方案下的基线要等 Host 按该方案重算（`mcp.discovery`
+ * 带 `planId` 预览），到货后由 {@link withProjectMcp} 重建。
  *
  * @param data - 面板数据。
  * @param draft - 当前草稿（只取 `prepareCwd` 等非配置字段）；未保存改动会被丢弃。
@@ -454,8 +508,9 @@ export function previewDraft(data: PanelData, draft: PanelDraft, planId: string)
 		pluginMode: pluginTools.mode,
 		pluginEnabled,
 		instructionEnabled,
+		projectMcp: { switches: {}, saved: {} },
 		// 切换方案即丢弃未保存的字段改动：下面显示的值就是保存后会落地的值。
-		dirty: { promptAppend: false, skills: false, mcp: false, pluginTools: false, agentsMd: false },
+		dirty: { promptAppend: false, skills: false, mcp: false, pluginTools: false, agentsMd: false, projectMcp: false },
 	};
 }
 

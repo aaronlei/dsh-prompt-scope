@@ -7,7 +7,7 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { draftOf, inheritedPlanOf, isDraftDirty, overridesOf, previewDraft } from "../src/client/session-draft.ts";
+import { draftOf, inheritedPlanOf, isDraftDirty, isProjectMcpDirty, overridesOf, previewDraft, withProjectMcp } from "../src/client/session-draft.ts";
 
 /** 构造生效配置。 */
 function effective(overrides = {}) {
@@ -35,7 +35,7 @@ function layer(overrides, planId = null) {
 }
 
 /** 构造面板数据。 */
-function panelData({ state, skills = [], servers = [], instructionFiles = [], plans = [], sources = [] } = {}) {
+function panelData({ state, skills = [], servers = [], instructionFiles = [], plans = [], sources = [], projectMcp } = {}) {
 	return {
 		state: state ?? { active: true, effective: effective() },
 		plans,
@@ -46,6 +46,31 @@ function panelData({ state, skills = [], servers = [], instructionFiles = [], pl
 		pending: [],
 		agents: [],
 		instructionFiles,
+		...(projectMcp === undefined ? {} : { projectMcp }),
+	};
+}
+
+/** 构造一份项目 MCP 视图（`shouldConnect` 即已保存状态解析出的开关基线）。 */
+function projectView(items, mode = "inherited") {
+	return {
+		enabled: true,
+		mode,
+		cwd: "/repo",
+		file: "/repo/.mcp.json",
+		root: "/repo",
+		fileHash: "a".repeat(64),
+		pending: false,
+		stale: false,
+		items: items.map((item) => ({
+			name: item.name,
+			transport: "stdio",
+			target: "php artisan boost:mcp",
+			status: "pending",
+			started: item.started ?? false,
+			shouldConnect: item.shouldConnect ?? false,
+			connected: item.shouldConnect ?? false,
+			canConnect: true,
+		})),
 	};
 }
 
@@ -582,4 +607,92 @@ test("previewDraft: 已绑定方案的会话切回「继承」，不能被会话
 	assert.equal(next.skillEnabled.b, false);
 	assert.equal(isDraftDirty(next, data), true, "切回继承本身是一条待保存的方案切换");
 	assert.equal(overridesOf(data, next), undefined, "没有字段改动时不提交覆盖，只改方案绑定");
+});
+
+test("项目 MCP：勾选只改草稿，保存才把开关状态写进会话层", () => {
+	const data = panelData({ projectMcp: projectView([{ name: "srv", started: true }]) });
+	const draft = draftOf(data, "");
+	assert.deepEqual(draft.projectMcp.switches, { srv: false }, "基线取已保存状态解析出的 shouldConnect");
+	assert.equal(isDraftDirty(draft, data), false);
+	assert.equal(overridesOf(data, draft), undefined, "未改动时不提交 projectMcp，会话层保持原样");
+
+	// 勾选「连接」：只改草稿。
+	const toggled = {
+		...draft,
+		projectMcp: { ...draft.projectMcp, switches: { srv: true } },
+		dirty: { ...draft.dirty, projectMcp: true },
+	};
+	assert.equal(isProjectMcpDirty(toggled), true);
+	assert.equal(isDraftDirty(toggled, data), true, "开关改动要提示「已修改，尚未保存」");
+	assert.deepEqual(overridesOf(data, toggled)?.projectMcp, {
+		root: "/repo",
+		fileHash: "a".repeat(64),
+		started: [],
+		connected: ["srv"],
+	}, "继承模式只写本会话的连接覆盖");
+
+	// 勾回原值：提醒消失，即使 dirty 标记还在。
+	const reverted = { ...toggled, projectMcp: { ...toggled.projectMcp, switches: { srv: false } } };
+	assert.equal(isProjectMcpDirty(reverted), false);
+	assert.equal(isDraftDirty(reverted, data), false);
+});
+
+test("项目 MCP：显式方案下保存「启动并连接」，关闭则两项一起清空", () => {
+	const data = panelData({ plans: [plan("laravel")], projectMcp: projectView([{ name: "srv" }], "plan") });
+	const base = draftOf(data, "");
+	const on = {
+		...base,
+		planId: "laravel",
+		projectMcp: { switches: { srv: true }, saved: { srv: false }, file: base.projectMcp.file },
+		dirty: { ...base.dirty, projectMcp: true },
+	};
+	assert.deepEqual(overridesOf(data, on)?.projectMcp, {
+		root: "/repo",
+		fileHash: "a".repeat(64),
+		started: ["srv"],
+		connected: ["srv"],
+	});
+
+	const off = { ...on, projectMcp: { ...on.projectMcp, switches: { srv: false } } };
+	assert.deepEqual(overridesOf(data, off)?.projectMcp, {
+		root: "/repo",
+		fileHash: "a".repeat(64),
+		started: [],
+		connected: [],
+	});
+});
+
+test("项目 MCP：切换方案丢弃未保存的开关，预览到货后按目标方案重建", () => {
+	const data = panelData({
+		plans: [plan("laravel")],
+		projectMcp: projectView([{ name: "srv", started: true, shouldConnect: true }]),
+	});
+	const draft = draftOf(data, "");
+	const toggled = {
+		...draft,
+		projectMcp: { ...draft.projectMcp, switches: { srv: false } },
+		dirty: { ...draft.dirty, projectMcp: true },
+	};
+	assert.equal(isProjectMcpDirty(toggled), true);
+
+	const switched = previewDraft(data, toggled, "laravel");
+	assert.deepEqual(switched.projectMcp, { switches: {}, saved: {} }, "目标方案下的基线要等 Host 重算");
+	assert.equal(isProjectMcpDirty(switched), false);
+
+	const arrived = withProjectMcp(switched, projectView([{ name: "srv" }], "plan"));
+	assert.deepEqual(arrived.projectMcp.switches, { srv: false }, "显式方案不继承工作区：未保存的开关已丢弃");
+	assert.equal(isProjectMcpDirty(arrived), false);
+	assert.equal(overridesOf(data, arrived), undefined, "只切方案、没动开关时不提交 projectMcp");
+});
+
+test("项目 MCP：没有项目文件时草稿为空，保存不写 projectMcp", () => {
+	const data = panelData({});
+	const draft = draftOf(data, "");
+	assert.deepEqual(draft.projectMcp, { switches: {}, saved: {} });
+	const toggled = {
+		...draft,
+		projectMcp: { switches: { srv: true }, saved: {} },
+		dirty: { ...draft.dirty, projectMcp: true },
+	};
+	assert.equal(overridesOf(data, toggled), undefined, "没有文件绑定就不能凭空写状态");
 });

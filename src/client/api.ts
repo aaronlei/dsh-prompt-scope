@@ -165,6 +165,11 @@ export function previewPrompt(args: {
 	planId?: string;
 	/** 保存后才会提交的会话覆盖项。 */
 	overrides?: Record<string, unknown>;
+	/**
+	 * 草稿里打开的项目 MCP server：预览会临时连一次，让它们的 `mcp:<server>` 段出现。
+	 * 省略＝不是草稿预览（按真实装配）；空数组＝草稿里全部关闭。
+	 */
+	projectMcp?: readonly string[];
 	/** 层预演：作用域（global / workspace），与 sessionId / promptId 三选一。 */
 	scope?: "global" | "workspace";
 	/** 层预演：作用域层 key；workspace 可省略、由 cwd 推导。 */
@@ -181,6 +186,7 @@ export function previewPrompt(args: {
 	if (args.key !== undefined && args.key !== "") payload.key = args.key;
 	if (args.cwd !== undefined) payload.cwd = args.cwd;
 	if (args.overrides !== undefined) payload.draft = args.overrides;
+	if (args.projectMcp !== undefined) payload.projectMcp = [...args.projectMcp];
 	return postOp<PreviewResult>("preview.prompt", payload);
 }
 
@@ -272,7 +278,7 @@ export const settings = {
 	},
 };
 
-/** 项目 `.mcp.json`：发现与显式连接（管理页开关走 settings.save）。 */
+/** 项目 `.mcp.json`：发现与重试（开关状态随 `session.set` 一起保存；管理页开关走 settings.save）。 */
 export const projectMcp = {
 	/**
 	 * 按会话 cwd 返回发现结果与连接状态；不执行任何命令。
@@ -285,22 +291,9 @@ export const projectMcp = {
 		if (planId !== undefined) payload.planId = planId;
 		return postOp("mcp.discovery", payload);
 	},
-	/**
-	 * 连接选中的 server；继承会话要求工作区已启动，显式方案会话会同时打开合并开关。
-	 *
-	 * @param planId - 面板里当前选中的方案（`null`＝不绑定）：Host 会先把这份选择写入
-	 *   会话层，再按对应模式写启动/连接状态，避免「面板显示显式方案、Host 还按继承写」。
-	 */
-	connect(sessionId: string, names: string[], planId?: string | null): Promise<ApiResult<{ discovery: ProjectMcpDiscovery }>> {
-		const payload: Record<string, unknown> = { sessionId, names };
-		if (planId !== undefined) payload.planId = planId;
-		return postOp("mcp.discovery.connect", payload);
-	},
-	/** 断开当前会话的 server；继承会话只改本会话覆盖，显式方案会话同时关闭启动。 */
-	disconnect(sessionId: string, names: string[], planId?: string | null): Promise<ApiResult<{ discovery: ProjectMcpDiscovery }>> {
-		const payload: Record<string, unknown> = { sessionId, names };
-		if (planId !== undefined) payload.planId = planId;
-		return postOp("mcp.discovery.disconnect", payload);
+	/** 重试连接失败的 server：只按已保存状态重新对账，不改任何配置。 */
+	retry(sessionId: string, names: string[]): Promise<ApiResult<{ discovery: ProjectMcpDiscovery }>> {
+		return postOp("mcp.discovery.retry", { sessionId, names });
 	},
 };
 

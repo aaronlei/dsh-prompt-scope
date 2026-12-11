@@ -33,6 +33,8 @@ export interface PreviewProps {
 	planId?: string;
 	/** 未保存的会话覆盖项。 */
 	overrides?: Record<string, unknown>;
+	/** 草稿里打开的项目 MCP server：预览时临时连接，使其 MCP 段出现在结果里。 */
+	projectMcp?: readonly string[];
 	/** 层预演：作用域（global / workspace），与 sessionId / promptId 三选一。 */
 	scope?: "global" | "workspace";
 	/** 层预演：作用域层 key；workspace 可省略、由 cwd 推导。 */
@@ -109,7 +111,7 @@ function SectionTexts(props: { t: Translate; sections: PreviewResult["sections"]
 
 /** 预览弹窗。 */
 export function Preview(props: PreviewProps): ReactNode {
-	const { t, open, onClose, sessionId, promptId, append, planId, overrides, scope, layerKey, cwd } = props;
+	const { t, open, onClose, sessionId, promptId, append, planId, overrides, projectMcp, scope, layerKey, cwd } = props;
 	const [toast, showToast] = useToast();
 	const load = useCallback(async (): Promise<PreviewResult | undefined> => {
 		if (!open) return undefined;
@@ -119,13 +121,14 @@ export function Preview(props: PreviewProps): ReactNode {
 			...(append === undefined ? {} : { append }),
 			...(planId === undefined ? {} : { planId }),
 			...(overrides === undefined ? {} : { overrides }),
+			...(projectMcp === undefined ? {} : { projectMcp }),
 			...(scope === undefined ? {} : { scope }),
 			...(layerKey === undefined ? {} : { key: layerKey }),
 			...(cwd === undefined ? {} : { cwd }),
 		});
 		if (!result.ok) throw new Error(failureText(result, t));
 		return result;
-	}, [open, sessionId, promptId, append, planId, overrides, scope, layerKey, cwd, t]);
+	}, [open, sessionId, promptId, append, planId, overrides, projectMcp, scope, layerKey, cwd, t]);
 	const state = useAsync(load, [load]);
 	// 段落清单动辄几十行，默认收起，让「渲染全文」直接露出来；逐段文本同理。
 	const [sectionsOpen, setSectionsOpen] = useState(false);

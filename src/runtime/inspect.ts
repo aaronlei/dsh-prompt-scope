@@ -7,9 +7,11 @@
  * @module dsh-prompt-scope/runtime/inspect
  */
 import type { Agent } from "@deepseek-ai/dsh-agent";
+import type { ScopeKey } from "@deepseek-ai/dsh-scope";
 import { renderPrompt } from "@deepseek-ai/dsh-system-prompt";
 import { pluginToolGroupOf, pluginToolServer } from "../plugin-tools.ts";
 import { isPluginGroupEnabled, isSkillEnabled } from "./merge.ts";
+import { MCP_RESOURCE_SECTION, filterMcpResourceSection } from "./mcp-resource-scope.ts";
 import {
 	PROFILE_SECTION,
 	SessionRuntime,
@@ -215,6 +217,14 @@ export interface PreviewOverride {
 	profileText?: string;
 }
 
+/** 预览的段过滤：按保存后的状态藏掉某些项目 MCP 段。 */
+export interface PreviewOptions {
+	/** 保存后会断开、因此要从预览里排除的项目 server（`mcp:<server>` 与 `:tools` 段）。 */
+	hiddenMcpServers?: readonly string[];
+	/** 装配作用域：项目 MCP 的草稿预览用派生作用域（以本会话为父）才能看到临时挂载的段。 */
+	assembleScope?: ScopeKey;
+}
+
 /**
  * 系统提示词预览（**只含 system 段**）。
  *
@@ -224,20 +234,34 @@ export interface PreviewOverride {
  * @param runtime - 会话运行时。
  * @param agent - 目标会话的活跃 Agent。
  * @param override - 可选的段落文本覆盖（编辑时预演）。
+ * @param options - 段过滤：项目 MCP 的开关还是草稿时，排除保存后会断开的 server 段。
  * @returns 段落元数据与渲染全文。
  */
 export async function previewPrompt(
 	runtime: SessionRuntime,
 	agent: Agent,
 	override?: PreviewOverride,
+	options?: PreviewOptions,
 ): Promise<PreviewResult> {
 	const ctx = runtime.context();
-	const assembly = await ctx.systemPrompt.assemble({ scope: agent, agent });
-	const overriddenSections = override?.profileText === undefined
+	const assembly = await ctx.systemPrompt.assemble({ scope: options?.assembleScope ?? agent, agent });
+	const hidden = new Set(options?.hiddenMcpServers ?? []);
+	const overriddenSections = (override?.profileText === undefined
 		? assembly.sections
 		: assembly.sections.map((section) => section.name === PROFILE_SECTION
 			? { ...section, text: override.profileText! }
-			: section);
+			: section))
+		// 项目 server 的段只有连上才会注册；草稿关掉的项要按「保存后不再存在」展示。
+		.filter((section) => {
+			const server = mcpSectionServer(section.name);
+			return server === undefined || !hidden.has(server);
+		})
+		.map((section) => {
+			// 共享资源段按 server 名单分发，同样要去掉保存后会断开的项目 server。
+			if (section.name !== MCP_RESOURCE_SECTION || hidden.size === 0) return section;
+			const text = filterMcpResourceSection(section.text, (server) => !hidden.has(server));
+			return text === section.text ? section : { ...section, text };
+		});
 	// order 取装配结果的真实段顺序值，不是数组下标：档案预演给的是 0/3050/10200，
 	// 两种模式必须同口径，否则同一段落两处显示不同的数。
 	// DSH 0.2.3 起 `AssembledSection` 才携带 `order`；更早的宿主没有该字段，
@@ -257,7 +281,8 @@ export async function previewPrompt(
 	});
 	let rendered: string;
 	try {
-		rendered = renderPrompt(overriddenSections === assembly.sections ? assembly : { ...assembly, sections: overriddenSections });
+		const unchanged = hidden.size === 0 && override?.profileText === undefined;
+		rendered = renderPrompt(unchanged ? assembly : { ...assembly, sections: overriddenSections });
 	}
 	catch {
 		rendered = overriddenSections.map((section) => section.text).join("\n\n");
