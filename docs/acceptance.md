@@ -4,9 +4,10 @@
 > 目标宿主：DeepSeek Harness **0.2.2-rc.3 ~ 0.2.3-alpha.2**（安装版 `dsh`，web profile，Node ≥ 22）。
 > 脚本：`scripts/acceptance/run.mjs`（机制层 `scripts/acceptance/harness.mjs`）。
 
-**最近一次全量回归（2026-12-11，dsh 0.2.3-alpha.4，项目 MCP 冻结/未启用修复后）：
-`node scripts/acceptance/run.mjs --profile pscope-qa --fresh --with-assembly --cleanup`
-→ `PASS 41 / FAIL 0 / SKIP 0`。**
+**最近一次全量回归（2026-12-11，dsh 0.2.3-alpha.4，补齐作用域层/层预演/项目 MCP 冻结检查后）：
+`node scripts/acceptance/run.mjs --profile pscope-verify --fresh --with-assembly --cleanup`
+→ `PASS 46 / FAIL 0 / SKIP 0`（新增 `workspace-layer`、`layer-preview`、`project-mcp-freeze`、
+`plan-editor-cleanup`、`prompt-append-scope`）。**
 
 ## 1. 安全边界（先读）
 
@@ -108,7 +109,9 @@ node scripts/acceptance/assembly-check.mjs   # 单独跑装配专项（18 项断
   它把夹具复制到 artifacts 再注入（`run.mjs` 直接引用原文件，靠 `fixtures/package.json` 阻断归属冲突）。
 
 路径全部由环境变量注入，不写开发机固定路径：`PSCOPE_PROBE_OUT`（结果 JSON）、
-`PSCOPE_PROBE_DATA_DIR`（= 本次运行的临时 `storageDir`）、`PSCOPE_PROBE_WORKDIR`（探针会话 cwd）。
+`PSCOPE_PROBE_DATA_DIR`（= 本次运行的临时 `storageDir`）、`PSCOPE_PROBE_WORKDIR`（探针会话 cwd）、
+`PSCOPE_PROBE_MCP_TRIGGER`（子代理继承触发器）、`PSCOPE_PROBE_AGENT_TRIGGER`（按指定
+`sessionId` 建 Agent 的触发器，供 `workspace-layer` / `project-mcp-freeze` 先写会话层再接管）。
 `fixtures/package.json` 是一份独立的最小 manifest：没有它，`client-modules` 会把夹具文件
 按“最近祖先 manifest”归到 `dsh-prompt-scope` 包，与其 client bundle 行冲突并导致启动失败。
 
@@ -133,16 +136,20 @@ node scripts/acceptance/assembly-check.mjs   # 单独跑装配专项（18 项断
 | `mcp-all-off` | 全部停用写成 `mode='only'` + 空 `servers` 名单：保存后 `session.state` 生效配置为 `only`/空名单，`catalog.mcp` 的 server/工具都显示停用，再恢复探针覆盖 | FR-2 |
 | `plugin-tools` | `catalog.plugin-tools` 来源表形状：一个插件包一张卡（`plugin.packageName` 唯一）、卡内按工具小组，`key`/`builtin`/`excluded`/`groups[].tools` 字段齐全，组名取工具名公共前缀，未匹配到已安装包的组标「运行时注册」；`settings.save` 写入 `disabledPluginToolSources` 后对应 `group.excluded=true`、会话面板不再列出该组（管理页仍列出且显示停用），`finally` 恢复原值；会话层 `overrides.pluginTools`（`mode='only'` + 指定组）使 `catalog.mcp({sessionId})` 的 `plugin:<组名>` 伪 server/工具 `enabled` 与选择一致，恢复原覆盖；来源全集含而会话视图缺失的组（未被全局排除）即「当前会话未提供」置灰的数据前提，环境默认预设覆盖全集时以说明柔性处理 | FR-12 |
 | `project-mcp` | `settings.save` 打开项目发现开关后，在探针 workDir 写 `.mcp.json`（最小 stdio MCP server + 与宿主同名的 fake + `sse` + `${...}` 项）：`mcp.discovery` 只返回发现结果（minimal 待命、fake 冲突、sse/变量不支持、`mode=inherited`）；工作区层保存 `overrides.projectMcp` 的启动+连接状态后，继承会话自动挂上 minimal，工具 `mcp__minimal__project_mcp_echo` 进入 `catalog.mcp`；会话 `disconnect` 后工具消失、工作区状态不变，再 `connect` 可恢复；把工作区状态改为未启动后已挂载项断开，`connect` 返回 `bad-request`；改文件后 `stale=true`、启动状态失效、工具消失；探针创建的新子代理继承父会话已挂载的 minimal。检查结束删除声明、触发器并恢复工作区层与设置 | FR-13 |
-| `project-mcp-freeze` | 冻结会话调用 `mcp.discovery.connect` / `disconnect` 返回 `locked`；冻结时把解析后的启动/连接状态写回会话层，重新接管按它恢复；继承会话未启动时 `connect` 返回 `bad-request` 且不挂载；显式方案会话的合并开关由单测覆盖（`test/project-mcp-runtime.test.mjs`）。**真机冻结恢复待补** | FR-13、冻结补充规格 |
+| `project-mcp-freeze` | 检查方按运行时同形预写冻结会话层（`frozenAt` + `snapshot` + `overrides.projectMcp` 的启动/连接状态），探针按该 id 建 Agent 走真实接管：`mcp.discovery` 保留冻结时的启动/连接状态、`restore` 按它恢复 minimal 与工具；`connect` / `disconnect` / `session.set` / `session.reset` 返回 `locked`；工作区取消启动后冻结会话仍保持已挂载；继承会话未启动时 `connect` 返回 `bad-request` 且不挂载；显式方案会话的合并开关由单测覆盖（`test/project-mcp-runtime.test.mjs`） | FR-13、冻结补充规格 |
 | `settings-sources` | `settings.get` 结构（`hostRoots` / `knownSources` / `sourceRoots`）；保存存在的自定义根后 `catalog.skills` 发现 `openai-custom` 技能；排除该来源后目录隐藏；相对路径返回 `bad-request`；清理设置 | FR-1、FR-11 |
 | `client-bundle` | index HTML 模块图含本插件条目（id/url/`inject`），client bundle 可 200 服务且 loader id 等于包名 | §7-1、TR-1 |
 | `overview` | 汇总接口返回 plugin/dataDir/locked/promptMode/agents/layers；`bound` 为数字且不超过 `agents.length`，每个 `agents[].bound` 为布尔 | FR-8、TR-6 |
 | `prompt-crud` | create/get/update/duplicate/delete/软删列表/`trash.list`+`trash.restore` | FR-3 |
 | `plan-crud` | save/get/list/duplicate/delete，`promptId` 保留 | FR-4 |
+| `plan-editor-cleanup` | 能力方案编辑器已移除「项目级技能解析目录」：`plan.save` 带 `skillCwd` 返回 `bad-request`；真机加载的 client bundle 不含 `plan.skillCwd` 与对应文案；已保存方案的字段里没有技能解析目录 | FR-4 |
 | `layer-scope` | global/workspace(sha1(cwd) 前 16 位)/session 三层写入与按 cwd 解析、`layer.clear`、session 层与 workspace 层互不串扰 | FR-4、TR-6 |
+| `workspace-layer` | 工作区层三态：层不存在=跟随（`preview.prompt({scope})` 按上层合并并返回 `unsaved`）；本层覆盖只写被覆盖的块（其余字段缺席）；覆盖后未冻结会话实时生效；预写冻结层的会话只读快照、不跟随工作区后续改动且 `frozenAt` 不被清除；清空覆盖字段=恢复跟随 | FR-4、TR-6 |
+| `prompt-append-scope` | `layer.set` 对 global / workspace 层带 `promptAppend` 返回 `bad-request` 且不改动该层；会话层 `session.set` 仍可写，`session.reset` 可清 | FR-3、TR-8 |
 | `session-isolation` | 10 次并发快速切换后每个 session 读到自己的能力方案 | §7-10 |
 | `preview-guard` | 无存活 Agent 时 `preview.prompt` 返回 `ok:false, code:not-active`；存活但未接管时为 `not-bound`（两者不互相顶替，均不 500）；草稿预览（带 `planId`/`draft`）无 `sessionId` 时返回 `bad-request` | FR-7 |
 | `preview-modes` | `{promptId, cwd?, append?}` 档案预演：`mode:"prompt-only"`、`effective:null`、单段 `prompt-scope:profile`、变量渲染、append 拼接、order/chars/tokens；无参数/不存在/非法 slug/未运行会话的错误码 | FR-7 |
+| `layer-preview` | `preview.prompt({scope})` 层预演：已保存层 `mode:"layer"`、只含本插件贡献的段、`note`/`rendered`/`tokens` 齐全；未保存层按空层+`draft` 预演并返回 `unsaved`，预览不写层；`preview.instructions({cwd})` 按该层 cwd 解析指令链（临时 `AGENTS.md` 进入消息）、禁用名单生效、无 cwd 用中性根 | FR-7 |
 | `pending-selection` | `session.prepare` 返回 token/cwd/planId，`session.pending` 能查到该记录 | FR-5 |
 | `request-validation` | 未知 op=404、未知字段/非法 JSON 被拒 | TR-8 |
 | `data-purge` | `data.purge` 错误确认被拒；`confirm:"DELETE"` 后提示词与回收站清空 | FR-8 |
@@ -175,7 +182,7 @@ node scripts/acceptance/assembly-check.mjs   # 单独跑装配专项（18 项断
 | 14 | MCP 模式切换保存生效 | `mcp-all-off`、`catalog.mcp` | 会话面板切到「仅启用勾选」并清空名单后核对；切回「全部启用」后新接入的 server 默认可用 | PASS（API 级）；UI 手动 |
 | 15 | 技能来源与分组（解析根、真实路径、分组顺序） | `catalog`（中性根、path 存在）、`test/skill-groups.test.mjs` | 配置页/会话面板分组与来源页对照 | PASS |
 | 16 | 插件工具（按插件归并、按组排除与启停） | `test/plugin-tools.test.mjs`、`test/plugin-groups.test.mjs`、`test/tool-view.test.mjs`；真机检查项 `plugin-tools`（来源表形状、全局排除、会话级组启停、「当前会话未提供」数据前提） | 「插件工具」页核对归属与工具小组；排除某组后确认工具不再出现在模型工具清单、调用被拒；会话面板取消某组只影响本会话 | 单测 PASS；真机 API 级 PASS；真机 UI 手动待做 |
-| 17 | 项目 `.mcp.json` 发现、启动与连接 | `test/project-mcp.test.mjs`（解析/映射/不支持项）、`test/project-mcp-runtime.test.mjs`（工作区启动/默认连接、继承会话只连、显式方案合并开关、hash 失效、冲突、冻结恢复、子代理继承）、`test/runtime-ops.test.mjs`（冻结守卫与 `bad-request` 映射）、`test/session-freeze.test.mjs`（项目 MCP 判定分流）、`test/store.test.mjs`（层状态持久化与旧 trusted 忽略）；真机检查项 `project-mcp`；`project-mcp-freeze` 冻结恢复待补 | 管理页打开开关；工作区层勾选启动与连接，确认继承会话自动挂上；只启动未连接时确认新会话可手动连接；取消启动后确认断开且无法连接；修改 `.mcp.json` 后确认状态失效；冻结后确认连接/断开不可用，重新接管按冻结状态恢复；显式方案会话确认一个「启动并连接」开关 | 单测 PASS；真机 API 级 PASS；真机 UI 手动待做 |
+| 17 | 项目 `.mcp.json` 发现、启动与连接 | `test/project-mcp.test.mjs`（解析/映射/不支持项）、`test/project-mcp-runtime.test.mjs`（工作区启动/默认连接、继承会话只连、显式方案合并开关、hash 失效、冲突、冻结恢复、子代理继承）、`test/runtime-ops.test.mjs`（冻结守卫与 `bad-request` 映射）、`test/session-freeze.test.mjs`（项目 MCP 判定分流）、`test/store.test.mjs`（层状态持久化与旧 trusted 忽略）；真机检查项 `project-mcp`、`project-mcp-freeze`（冻结 locked 与重新接管恢复） | 管理页打开开关；工作区层勾选启动与连接，确认继承会话自动挂上；只启动未连接时确认新会话可手动连接；取消启动后确认断开且无法连接；修改 `.mcp.json` 后确认状态失效；冻结后确认连接/断开不可用，重新接管按冻结状态恢复；显式方案会话确认一个「启动并连接」开关 | 单测 PASS；真机 API 级 PASS；真机 UI 手动待做 |
 
 ## 6. 手动验收步骤
 
@@ -241,7 +248,8 @@ node scripts/acceptance/run.mjs --serve
 7. 同一目录**自己显式选能力方案**的会话不继承工作区：会话面板的项目 MCP 只有一个
    「启动并连接」勾选；打开即连接，关闭即停止并断开。能力方案的 MCP 名单不影响项目 server。
 8. 冻结会话里连接控件**不可用**：直接调 `mcp.discovery.connect` / `disconnect` 返回
-   `code:"locked"`；重新接管时按冻结时写回的启动/连接状态恢复。
+   `code:"locked"`；重新接管时按冻结时写回的启动/连接状态恢复。自动检查 `project-mcp-freeze`
+   已按「会话层先存在、Agent 后接管」覆盖该步，手动只需核对界面上的禁用态。
 9. 子代理继承父会话已挂载的项目 MCP（同一套 server 配置在子 Agent scope 重放）。
 
 ## 7. 宿主机制结论（实现验收时的依据）
