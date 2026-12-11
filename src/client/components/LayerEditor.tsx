@@ -15,6 +15,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { catalog, previewPrompt } from "../api.ts";
 import { groupInstructionFiles, toggleInstructionGroup, toggleLinkedInstruction } from "../instruction-groups.ts";
+import { isServerOn, isSkillOn, isToolOn, normalizePath } from "../layer-selection.ts";
 import { groupSkills } from "../skill-groups.ts";
 import type {
 	AgentsFileInfo,
@@ -676,31 +677,4 @@ export function LayerEditor(props: {
 			<Toast message={toast} />
 		</div>
 	);
-}
-
-/** 路径归一化：只去尾部斜杠，用于影响范围比较。 */
-function normalizePath(path: string | undefined): string {
-	if (path === undefined) return "";
-	return path.trim().replace(/\/+$/, "");
-}
-
-/** 技能在给定选择下是否启用。 */
-function isSkillOn(skills: { mode: SelectionMode; enabled: string[]; disabled: string[] }, name: string): boolean {
-	if (skills.disabled.includes(name)) return false;
-	return skills.mode === "all" || skills.enabled.includes(name);
-}
-
-/** 真实 MCP server 在给定选择下是否启用。 */
-function isServerOn(mcp: { mode: SelectionMode; servers: string[]; disabled: string[] }, server: string): boolean {
-	if (mcp.disabled.includes(server)) return false;
-	return mcp.mode === "all" || mcp.servers.includes(server);
-}
-
-/** MCP 工具在给定选择下是否启用。 */
-function isToolOn(
-	mcp: { mode: SelectionMode; servers: string[]; disabled: string[]; disabledTools: Record<string, string[]> },
-	server: string,
-	rawName: string,
-): boolean {
-	return isServerOn(mcp, server) && !(mcp.disabledTools[server]?.includes(rawName) ?? false);
 }
