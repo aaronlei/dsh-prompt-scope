@@ -72,6 +72,10 @@ function fakeRuntime(agents, boundIds, staleBoundIds = [], frozenIds = []) {
 		refreshSession: (sessionId) => {
 			calls.push(["refreshSession", sessionId]);
 		},
+		pinPlanForProjectMcp: (agent, planId) => {
+			calls.push(["pinPlanForProjectMcp", agent.id, planId]);
+			return true;
+		},
 		notifyClientSkillCatalog: (sessionId, planId) => {
 			calls.push(["notifyClientSkillCatalog", sessionId, planId]);
 		},
@@ -82,6 +86,17 @@ function fakeRuntime(agents, boundIds, staleBoundIds = [], frozenIds = []) {
 		}),
 		cwdOf: (agent) => agent.session.header.cwd,
 		projectMcp: {
+			view(agent, planId) {
+				calls.push(["projectMcp.view", agent.id, planId]);
+				return {
+					enabled: true,
+					mode: planId === null || planId === undefined ? "inherited" : "plan",
+					cwd: agent.session.header.cwd,
+					pending: false,
+					stale: false,
+					items: [],
+				};
+			},
 			async connect(agent, names) {
 				calls.push(["projectMcp.connect", agent.id, names]);
 				return { enabled: true, mode: "inherited", cwd: agent.session.header.cwd, pending: false, stale: false, items: [] };
@@ -305,6 +320,45 @@ test("session.set: 冻结前允许修改，且写后重算快照", async () => {
 		order.indexOf("refreshSnapshot") > order.indexOf("setSessionLayer"),
 		"写层之后必须重算快照，否则装配仍读旧值、用户的操作等于没生效",
 	);
+});
+
+test("mcp.discovery: 带草稿方案时按该模式预览（null＝继承），不写层", () => {
+	const runtime = fakeRuntime([fakeAgent("session-a")], ["session-a"]);
+	const call = setupOps(runtime);
+
+	const inherited = call("mcp.discovery", { sessionId: "session-a", planId: null });
+	assert.deepEqual(runtime.calls.at(-1), ["projectMcp.view", "session-a", null]);
+	assert.equal(inherited.discovery.mode, "inherited");
+
+	const plan = call("mcp.discovery", { sessionId: "session-a", planId: "laravel" });
+	assert.deepEqual(runtime.calls.at(-1), ["projectMcp.view", "session-a", "laravel"]);
+	assert.equal(plan.discovery.mode, "plan");
+
+	// 不带 planId：按已保存方案（旧客户端）。
+	call("mcp.discovery", { sessionId: "session-a" });
+	assert.deepEqual(runtime.calls.at(-1), ["projectMcp.view", "session-a", undefined]);
+});
+
+test("mcp.discovery.connect: 先固化面板选中的方案，再按该模式连接", async () => {
+	const runtime = fakeRuntime([fakeAgent("session-a")], ["session-a"]);
+	const call = setupOps(runtime);
+	await call("mcp.discovery.connect", { sessionId: "session-a", names: ["srv"], planId: "laravel" });
+
+	const order = runtime.calls.map((entry) => entry[0]);
+	assert.ok(order.includes("pinPlanForProjectMcp"), "连接前必须把面板选中的方案写入会话层");
+	assert.ok(
+		order.indexOf("pinPlanForProjectMcp") < order.indexOf("projectMcp.connect"),
+		"先固化方案，Host 才会按「启动并连接」而不是继承语义写状态",
+	);
+	assert.ok(
+		order.indexOf("pinPlanForProjectMcp") < order.indexOf("refreshSession"),
+		"方案写入后要刷新派生注册，否则宿主 MCP/技能仍按旧方案生效",
+	);
+
+	// 旧客户端不带 planId：保持旧行为，不去改方案。
+	const legacy = fakeRuntime([fakeAgent("session-a")], ["session-a"]);
+	await setupOps(legacy)("mcp.discovery.connect", { sessionId: "session-a", names: ["srv"] });
+	assert.equal(legacy.calls.some((entry) => entry[0] === "pinPlanForProjectMcp"), false);
 });
 
 test("session.reset: 冻结后拒绝恢复默认", () => {

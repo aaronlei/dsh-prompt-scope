@@ -304,3 +304,42 @@ test("项目 MCP：工作区预演只读发现，不返回启动/连接态", (t)
 	assert.equal(view.items[0].started, false);
 	assert.equal(view.items[0].connected, false);
 });
+
+test("项目 MCP：按草稿方案预览——已绑定方案的会话切回继承时回到「未启动」", async (t) => {
+	const { runtime, agent, session } = setup(t, { plan: true });
+	const current = runtime.view(agent);
+	session.overrides.projectMcp = {
+		root: current.root,
+		fileHash: current.fileHash,
+		started: ["srv"],
+		connected: ["srv"],
+	};
+	runtime.sync(agent);
+	await runtime.awaitPending(agent, 1000);
+	assert.equal(runtime.view(agent).items[0].status, "connected");
+
+	// 面板切回继承（尚未保存）：工作区没启动，所以应当是未启动、不连接。
+	const preview = runtime.view(agent, null);
+	assert.equal(preview.mode, "inherited");
+	assert.equal(preview.items[0].started, false);
+	assert.equal(preview.items[0].shouldConnect, false);
+	assert.equal(preview.items[0].connected, false, "预览要按保存后的结果算，不能拿真实挂载冒充");
+	assert.equal(preview.items[0].status, "pending");
+});
+
+test("项目 MCP：按草稿方案预览——继承下已连接的 server 在显式方案里算已启动", async (t) => {
+	const { runtime, agent, session } = setup(t, { started: true, connected: false });
+	const current = runtime.view(agent);
+	session.overrides.projectMcp = {
+		root: current.root,
+		fileHash: current.fileHash,
+		started: [],
+		connected: ["srv"],
+	};
+	await runtime.connect(agent, ["srv"]);
+
+	const preview = runtime.view(agent, "p1");
+	assert.equal(preview.mode, "plan");
+	assert.equal(preview.items[0].started, true, "已连接的 server 在「启动并连接」里必须算已启动");
+	assert.equal(preview.items[0].shouldConnect, true);
+});

@@ -274,17 +274,33 @@ export const settings = {
 
 /** 项目 `.mcp.json`：发现与显式连接（管理页开关走 settings.save）。 */
 export const projectMcp = {
-	/** 按会话 cwd 返回发现结果与连接状态；不执行任何命令。 */
-	discovery(sessionId: string): Promise<ApiResult<{ discovery: ProjectMcpDiscovery }>> {
-		return postOp("mcp.discovery", { sessionId });
+	/**
+	 * 按会话 cwd 返回发现结果与连接状态；不执行任何命令。
+	 *
+	 * @param planId - 面板里尚未保存的方案（`null`＝继承）：按它预览启动/连接状态，
+	 *   不写任何层。省略时按已保存的方案。
+	 */
+	discovery(sessionId: string, planId?: string | null): Promise<ApiResult<{ discovery: ProjectMcpDiscovery }>> {
+		const payload: Record<string, unknown> = { sessionId };
+		if (planId !== undefined) payload.planId = planId;
+		return postOp("mcp.discovery", payload);
 	},
-	/** 连接选中的 server；继承会话要求工作区已启动，显式方案会话会同时打开合并开关。 */
-	connect(sessionId: string, names: string[]): Promise<ApiResult<{ discovery: ProjectMcpDiscovery }>> {
-		return postOp("mcp.discovery.connect", { sessionId, names });
+	/**
+	 * 连接选中的 server；继承会话要求工作区已启动，显式方案会话会同时打开合并开关。
+	 *
+	 * @param planId - 面板里当前选中的方案（`null`＝不绑定）：Host 会先把这份选择写入
+	 *   会话层，再按对应模式写启动/连接状态，避免「面板显示显式方案、Host 还按继承写」。
+	 */
+	connect(sessionId: string, names: string[], planId?: string | null): Promise<ApiResult<{ discovery: ProjectMcpDiscovery }>> {
+		const payload: Record<string, unknown> = { sessionId, names };
+		if (planId !== undefined) payload.planId = planId;
+		return postOp("mcp.discovery.connect", payload);
 	},
 	/** 断开当前会话的 server；继承会话只改本会话覆盖，显式方案会话同时关闭启动。 */
-	disconnect(sessionId: string, names: string[]): Promise<ApiResult<{ discovery: ProjectMcpDiscovery }>> {
-		return postOp("mcp.discovery.disconnect", { sessionId, names });
+	disconnect(sessionId: string, names: string[], planId?: string | null): Promise<ApiResult<{ discovery: ProjectMcpDiscovery }>> {
+		const payload: Record<string, unknown> = { sessionId, names };
+		if (planId !== undefined) payload.planId = planId;
+		return postOp("mcp.discovery.disconnect", payload);
 	},
 };
 

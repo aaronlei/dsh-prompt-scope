@@ -11,11 +11,11 @@
  *
  * @module dsh-prompt-scope/client/components/SessionPanel
  */
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { catalog, plans, projectMcp as projectMcpApi, prompts, sessions } from "../api.ts";
 import { modeLabelKey } from "../modes.ts";
-import type { McpServerInfo, McpToolInfo, Translate } from "../types.ts";
+import type { McpServerInfo, McpToolInfo, ProjectMcpDiscovery, Translate } from "../types.ts";
 import { draftOf, inheritedPlanOf, isDraftDirty, overridesOf, previewDraft, sessionLayerOf, type PanelData, type PanelDraft } from "../session-draft.ts";
 import {
 	groupInstructionFiles,
@@ -261,10 +261,21 @@ function SessionPanelBody(props: { t: Translate; sessionId: string; onClose: () 
 	}, [sessionId, t]);
 	const state = useAsync(load, [load]);
 
+	/**
+	 * 「刷新项目状态」只重读项目 `.mcp.json` 的发现结果，不该把用户已经选好的方案
+	 * 重置回已保存值（否则下拉看起来自己跳回「继承工作区」）。
+	 */
+	const keepPlanOnReloadRef = useRef(false);
+
 	// 数据刷新后重置草稿；用户编辑期间不会触发 reload，故不会丢失输入。
 	useEffect(() => {
 		if (state.data === undefined) return;
-		setDraft((previous) => draftOf(state.data as PanelData, previous?.prepareCwd ?? ""));
+		const keepPlan = keepPlanOnReloadRef.current;
+		keepPlanOnReloadRef.current = false;
+		setDraft((previous) => {
+			const next = draftOf(state.data as PanelData, previous?.prepareCwd ?? "");
+			return keepPlan && previous !== undefined ? { ...next, planId: previous.planId } : next;
+		});
 	}, [state.data]);
 
 	const data = state.data;
@@ -298,6 +309,35 @@ function SessionPanelBody(props: { t: Translate; sessionId: string; onClose: () 
 		: inheritedSourceName ?? t("session.planDefault");
 	/** 已保存的能力方案：与草稿里的选择不同时说明当前是「切换预览」状态。 */
 	const savedPlanId = sessionLayer?.planId ?? "";
+	/** 方案已切换但还没点「保存并应用」（含切回继承）。 */
+	const planSwitching = draft !== undefined && draft.planId !== savedPlanId;
+	/** 项目 MCP 的操作会把这份尚未保存的方案一并写入会话层。 */
+	const projectMcpPlanUnsaved = planSwitching;
+
+	/**
+	 * 尚未保存的方案对应的项目视图（只读，不写层）。
+	 *
+	 * Host 的发现结果按「已保存的 planId」算模式；方案还在草稿里时，视图要按草稿重算，
+	 * 否则切回继承后仍显示显式方案留下的「已启动 / 已连接」。
+	 */
+	const [projectMcpPreview, setProjectMcpPreview] = useState<ProjectMcpDiscovery | undefined>(undefined);
+	useEffect(() => {
+		if (draft === undefined || data === undefined) return;
+		if (draft.planId === savedPlanId) {
+			setProjectMcpPreview(undefined);
+			return;
+		}
+		let alive = true;
+		void projectMcpApi.discovery(sessionId, draft.planId === "" ? null : draft.planId).then((result) => {
+			if (!alive) return;
+			setProjectMcpPreview(result.ok ? result.discovery : undefined);
+		});
+		return () => {
+			alive = false;
+		};
+	}, [draft?.planId, savedPlanId, sessionId, data]);
+	/** 渲染用视图：方案切换中就展示「保存后」的状态。 */
+	const projectMcpView = projectMcpPreview ?? data?.projectMcp;
 	/**
 	 * 继承自工作区/全局方案时，下方配置只读：要调整必须先选择会话域的能力方案。
 	 *
@@ -338,6 +378,15 @@ function SessionPanelBody(props: { t: Translate; sessionId: string; onClose: () 
 		}
 		return map;
 	}, [pluginGroups]);
+	/**
+	 * 项目 MCP 的模式跟着「面板里选中的方案」走，而不是已保存的方案。
+	 *
+	 * 继承工作区：工作区层管启动、本会话只管连接；
+	 * 显式选方案（未保存也算）：会话自己管启动+连接，不再受工作区是否启动约束。
+	 * 点开关键同时把这份方案写入会话层（见 `mcp.discovery.connect` 的 `planId` 参数）。
+	 */
+	const projectMcpPlanId = draft === undefined || draft.planId === "" ? null : draft.planId;
+	const projectMcpMode: "inherited" | "plan" = projectMcpPlanId === null ? "inherited" : "plan";
 	/** 待确认的 DSH 内建停用：插件级或组级，确认后才写草稿。 */
 	const [pendingDisable, setPendingDisable] = useState<DshDisablePending | undefined>(undefined);
 	/** 待确认的「仅启用勾选」切换：MCP / 技能 / 插件工具组共用。 */
@@ -346,13 +395,18 @@ function SessionPanelBody(props: { t: Translate; sessionId: string; onClose: () 
 	>(undefined);
 	/** 项目 MCP 连接操作进行中（防止重复点击）。 */
 	const [projectMcpBusy, setProjectMcpBusy] = useState(false);
-	/** 连接选中的项目 MCP server；继承会话要求工作区已启动。 */
+	/**
+	 * 连接选中的项目 MCP server。
+	 *
+	 * 同时提交面板里选中的方案：Host 先固化方案，再按对应模式写状态
+	 * （继承＝只写连接；显式方案＝启动并连接）。
+	 */
 	const connectProjectMcp = async (names: string[]): Promise<void> => {
 		if (names.length === 0) return;
 		setProjectMcpBusy(true);
 		setActionError(undefined);
 		const result = await callApi(
-			projectMcpApi.connect(sessionId, names),
+			projectMcpApi.connect(sessionId, names, projectMcpPlanId),
 			(failure) => setActionError(failureText(failure, t)),
 		);
 		setProjectMcpBusy(false);
@@ -364,7 +418,7 @@ function SessionPanelBody(props: { t: Translate; sessionId: string; onClose: () 
 		setProjectMcpBusy(true);
 		setActionError(undefined);
 		const result = await callApi(
-			projectMcpApi.disconnect(sessionId, [name]),
+			projectMcpApi.disconnect(sessionId, [name], projectMcpPlanId),
 			(failure) => setActionError(failureText(failure, t)),
 		);
 		setProjectMcpBusy(false);
@@ -438,8 +492,9 @@ function SessionPanelBody(props: { t: Translate; sessionId: string; onClose: () 
 		);
 		setSaving(false);
 		if (result === undefined) return;
-		// 保存后草稿变为已保存配置，关闭抽屉不再需要确认。
-		setDraft(draftOf(data, draft.prepareCwd));
+		// 不用旧 data 重建草稿：旧数据的会话层还是保存前的方案，重建会让方案下拉
+		// 退回「继承工作区」、项目 MCP 也回到旧模式，看起来像切换没保存成功。
+		// 草稿由 reload 后的新数据经 useEffect 统一重建（dirty 标记同时复位）。
 		state.reload();
 		showToast(t("session.applied"));
 	};
@@ -591,11 +646,10 @@ function SessionPanelBody(props: { t: Translate; sessionId: string; onClose: () 
 									disabled={frozen}
 									title={frozen ? t("session.frozenHint") : undefined}
 									onChange={(planId) => {
-										// 切回「继承」时下方配置只读：同时丢弃未保存改动，
-										// 直接展示继承到的配置，避免出现「已修改但无法保存」。
-										setDraft(planId === "" && inheritedPlan !== undefined
-											? draftOf(data, draft.prepareCwd)
-											: previewDraft(data, draft, planId));
+										// 统一按「目标方案」重算：切回「继承」时要展示工作区/全局方案，
+										// 而且不能读已保存的会话层 planId —— 那会把下拉又拉回原来的方案，
+										// 导致已经绑定过方案的会话切不回继承（同时丢弃未保存改动）。
+										setDraft(previewDraft(data, draft, planId));
 									}}
 								>
 									<option value="">{inheritedSourceName ?? t("session.planDefault")}</option>
@@ -731,35 +785,52 @@ function SessionPanelBody(props: { t: Translate; sessionId: string; onClose: () 
 										<div className="dps-rowWrap">
 											<h4 className="dps-subTitle">{t("session.projectMcp")}</h4>
 											<span className="dps-grow" />
-											<Button size="small" variant="ghost" disabled={projectMcpBusy} onClick={state.reload}>
+											<Button
+												size="small"
+												variant="ghost"
+												disabled={projectMcpBusy}
+												onClick={() => {
+													// 只刷新项目发现结果：保留用户已选好、还没保存的方案。
+													keepPlanOnReloadRef.current = true;
+													state.reload();
+												}}
+											>
 												{t("session.projectMcpRefresh")}
 											</Button>
 										</div>
 										<div className="dps-hint">{t("session.projectMcpHint")}</div>
 										{frozen ? <div className="dps-hint">{t("session.projectMcpFrozenHint")}</div> : null}
 										{data.projectMcpError === undefined ? null : <ErrorNotice message={data.projectMcpError} />}
-										{data.projectMcp === undefined ? null : data.projectMcp.enabled !== true ? (
+										{projectMcpView === undefined ? null : projectMcpView.enabled !== true ? (
 											<div className="dps-hint">{t("session.projectMcpDisabled")}</div>
-										) : data.projectMcp.error !== undefined ? (
-											<ErrorNotice message={data.projectMcp.error} />
-										) : data.projectMcp.file === undefined ? (
-											<div className="dps-hint">{t("session.projectMcpNoFile", { cwd: data.projectMcp.cwd })}</div>
+										) : projectMcpView.error !== undefined ? (
+											<ErrorNotice message={projectMcpView.error} />
+										) : projectMcpView.file === undefined ? (
+											<div className="dps-hint">{t("session.projectMcpNoFile", { cwd: projectMcpView.cwd })}</div>
 										) : (
 											<>
 												<div className="dps-hint">
-													{data.projectMcp.mode === "inherited"
+													{projectMcpMode === "inherited"
 														? t("session.projectMcpInherited")
 														: t("session.projectMcpPlan")}
 												</div>
-												{data.projectMcp!.stale ? <div className="dps-hint dps-warnText">{t("session.projectMcpStale")}</div> : null}
-												<div className="dps-hint dps-mono" title={data.projectMcp.file}>
-													{t("session.projectMcpFile", { file: data.projectMcp.file })}
+												{projectMcpView!.stale ? <div className="dps-hint dps-warnText">{t("session.projectMcpStale")}</div> : null}
+												{projectMcpPlanUnsaved ? (
+													<div className="dps-hint dps-warnText">
+														{/* 两个方向说明不同：切到显式方案会「启动并连接」，切回继承只是把启动交还工作区。 */}
+														{t(projectMcpMode === "plan"
+															? "session.projectMcpUnsavedPlanPlan"
+															: "session.projectMcpUnsavedPlanInherited")}
+													</div>
+												) : null}
+												<div className="dps-hint dps-mono" title={projectMcpView.file}>
+													{t("session.projectMcpFile", { file: projectMcpView.file })}
 												</div>
-												{data.projectMcp.items.length === 0 ? (
+												{projectMcpView.items.length === 0 ? (
 													<EmptyState title={t("session.projectMcpEmpty")} />
 												) : (
 													<div className="dps-stack">
-														{data.projectMcp.items.map((item) => (
+														{projectMcpView.items.map((item) => (
 															<div key={item.name} className="dps-listItem dps-listItemStack">
 																<div className="dps-listHeader">
 																	<span className="dps-listName dps-mono">{item.name}</span>
@@ -767,13 +838,13 @@ function SessionPanelBody(props: { t: Translate; sessionId: string; onClose: () 
 																		{t(`session.projectMcpStatus.${item.status}`)}
 																	</Badge>
 																	<Badge tone="default">{item.transport === "stdio" ? "stdio" : "HTTP"}</Badge>
-																	{data.projectMcp!.mode === "inherited" ? (
+																	{projectMcpMode === "inherited" ? (
 																		<Badge tone={item.started ? "brand" : "default"}>
 																			{item.started ? t("session.projectMcpStarted") : t("session.projectMcpNotStarted")}
 																		</Badge>
 																	) : null}
 																	<span className="dps-grow" />
-																	{data.projectMcp!.mode === "inherited" ? (
+																	{projectMcpMode === "inherited" ? (
 																		item.started ? (
 																			<Checkbox
 																				checked={item.shouldConnect}
@@ -788,8 +859,9 @@ function SessionPanelBody(props: { t: Translate; sessionId: string; onClose: () 
 																		) : null
 																	) : (
 																		<Checkbox
-																			checked={item.started}
-																			disabled={locked || frozen || projectMcpBusy || !item.canConnect}
+																			checked={item.connected || item.shouldConnect}
+																			// 显式方案由会话自己管启动：不再要求工作区已启动（item.canConnect 会把它算成 false）。
+																			disabled={locked || frozen || projectMcpBusy || item.status === "unsupported" || item.status === "conflict"}
 																			title={frozen ? t("session.frozenHint") : t("session.projectMcpMergedHint")}
 																			label={t("session.projectMcpMerged")}
 																			onChange={(checked) => {
@@ -798,7 +870,7 @@ function SessionPanelBody(props: { t: Translate; sessionId: string; onClose: () 
 																			}}
 																		/>
 																	)}
-																	{item.status === "failed" && item.canConnect ? (
+																	{item.status === "failed" && (projectMcpMode === "plan" || item.canConnect) ? (
 																		<Button
 																			size="small"
 																			variant="ghost"
@@ -811,7 +883,7 @@ function SessionPanelBody(props: { t: Translate; sessionId: string; onClose: () 
 																</div>
 																<div className="dps-hint dps-mono" title={item.target}>{item.target}</div>
 																{item.reason === undefined ? null : <div className="dps-hint">{item.reason}</div>}
-																{data.projectMcp!.mode === "inherited" && !item.started ? (
+																{projectMcpMode === "inherited" && !item.started ? (
 																	<div className="dps-hint">{t("session.projectMcpNotStartedHint")}</div>
 																) : null}
 																{item.toolCount === undefined ? null : (
@@ -1014,8 +1086,10 @@ function SessionPanelBody(props: { t: Translate; sessionId: string; onClose: () 
 						</Button>
 						<Button
 							variant="primary"
-							disabled={saving || locked || frozen || draft === undefined || inheritedLocked}
-							title={frozen ? t("session.frozenHint") : inheritedLockedHint}
+							// 继承态下字段只读，但「切回继承」本身是可保存的方案切换（此时必 dirty）：
+							// 只在「继承态且没在切换方案」时禁用，否则用户永远存不回继承。
+							disabled={saving || locked || frozen || draft === undefined || (inheritedLocked && !planSwitching)}
+							title={frozen ? t("session.frozenHint") : inheritedLocked && !planSwitching ? inheritedLockedHint : undefined}
 							onClick={() => void saveDraft()}
 						>
 							{saving ? t("saving") : t("session.apply")}

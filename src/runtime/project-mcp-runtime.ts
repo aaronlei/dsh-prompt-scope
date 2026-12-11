@@ -143,19 +143,26 @@ export class ProjectMcpRuntime {
 		}
 	}
 
-	/** 当前视图（不执行任何命令）。 */
-	view(agent: Agent): ProjectMcpView {
+	/**
+	 * 当前视图（不执行任何命令）。
+	 *
+	 * @param planId - 面板里尚未保存的方案选择：`undefined`＝按已保存的方案，
+	 *   `null`＝继承，字符串＝显式方案。面板切方案时用它预览「保存后会看到的状态」，
+	 *   否则已绑定方案的会话切回继承仍会显示显式方案的启动态。
+	 */
+	view(agent: Agent, planId?: string | null): ProjectMcpView {
 		const enabled = this.discoveryEnabled();
 		const found = this.discoveryOf(agent);
 		const discovery = found.discovery;
+		const override = planId === undefined ? undefined : planId === null ? "inherited" as const : "plan" as const;
 		const state = discovery === undefined
 			? {
-				mode: this.explicitPlan(agent) ? "plan" as const : "inherited" as const,
+				mode: override ?? (this.explicitPlan(agent) ? "plan" as const : "inherited" as const),
 				stale: false,
 				started: new Set<string>(),
 				shouldConnect: new Set<string>(),
 			}
-			: this.scopeState(agent, discovery);
+			: this.scopeState(agent, discovery, override);
 		if (discovery === undefined) {
 			return {
 				enabled,
@@ -173,7 +180,9 @@ export class ProjectMcpRuntime {
 		const items = discovery.items.map((item): ProjectMcpViewItem => {
 			const started = state.started.has(item.name);
 			const shouldConnect = enabled && state.shouldConnect.has(item.name);
-			const connected = mounted.has(item.name);
+			// 按草稿方案预览时，真实挂着但「保存后不该连」的项要显示成未连接，
+			// 否则切回继承后仍看到「已连接」，与保存后的结果不一致。
+			const connected = mounted.has(item.name) && (override === undefined || shouldConnect);
 			const base = {
 				name: item.name,
 				transport: item.transport,
@@ -533,8 +542,8 @@ export class ProjectMcpRuntime {
 		return found.discovery?.items.find((item) => item.name === name);
 	}
 
-	/** 读取并计算当前作用域状态。 */
-	private scopeState(agent: Agent, discovery: ProjectMcpDiscovery): ScopeState {
+	/** 读取并计算当前作用域状态；`modeOverride` 让面板按尚未保存的方案预览。 */
+	private scopeState(agent: Agent, discovery: ProjectMcpDiscovery, modeOverride?: ProjectMcpMode): ScopeState {
 		const sessionLayer = this.readLayer("session", String(agent.id));
 		const cwd = this.deps.cwdOf(agent);
 		const workspaceLayer = this.readLayer("workspace", workspaceKey(cwd));
@@ -542,13 +551,21 @@ export class ProjectMcpRuntime {
 		const workspaceState = workspaceLayer?.overrides.projectMcp;
 		const sessionFresh = freshState(sessionState, discovery);
 		const workspaceFresh = freshState(workspaceState, discovery);
-		const mode: ProjectMcpMode = sessionLayer?.planId !== null && sessionLayer?.planId !== undefined ? "plan" : "inherited";
+		const mode: ProjectMcpMode = modeOverride
+			?? (sessionLayer?.planId !== null && sessionLayer?.planId !== undefined ? "plan" : "inherited");
+		const sessionStarted = new Set<string>(sessionFresh ? sessionState!.started : []);
+		const sessionConnected = new Set<string>(sessionFresh ? sessionState!.connected : []);
+		const workspaceStarted = new Set<string>(workspaceFresh ? workspaceState!.started : []);
+		const workspaceConnected = new Set<string>(workspaceFresh ? workspaceState!.connected : []);
+		// 显式方案里「启动并连接」是一个开关：已连接的必然算已启动。保存时会做同样的
+		// 归一化（见 SessionRuntime.preserveProjectMcp），预览必须一致，否则切方案时
+		// 预览显示未启动、保存后却已启动。
 		const started = mode === "plan"
-			? new Set<string>(sessionFresh ? sessionState!.started : [])
-			: new Set<string>(workspaceFresh ? workspaceState!.started : []);
+			? new Set([...sessionStarted, ...sessionConnected])
+			: workspaceStarted;
 		const desired = mode === "plan"
-			? new Set<string>(sessionFresh ? sessionState!.connected : [])
-			: new Set<string>(sessionFresh ? sessionState!.connected : workspaceFresh ? workspaceState!.connected : []);
+			? sessionConnected
+			: (sessionFresh ? sessionConnected : workspaceConnected);
 		const shouldConnect = new Set([...desired].filter((name) => started.has(name)));
 		const stale = mode === "plan"
 			? sessionState !== undefined && !sessionFresh

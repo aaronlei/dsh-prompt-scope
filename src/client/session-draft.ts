@@ -387,7 +387,10 @@ function mergePluginToolsLocal(base: PlanPluginTools, override: Partial<PlanPlug
  * @returns 更新后的草稿（`planId`、各控件显示值；dirty 标记全部复位）。
  */
 export function previewDraft(data: PanelData, draft: PanelDraft, planId: string): PanelDraft {
-	const plan = planId === "" ? undefined : data.plans.find((candidate) => candidate.id === planId);
+	// 空串＝切回「继承」：此时生效方案来自工作区/全局层，预览必须按那份方案算，
+	// 否则会把继承配置展示成「空方案 + 覆盖」，与保存后的实际结果不一致。
+	const resolvedPlanId = planId === "" ? inheritedPlanOf(data)?.planId ?? "" : planId;
+	const plan = resolvedPlanId === "" ? undefined : data.plans.find((candidate) => candidate.id === resolvedPlanId);
 	// 只叠加已保存的三层覆盖：未保存改动属于旧方案，切换时丢弃。
 	const overrides: Overrides = {};
 	const layers = data.state.layers;

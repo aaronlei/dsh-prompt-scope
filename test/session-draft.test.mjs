@@ -561,3 +561,25 @@ test("isDraftDirty: 只切换技能模式也算未保存改动", () => {
 	const switched = { ...draft, skillMode: "only" };
 	assert.equal(isDraftDirty(switched, data), true, "技能模式变化应提示未保存");
 });
+test("previewDraft: 已绑定方案的会话切回「继承」，不能被会话层 planId 拉回去", () => {
+	const laravel = plan("laravel", { skills: { mode: "only", enabled: ["a"], disabled: [] } });
+	const state = {
+		active: true,
+		layers: {
+			session: layer({}, "laravel"),
+			workspace: { ...layer({}, "laravel"), scope: "workspace", key: "ws" },
+		},
+		effective: effective(),
+	};
+	const data = panelData({ state, plans: [laravel], skills: [{ name: "a" }, { name: "b" }] });
+	const draft = draftOf(data, "");
+	assert.equal(draft.planId, "laravel");
+
+	const next = previewDraft(data, draft, "");
+	assert.equal(next.planId, "", "切回继承必须停在空串，否则下拉会被已保存的方案拉回去");
+	assert.equal(next.skillMode, "only", "继承态按工作区方案展示配置");
+	assert.equal(next.skillEnabled.a, true);
+	assert.equal(next.skillEnabled.b, false);
+	assert.equal(isDraftDirty(next, data), true, "切回继承本身是一条待保存的方案切换");
+	assert.equal(overridesOf(data, next), undefined, "没有字段改动时不提交覆盖，只改方案绑定");
+});

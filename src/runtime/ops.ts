@@ -7,6 +7,7 @@
  */
 import { isAbsolute } from "node:path";
 import { resolveDshHome } from "@deepseek-ai/dsh-home-paths";
+import type { Agent } from "@deepseek-ai/dsh-agent";
 import type { Config } from "../config.ts";
 import { placementPreviewSections } from "../placement.ts";
 import { OpError, type OpRegistry } from "../http.ts";
@@ -50,6 +51,44 @@ function readString(args: Record<string, unknown>, key: string, options: { requi
 function readSessionId(args: Record<string, unknown>): string {
 	const value = readString(args, "sessionId", { required: true, max: 200 });
 	return value!;
+}
+
+/**
+ * 读取可选的草稿方案参数。
+ *
+ * @returns `undefined`＝调用方没提供（保持旧行为）；`null`＝切回继承；字符串＝显式方案。
+ */
+function readOptionalPlanId(args: Record<string, unknown>): string | null | undefined {
+	if (args.planId === undefined) return undefined;
+	if (args.planId === null) return null;
+	const raw = readString(args, "planId", { max: 100 }) ?? "";
+	return raw === "" ? null : raw;
+}
+
+/**
+ * 项目 MCP 操作前，把面板里选中的能力方案写入会话层。
+ *
+ * 面板里切换方案只是草稿，而项目 MCP 的「继承 / 启动并连接」由会话层 `planId` 决定。
+ * 不先固化，Host 会按旧模式写状态（继承只写连接），用户切到显式方案后仍要再操作一次。
+ */
+function pinPlanBeforeProjectMcp(
+	runtime: SessionRuntime,
+	sessionId: string,
+	agent: Agent,
+	args: Record<string, unknown>,
+): void {
+	const planId = readOptionalPlanId(args);
+	if (planId === undefined) return;
+	try {
+		if (!runtime.pinPlanForProjectMcp(agent, planId)) return;
+	}
+	catch (error) {
+		throw new OpError("not-found", error instanceof Error ? error.message : String(error));
+	}
+	// 方案变了：快照、派生注册与浏览器技能目录都要按新方案重算，与 session.set 一致。
+	runtime.refreshSnapshot(agent, planId, planId !== null);
+	runtime.refreshSession(sessionId);
+	runtime.notifyClientSkillCatalog(sessionId, planId);
 }
 
 /** 字符串数组校验。 */
@@ -515,7 +554,8 @@ export function registerRuntimeOps(registry: OpRegistry, deps: RuntimeOpDeps): v
 		}
 		const agent = runtime.liveAgentOf(sessionId);
 		if (agent === undefined) throw new OpError("not-active", `会话不在运行中：${sessionId}`);
-		return { discovery: runtime.projectMcp.view(agent) };
+		// `planId` 是面板里尚未保存的方案：按它预览「保存后」的启动/连接状态。
+		return { discovery: runtime.projectMcp.view(agent, readOptionalPlanId(args)) };
 	});
 
 	registry.register("mcp.discovery.connect", async (args) => {
@@ -526,6 +566,8 @@ export function registerRuntimeOps(registry: OpRegistry, deps: RuntimeOpDeps): v
 		assertSessionUnfrozen(sessionId);
 		const names = readStringArray(args.names, "names", 50, 32);
 		if (names.length === 0) throw new OpError("bad-request", "names 不能为空");
+		// 先把面板选中的方案固化，连接才会按「启动并连接」而不是继承语义落库。
+		pinPlanBeforeProjectMcp(runtime, sessionId, agent, args);
 		try {
 			return { discovery: await runtime.projectMcp.connect(agent, names) };
 		}
@@ -543,6 +585,8 @@ export function registerRuntimeOps(registry: OpRegistry, deps: RuntimeOpDeps): v
 		assertSessionUnfrozen(sessionId);
 		const names = readStringArray(args.names, "names", 50, 32);
 		if (names.length === 0) throw new OpError("bad-request", "names 不能为空");
+		// 断开同样按面板选中的方案落库：切回继承后断开不能写成显式方案的启动态。
+		pinPlanBeforeProjectMcp(runtime, sessionId, agent, args);
 		return { discovery: await runtime.projectMcp.disconnect(agent, names) };
 	});
 

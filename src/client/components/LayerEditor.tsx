@@ -303,6 +303,9 @@ export function LayerEditor(props: {
 
 	/** 当前勾选/覆盖状态对应的保存结果。 */
 	const buildOverrides = useCallback((): Overrides => {
+		// 目录/项目数据还没到：此时各块编辑态都是空的，按它重建会得到「全部清空」的覆盖，
+		// 上报给父组件就把草稿里已保存的配置抹掉了。原样带回，等数据到达后再算。
+		if (workspace && data.data === undefined) return draft.overrides;
 		const next: Overrides = {};
 		const skills = data.data?.skills ?? [];
 		if (block.skills) {
@@ -341,7 +344,10 @@ export function LayerEditor(props: {
 					disabledTools,
 				};
 		}
-		if (workspace && project?.root !== undefined && project.fileHash !== undefined) {
+		// 项目编辑态只在 `project` 首次到达时初始化（见上面的 effect）；初始化完成前
+		// `projectStarted` 还是空表，按它生成会把已保存的启动名单写成空。
+		const projectReady = projectKey !== "" && initializedProjectRef.current === projectKey;
+		if (workspace && projectReady && project?.root !== undefined && project.fileHash !== undefined) {
 			const started = projectSelectable.filter((item) => projectStarted[item.name] === true).map((item) => item.name);
 			next.projectMcp = {
 				root: project.root,
@@ -349,6 +355,9 @@ export function LayerEditor(props: {
 				started,
 				connected: started.filter((name) => projectConnected[name] === true),
 			};
+		}
+		else if (workspace && draft.overrides.projectMcp !== undefined) {
+			next.projectMcp = draft.overrides.projectMcp;
 		}
 		if (block.agents) {
 			next.agentsMd = {
@@ -358,7 +367,7 @@ export function LayerEditor(props: {
 			};
 		}
 		return next;
-	}, [block, data.data, skillMode, skillChecks, mcpMode, serverChecks, toolChecks, agentsEnabled, mcpServers, projectSelectable, workspace, project, projectStarted, projectConnected]);
+	}, [block, data.data, skillMode, skillChecks, mcpMode, serverChecks, toolChecks, agentsEnabled, mcpServers, projectSelectable, workspace, project, projectKey, projectStarted, projectConnected, draft.overrides]);
 
 	// 覆盖项对象按编辑态缓存：预览弹窗与上报都复用它，避免每次父渲染都触发重新请求。
 	const draftOverrides = useMemo(() => buildOverrides(), [buildOverrides]);
@@ -366,8 +375,10 @@ export function LayerEditor(props: {
 	const reportRef = useRef(onOverridesChange);
 	reportRef.current = onOverridesChange;
 	useEffect(() => {
+		// 目录数据未到：编辑态还是空的，上报等于把已保存配置清掉。
+		if (workspace && data.data === undefined) return;
 		reportRef.current(draftOverrides);
-	}, [draftOverrides]);
+	}, [draftOverrides, data.data, workspace]);
 
 	/** 切换一块的「跟随 / 覆盖」；切到覆盖前先用当前生效值填充编辑态。 */
 	const changeOverride = (key: keyof BlockState, next: boolean): void => {

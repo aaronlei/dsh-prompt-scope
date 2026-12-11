@@ -385,8 +385,11 @@ function snapshotOf(config: EffectiveConfigRecord): LayerSnapshot {
  * 保存会话配置时保留项目 MCP 状态。
  *
  * 会话面板只编辑宿主 MCP/技能等字段，不会提交 `projectMcp`；直接替换 overrides 会把
- * 连接覆盖或显式方案的合并状态清掉。切换能力方案时则丢弃旧状态：继承/显式两种模式
- * 的状态语义不同，不能跨模式复用。
+ * 连接覆盖或显式方案的合并状态清掉。
+ *
+ * 切换能力方案时**不丢弃**：启动/连接是运行时状态，与方案选择无关，只是两种模式的
+ * 表达不同（见 {@link normalizeProjectMcpForMode}）。丢弃会让「先连接、后保存方案」
+ * 静默失效——保存后显式方案读到空启动名单，用户必须再点一次开关、再保存一次才生效。
  */
 function preserveProjectMcp(
 	existing: LayerRecord | undefined,
@@ -394,15 +397,30 @@ function preserveProjectMcp(
 	overrides: OverridesRecord,
 ): OverridesRecord {
 	const next = { ...overrides };
-	if (
-		next.projectMcp === undefined
-		&& existing !== undefined
-		&& existing.planId === planId
-		&& existing.overrides.projectMcp !== undefined
-	) {
-		next.projectMcp = existing.overrides.projectMcp;
-	}
+	const state = next.projectMcp ?? existing?.overrides.projectMcp;
+	if (state === undefined) return next;
+	next.projectMcp = normalizeProjectMcpForMode(state, planId);
 	return next;
+}
+
+/**
+ * 把项目 MCP 状态换成目标方案模式的表达。
+ *
+ * - 显式方案：一个「启动并连接」开关，已连接的必然已启动，因此 `started` 取并集；
+ * - 继承方案：启动由工作区层决定，会话层只保存本会话的连接覆盖。
+ *
+ * `root` / `fileHash` 原样保留：文件变了由运行时判 stale，不在这里假装失效。
+ */
+function normalizeProjectMcpForMode(state: ProjectMcpLayerState, planId: string | null): ProjectMcpLayerState {
+	if (planId === null) {
+		return { ...state, started: [] };
+	}
+	const connected = [...state.connected];
+	return {
+		...state,
+		started: [...new Set([...state.started, ...connected])],
+		connected,
+	};
 }
 
 /**
@@ -1997,6 +2015,29 @@ export class SessionRuntime {
 			overrides: nextOverrides,
 			...(config !== undefined ? { snapshot: snapshotOf(config) } : {}),
 		});
+	}
+
+	/**
+	 * 项目 MCP 操作前，把面板里选中的能力方案写入会话层。
+	 *
+	 * 项目 MCP 的「继承 / 启动并连接」由会话层 `planId` 决定：继承时启动由工作区管、
+	 * 会话只管连接；显式方案时会话自己管启动+连接。面板里切换方案只是草稿，用户点
+	 * 项目 MCP 开关时若不先把方案写入，Host 仍按旧模式写状态（继承只写连接），
+	 * 保存后两者对不上，表现为「切换方案后还要再点一次、再保存一次」。
+	 *
+	 * @param agent - 目标会话。
+	 * @param planId - 目标方案；`null` 表示不绑定（回到继承）。
+	 * @returns 是否发生了写入（方案没变时不动）。
+	 */
+	pinPlanForProjectMcp(agent: Agent, planId: string | null): boolean {
+		const existing = this.sessionLayerOf(agent);
+		if ((existing?.planId ?? null) === planId && existing !== undefined) return false;
+		if (planId !== null && this.deps.store.getPlan(planId) === undefined) {
+			throw new Error(`能力方案不存在：${planId}`);
+		}
+		this.ensureSessionLayer(agent);
+		this.setSessionLayer(agent, planId, this.sessionLayerOf(agent)?.overrides ?? {});
+		return true;
 	}
 
 	/**
