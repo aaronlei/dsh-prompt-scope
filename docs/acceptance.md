@@ -1,13 +1,12 @@
 # 真机验收
 
 > 对应需求：`docs/requirements.md` §7「验收标准（必须逐条真机通过）」与 §10「通用工程底线」。
-> 目标宿主：DeepSeek Harness **0.2.2-rc.3 ~ 0.2.3-alpha.2**（安装版 `dsh`，web profile，Node ≥ 22）。
+> 目标宿主：DeepSeek Harness **0.2.3-alpha.3 ~ 0.3.x**（安装版 `dsh`，web profile，Node ≥ 22）。
 > 脚本：`scripts/acceptance/run.mjs`（机制层 `scripts/acceptance/harness.mjs`）。
 
-**最近一次全量回归（2026-12-11，dsh 0.2.3-alpha.4，补齐作用域层/层预演/项目 MCP 冻结检查后）：
-`node scripts/acceptance/run.mjs --profile pscope-verify --fresh --with-assembly --cleanup`
-→ `PASS 46 / FAIL 0 / SKIP 0`（新增 `workspace-layer`、`layer-preview`、`project-mcp-freeze`、
-`plan-editor-cleanup`、`prompt-append-scope`）。**
+**最近一次全量回归（2026-12-12，dsh 0.3.0-alpha.1，版本声明适配 0.3.0 后）：
+`node scripts/acceptance/run.mjs --fresh`
+→ `PASS 43 / FAIL 0 / SKIP 2`（SKIP：`--with-assembly` 装配专项与 `--cleanup`）。**
 
 ## 1. 安全边界（先读）
 
@@ -121,7 +120,7 @@ node scripts/acceptance/assembly-check.mjs   # 单独跑装配专项（18 项断
 
 | id | 断言 | 需求条目 |
 |---|---|---|
-| `preflight` | `dsh --version` 为 0.2.x、构建产物存在、包名正确、用户数据/`~/.agents`/web profile 快照 | §9、§10 |
+| `preflight` | `dsh --version` 为 0.2.x / 0.3.x、构建产物存在、包名正确、用户数据/`~/.agents`/web profile 快照 | §9、§10 |
 | `profile` | 临时 profile 创建（缺失时）或复用（存在时），边界检查 | §7-1 |
 | `dump-baseline` | 先卸载后 `--dump-config`：无本插件行、stderr 无警告 | §7-2 |
 | `plugin-add` | `dsh plugin --profile pscope-qa add <项目根>` 退出 0；依赖为 `link:`；bundle 进 `dsh.profile.bundles` | §7-1 |

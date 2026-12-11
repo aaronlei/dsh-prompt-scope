@@ -2,7 +2,7 @@
 
 > 交付对象：编码模型（可直接作为开发任务书使用）
 > 插件 id / 包名：`dsh-prompt-scope` ｜ 数据目录：`$DSH_HOME/prompt-scope/` ｜ 模型工具前缀：`pscope_`
-> 版本：2026-11-25，支持 DeepSeek Harness **>=0.2.2-rc.3 <0.3.0**（验收基线 0.2.3-alpha.2，web profile，Node ≥ 22）
+> 版本：2026-11-25，支持 DeepSeek Harness **>=0.2.3-alpha.3 <0.4.0**（验收基线 0.3.0-alpha.1，web profile，Node ≥ 22）
 > 状态：已实现并通过真机验收（Host + Web Client）；本文是行为契约与验收依据
 >
 > **增量修订**：会话配置的时点语义（开始对话后冻结）、会话层物化为快照、会话层入口唯一化，
@@ -585,8 +585,8 @@
 
 ## 7. 验收标准（必须逐条真机通过）
 
-> 最近一次全量回归：2026-11-25，dsh 0.2.3-alpha.2，`pnpm run accept --with-assembly` →
-> **PASS 38 / FAIL 0 / SKIP 0**。
+> 最近一次全量回归：2026-12-12，dsh 0.3.0-alpha.1，`node scripts/acceptance/run.mjs --fresh` →
+> **PASS 43 / FAIL 0 / SKIP 2**（SKIP：--with-assembly 装配专项与 --cleanup）。
 
 1. `dsh plugin --profile web add <包名>` 安装、重启，插件卡片与输入框按钮出现。
 2. `dsh --profile web --dump-config` 只多出本插件一行，无覆盖他人行、无警告。
@@ -624,7 +624,7 @@
 - 启动开销：插件加载 < 200ms，不阻塞主流程；预览渲染 < 100ms（不排队等模型）。
 - 内存：会话配置缓存有上限（如 200 会话 LRU）。
 - 无遥测、无外部网络请求（导入导出纯本地）。
-- 兼容：DSH `>=0.2.2-rc.3 <0.3.0`；升级前用 `engines.dsh` 与运行时版本检查。
+- 兼容：DSH `>=0.2.3-alpha.3 <0.4.0`；升级前用 `engines.dsh` 与运行时版本检查。
 
 ---
 

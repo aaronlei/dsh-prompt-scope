@@ -14,6 +14,21 @@
 - **验证**：`tsc --noEmit`、单测 386 项、`pnpm build`、`verify-client` 全过；真机
   `--only layer-preview` PASS 12 / FAIL 0 / SKIP 0。
 
+### 变更：版本声明适配 dsh 0.3.0
+
+- **背景**：宿主已升级 0.3.0-alpha.1，而 `engines.dsh` 声明 `<0.3.0`、验收脚本 preflight 只认
+  0.2.x。宿主对 `engines.dsh` 不匹配的插件会阻止安装与激活（`evaluatePluginCompatibility`）。
+- **声明**：`engines.dsh` 放宽为 `>=0.2.3-alpha.3 <0.4.0`（0.2.3 与 0.3.x 两条宿主线）；
+  peer/devDependencies 升至 `0.3.0-alpha.1`（cordis `~4.2.0-alpha.4`、schemastery
+  `3.20.0-alpha.4`），`minimumReleaseAgeExclude` 同步；类型与关键 API（scope/system-prompt/
+  tools/skill 等）在 0.3.0-alpha.1 下 typecheck 与真机验收均通过。
+- **验收脚本**：preflight 宿主断言放宽为 0.2.x / 0.3.x；manifest 测试的 engines 覆盖检查改为
+  与宿主 `evaluatePluginCompatibility` 同口径的 `semver.satisfies(includePrerelease)`（新增
+  测试依赖 `semver`）；修复 prompt-crud 覆盖夹具 `state.promptId` 导致 plan-crud 全量运行
+  误报的顺序依赖（单跑不受影响）。
+- **文档**：README / docs 四处版本范围与回归记录同步。
+- **验证**：真机全量 `node scripts/acceptance/run.mjs --fresh` → **PASS 43 / FAIL 0 / SKIP 2**。
+
 ### 修复：预览提示词包含草稿里打开的项目 MCP 段
 
 - **问题**：会话面板勾上项目 MCP 的「启动并连接」但没保存时，预览提示词看不到该 server 的

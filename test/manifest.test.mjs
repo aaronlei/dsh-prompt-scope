@@ -14,6 +14,7 @@ import assert from "node:assert/strict";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { satisfies } from "semver";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 const packageJson = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
@@ -61,11 +62,15 @@ test("manifest: engines 声明 Node 与 DSH 兼容范围", () => {
 	assert.equal(typeof packageJson.engines?.node, "string", "engines.node 必须声明");
 	const dshRange = packageJson.engines?.dsh;
 	assert.equal(typeof dshRange, "string", "engines.dsh 必须声明（需求书 §8：升级前用 engines.dsh 检查）");
-	// 下限必须覆盖宿主版本。宿主与 dsh-tools 同版本发布，从 peer 依赖推导，
-	// 避免手写版本号随宿主升级而漂移（本例：0.2.2-rc.3 → 0.2.3-alpha.3）。
+	// 宿主与 dsh-tools 同版本发布，从 peer 依赖推导，避免手写版本号随宿主升级而漂移。
+	// 满足性判定与宿主 evaluatePluginCompatibility 同口径：semver.satisfies 且 prerelease 参与匹配，
+	// 支持一个范围覆盖多条宿主线（如 0.2.3-alpha.3 与 0.3.0-alpha.1）。
 	const hostVersion = packageJson.peerDependencies?.["@deepseek-ai/dsh-tools"];
 	assert.equal(typeof hostVersion, "string", "必须声明 dsh-tools 的 peer 依赖版本");
-	assert.ok(dshRange.includes(hostVersion), `engines.dsh 应覆盖宿主 ${hostVersion}，实际：${dshRange}`);
+	assert.ok(
+		satisfies(hostVersion, dshRange, { includePrerelease: true }),
+		`engines.dsh 应覆盖宿主 ${hostVersion}，实际：${dshRange}`,
+	);
 	assert.match(dshRange, />=\s*\d/u, `engines.dsh 必须有下限，实际：${dshRange}`);
 	assert.match(dshRange, /<\s*\d+\.\d+/u, `engines.dsh 必须有上限，实际：${dshRange}`);
 });

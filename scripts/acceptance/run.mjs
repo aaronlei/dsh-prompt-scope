@@ -450,7 +450,8 @@ async function checkPreflight(ctx) {
 	const { state, report } = ctx;
 	const version = await runDsh(["--version"], { timeoutMs: 30_000 });
 	assert(version.code === 0, `dsh --version 失败：${version.stderr}`);
-	assert(/^0\.2\./u.test(version.stdout.trim()), `目标宿主应为 dsh 0.2.x，实际：${version.stdout.trim()}`);
+	// 与 engines.dsh（>=0.2.3-alpha.3 <0.4.0）保持一致：插件同时支持 0.2.3 与 0.3.x 宿主线。
+	assert(/^0\.[23]\./u.test(version.stdout.trim()), `目标宿主应为 dsh 0.2.x / 0.3.x，实际：${version.stdout.trim()}`);
 	state.dshVersion = version.stdout.trim();
 
 	for (const file of ["package.json", "cordis.patch.yml", "lib/index.js", "lib/client.js"]) {
@@ -2220,7 +2221,9 @@ async function checkPromptCrud(ctx) {
 
 	const created = expectOk(await call("prompt.create", { name: "验收提示词", body: "# 验收\nhello", mode: "append", tags: ["qa"] }), "prompt.create");
 	const prompt = asRecord(created.item, "prompt.create item");
-	state.promptId = prompt.id;
+	// 不回写 state.promptId：project-mcp 等先跑的检查已用夹具 prompt 建 planA，
+	// 这里再建一个同名提示词会得到不同 id（allocateId 去重），覆盖后 plan-crud 的
+	// 「plan.get 未保留 promptId」断言就会拿新 id 比对旧 plan 而误报。
 	assert(typeof prompt.id === "string" && /^[a-z0-9][a-z0-9-]{0,63}$/u.test(prompt.id), `非法 prompt id：${String(prompt.id)}`);
 	assert(prompt.body === "# 验收\nhello", "prompt.create 未保存 body");
 

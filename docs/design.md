@@ -2,7 +2,7 @@
 
 > 本文是 `docs/requirements.md` 的落地契约：数据模型、作用域合并、Host scoped 机制、
 > HTTP API、Client 插槽与文件分工。实现以本文为准；与需求书冲突时以需求书的原则为准并在 PR 中说明。
-> 目标运行时：DSH **>=0.2.2-rc.3 <0.3.0**（验收基线 0.2.3-alpha.2 安装版）web profile，Node ≥ 22。
+> 目标运行时：DSH **>=0.2.3-alpha.3 <0.4.0**（验收基线 0.3.0-alpha.1 安装版）web profile，Node ≥ 22。
 
 ## 0. 术语
 
