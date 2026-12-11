@@ -302,10 +302,15 @@ export function LayerEditor(props: {
 	}, [sessionLayers, draft.cwd, workspace]);
 
 	/** 当前勾选/覆盖状态对应的保存结果。 */
+	// 已保存覆盖项走 ref：buildOverrides 的产出会上报给父组件回写草稿，
+	// 若把 draft.overrides 放进依赖，回写会让本回调重建、useMemo 重算出新对象，
+	// 再触发上报，形成「上报→回写→再上报」的无限渲染循环（预览弹窗因此永远加载中）。
+	const savedOverridesRef = useRef(draft.overrides);
+	savedOverridesRef.current = draft.overrides;
 	const buildOverrides = useCallback((): Overrides => {
 		// 目录/项目数据还没到：此时各块编辑态都是空的，按它重建会得到「全部清空」的覆盖，
 		// 上报给父组件就把草稿里已保存的配置抹掉了。原样带回，等数据到达后再算。
-		if (workspace && data.data === undefined) return draft.overrides;
+		if (workspace && data.data === undefined) return savedOverridesRef.current;
 		const next: Overrides = {};
 		const skills = data.data?.skills ?? [];
 		if (block.skills) {
@@ -356,8 +361,8 @@ export function LayerEditor(props: {
 				connected: started.filter((name) => projectConnected[name] === true),
 			};
 		}
-		else if (workspace && draft.overrides.projectMcp !== undefined) {
-			next.projectMcp = draft.overrides.projectMcp;
+		else if (workspace && savedOverridesRef.current.projectMcp !== undefined) {
+			next.projectMcp = savedOverridesRef.current.projectMcp;
 		}
 		if (block.agents) {
 			next.agentsMd = {
@@ -367,7 +372,7 @@ export function LayerEditor(props: {
 			};
 		}
 		return next;
-	}, [block, data.data, skillMode, skillChecks, mcpMode, serverChecks, toolChecks, agentsEnabled, mcpServers, projectSelectable, workspace, project, projectKey, projectStarted, projectConnected, draft.overrides]);
+	}, [block, data.data, skillMode, skillChecks, mcpMode, serverChecks, toolChecks, agentsEnabled, mcpServers, projectSelectable, workspace, project, projectKey, projectStarted, projectConnected]);
 
 	// 覆盖项对象按编辑态缓存：预览弹窗与上报都复用它，避免每次父渲染都触发重新请求。
 	const draftOverrides = useMemo(() => buildOverrides(), [buildOverrides]);

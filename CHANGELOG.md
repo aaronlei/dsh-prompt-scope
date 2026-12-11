@@ -2,6 +2,18 @@
 
 ## 0.2.3 — 未发布
 
+### 修复：作用域层编辑面板的 overrides 回传无限循环，预览弹窗永远加载中
+
+- **问题**：`a1187af` 把 `draft.overrides` 加进 LayerEditor `buildOverrides` 的依赖后，编辑器
+  每次上报都会经父组件回写草稿、重建回调、重算出新对象再上报，形成「上报→回写→再上报」的
+  无限渲染循环。React 对 `useEffect` 被动嵌套循环只告警不崩溃，页面看似正常，但预览弹窗的
+  请求每轮被作废重来，永远停在「加载中…」，同时高频重渲染并向 Host 洪泛 `preview.prompt`。
+- **修复**：`draft.overrides` 改由 ref 读取并移出 `buildOverrides` 依赖；数据未就绪时原样带回、
+  `projectMcp` 兜底等既有保护语义不变。jsdom 复现：修复前 3 秒 26 万次渲染不收敛，修复后
+  渲染收敛于 3 次 / 上报 1 次。
+- **验证**：`tsc --noEmit`、单测 386 项、`pnpm build`、`verify-client` 全过；真机
+  `--only layer-preview` PASS 12 / FAIL 0 / SKIP 0。
+
 ### 修复：预览提示词包含草稿里打开的项目 MCP 段
 
 - **问题**：会话面板勾上项目 MCP 的「启动并连接」但没保存时，预览提示词看不到该 server 的
