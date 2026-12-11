@@ -7,7 +7,7 @@
  *   - PSCOPE_PROBE_DATA_DIR  插件数据目录（必填，等于本次运行的临时 storageDir）
  *   - PSCOPE_PROBE_WORKDIR   探针会话 cwd（可选）
  */
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
@@ -19,6 +19,8 @@ const DATA_DIR = process.env.PSCOPE_PROBE_DATA_DIR ?? join(process.env.DSH_HOME 
 const WORK_DIR = process.env.PSCOPE_PROBE_WORKDIR ?? join(tmpdir(), `pscope-probe-work-${String(process.pid)}`);
 /** 项目 MCP 子代理继承检查的触发器文件；空表示不启用。 */
 const MCP_TRIGGER = process.env.PSCOPE_PROBE_MCP_TRIGGER ?? "";
+/** 指定 sessionId 建 Agent 的触发器文件；空表示不启用。 */
+const AGENT_TRIGGER = process.env.PSCOPE_PROBE_AGENT_TRIGGER ?? "";
 
 function sleep(ms) {
 	return new Promise((resolve) => setTimeout(resolve, ms));
@@ -76,8 +78,41 @@ async function watchMcpTrigger(ctx, parent) {
 	}
 }
 
+/**
+ * 按检查方给定的 sessionId 创建真实 Agent。
+ *
+ * 冻结/恢复类检查需要「会话层先存在、Agent 后接管」的顺序：检查方先写好会话层
+ * （含冻结标记与项目 MCP 状态），再把 `{sessionId, cwd?}` 写进触发器；探针按 id 建
+ * Agent，接管路径就会读到那份层。结果写到 `<trigger>.result.json`，随后删除触发器
+ * 以便同一进程内多次使用。
+ *
+ * @param ctx - 插件上下文（agents 服务）。
+ */
+async function watchAgentTrigger(ctx) {
+	const resultFile = `${AGENT_TRIGGER}.result.json`;
+	for (let attempt = 0; attempt < 3000; attempt += 1) {
+		if (existsSync(AGENT_TRIGGER)) {
+			try {
+				const spec = JSON.parse(readFileSync(AGENT_TRIGGER, "utf8"));
+				const handle = await ctx.agents.create({
+					sessionId: String(spec.sessionId),
+					meta: { cwd: spec.cwd ?? WORK_DIR },
+				});
+				writeFileSync(resultFile, JSON.stringify({ sessionId: String(handle.agent.id) }));
+			}
+			catch (error) {
+				writeFileSync(resultFile, JSON.stringify({ error: String(error?.stack ?? error) }));
+			}
+			rmSync(AGENT_TRIGGER, { force: true });
+		}
+		await sleep(200);
+	}
+}
+
 export function apply(ctx) {
 	void (async () => {
+		// 冻结/恢复检查用：检查方写触发器后按指定 id 建 Agent，可与主探针并行。
+		if (AGENT_TRIGGER !== "") void watchAgentTrigger(ctx);
 		// 等 prompt-scope 完成 apply（同一 loader 树按顺序执行，仍留出余量）。
 		await sleep(1500);
 		const result = { startedAt: new Date().toISOString(), out: OUT, workDir: WORK_DIR, dataDir: DATA_DIR };

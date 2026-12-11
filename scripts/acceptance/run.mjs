@@ -71,8 +71,8 @@ const SETUP_CHECK_IDS = ["preflight", "profile", "dump-baseline", "plugin-add", 
 /** 需要 `ping` 就绪的 API 检查 id。 */
 const API_CHECK_IDS = new Set([
 	"real-assembly", "real-session-api",
-	"catalog", "mcp-all-off", "plugin-tools", "project-mcp", "settings-sources", "client-bundle", "overview", "prompt-crud", "plan-crud", "layer-scope",
-	"session-isolation", "preview-guard", "preview-modes", "pending-selection",
+	"catalog", "mcp-all-off", "plugin-tools", "project-mcp", "project-mcp-freeze", "settings-sources", "client-bundle", "overview", "prompt-crud", "plan-crud", "plan-editor-cleanup", "layer-scope", "workspace-layer", "prompt-append-scope",
+	"session-isolation", "preview-guard", "preview-modes", "layer-preview", "pending-selection",
 	"request-validation", "data-purge", "data-schema",
 ]);
 
@@ -650,6 +650,108 @@ function workspaceKeyOf(cwd) {
 	return createHash("sha1").update(cwd, "utf8").digest("hex").slice(0, 16);
 }
 
+/** 插件数据目录下的会话层文件（检查方与探针同口径直接写盘）。 */
+function sessionLayerFile(state, sessionId) {
+	return join(state.storageDir, "layers", `session-${sessionId}.json`);
+}
+
+/**
+ * 空配置快照：与运行时 `snapshotOf(空配置)` 同形。
+ *
+ * 冻结层必须带快照才能读到 effective；检查方预写冻结层时用它做基准，
+ * 再按用例覆盖技能/MCP 名单。
+ */
+const QA_EMPTY_SNAPSHOT = {
+	promptId: null,
+	promptAppend: "",
+	skills: { mode: "all", enabled: [], disabled: [] },
+	mcp: { mode: "all", servers: [], disabled: [], disabledTools: {} },
+	pluginTools: { mode: "all", groups: [], disabled: [], disabledTools: {} },
+	agentsMd: { disabled: [] },
+};
+
+/** 读取 JSON 文件；不存在返回 undefined。 */
+async function readJsonIfExists(file) {
+	if (!existsSync(file)) return undefined;
+	return JSON.parse(await readFile(file, "utf8"));
+}
+
+/**
+ * 预写一份冻结的会话层。
+ *
+ * 用于「会话层先存在、Agent 后接管」的检查：探针按该 id 建 Agent 后，接管路径
+ * 会读到冻结标记（锁定写操作）与快照（定型配置），项目 MCP 状态则由 restore 恢复。
+ *
+ * @param state - 运行上下文（取临时数据目录与探针 workDir）。
+ * @param sessionId - 会话 id（同时是层 key）。
+ * @param overrides - 覆盖项（如 `projectMcp`）。
+ * @param snapshotPatch - 覆盖空快照里的字段（如技能白名单）。
+ */
+function writeFrozenSessionLayer(state, sessionId, overrides, snapshotPatch = {}) {
+	const now = new Date().toISOString();
+	mkdirSync(join(state.storageDir, "layers"), { recursive: true });
+	writeFileSync(
+		sessionLayerFile(state, sessionId),
+		JSON.stringify({
+			scope: "session",
+			key: sessionId,
+			planId: null,
+			cwd: state.probe.workDir,
+			overrides,
+			snapshot: { ...QA_EMPTY_SNAPSHOT, ...snapshotPatch },
+			frozenAt: now,
+			updatedAt: now,
+		}, null, "\t"),
+		"utf8",
+	);
+}
+
+/**
+ * 通过探针创建一个指定 id 的真实 Agent。
+ *
+ * 检查方先把会话层写盘，再调用本方法；`agent/created` 接管时读到的就是那份层。
+ *
+ * @param ctx - 运行上下文。
+ * @param sessionId - 目标会话 id。
+ * @returns 创建成功的会话 id。
+ */
+async function createProbeAgent(ctx, sessionId) {
+	const { state } = ctx;
+	const trigger = state.probe.agentTrigger;
+	const resultFile = `${trigger}.result.json`;
+	rmSync(resultFile, { force: true });
+	writeFileSync(trigger, JSON.stringify({ sessionId, cwd: state.probe.workDir }), "utf8");
+	const deadline = Date.now() + 30_000;
+	for (;;) {
+		const parsed = await readJsonIfExists(resultFile);
+		if (parsed !== undefined) {
+			if (typeof parsed.error === "string") throw new Error(`探针创建 Agent 失败：${truncate(parsed.error)}`);
+			if (typeof parsed.sessionId === "string") {
+				rmSync(resultFile, { force: true });
+				return parsed.sessionId;
+			}
+		}
+		if (Date.now() >= deadline) throw new Error(`探针未在 30s 内创建 Agent：${sessionId}`);
+		await new Promise((resolve) => setTimeout(resolve, 200));
+	}
+}
+
+/** 恢复检查前的层：原本不存在则清空。 */
+async function restoreLayer(call, scope, layer, cwd) {
+	if (layer === undefined) {
+		const key = scope === "global" ? "global" : workspaceKeyOf(cwd);
+		await call("layer.clear", { scope, key }).catch(() => undefined);
+		return;
+	}
+	const record = asRecord(layer, "original layer");
+	await call("layer.set", {
+		scope,
+		...(scope === "global" ? { key: "global" } : { cwd: record.cwd ?? cwd }),
+		planId: record.planId ?? null,
+		overrides: asRecord(record.overrides ?? {}, "original overrides"),
+	}).catch(() => undefined);
+}
+
 /** 排序后比较两个字符串数组。 */
 function assertSortedEqual(actual, expected, label) {
 	assert(Array.isArray(actual), `${label} 必须是数组，实际：${JSON.stringify(actual)}`);
@@ -674,12 +776,15 @@ async function checkBoot(ctx) {
 		workDir: join(ctx.artifacts, "probe-work"),
 		// 项目 MCP 子代理继承检查：检查写这个文件，探针创建新的子 Agent。
 		mcpTrigger: join(ctx.artifacts, "probe-mcp-trigger"),
+		// 冻结/恢复检查：检查写 {sessionId}，探针按该 id 建 Agent（会话层可先预写）。
+		agentTrigger: join(ctx.artifacts, "probe-agent-trigger"),
 	};
 	const probeEnv = {
 		PSCOPE_PROBE_OUT: state.probe.out,
 		PSCOPE_PROBE_DATA_DIR: state.probe.dataDir,
 		PSCOPE_PROBE_WORKDIR: state.probe.workDir,
 		PSCOPE_PROBE_MCP_TRIGGER: state.probe.mcpTrigger,
+		PSCOPE_PROBE_AGENT_TRIGGER: state.probe.agentTrigger,
 	};
 	// `--port 0` 由 OS 分配空闲端口；若撞上保留端口（3080 / Lead spike 3199）则重试，
 	// 任何时刻都不与用户主实例或 Lead 的 spike 实例争端口。
@@ -1556,6 +1661,143 @@ async function checkProjectMcp(ctx) {
 }
 
 // ---------------------------------------------------------------------------
+// 检查 9f：项目 MCP 的冻结语义（locked / 重新接管恢复 / 未启动拒绝连接）
+// ---------------------------------------------------------------------------
+
+/**
+ * 项目 MCP 冻结检查。
+ *
+ * 1. 冻结会话调用 `connect` / `disconnect`（以及 `session.set` / `session.reset`）返回 `locked`；
+ * 2. 冻结时写回的启动/连接状态在重新接管时按它恢复，之后不再跟随工作区；
+ * 3. 工作区取消启动后，继承会话 `connect` 返回 `bad-request` 且不挂载。
+ *
+ * 冻结本身由「会话层先存在、Agent 后接管」复现：检查方按运行时同形写好
+ * `frozenAt` + `snapshot` + `overrides.projectMcp`，再由探针按该 id 建 Agent。
+ */
+async function checkProjectMcpFreeze(ctx) {
+	const { state } = ctx;
+	requireHost(ctx);
+	const call = callOp(state);
+	if (state.probeResult === undefined) state.probeResult = await waitForProbeResult(state);
+	const probeSession = state.probeResult.sessionA;
+	const workDir = state.probe.workDir;
+	const file = join(workDir, ".mcp.json");
+	const fixture = join(PROJECT_ROOT, "scripts", "acceptance", "fixtures", "minimal-mcp.mjs");
+	assert(existsSync(fixture), `缺少最小 MCP server 夹具：${fixture}`);
+
+	const before = expectOk(await call("settings.get", {}), "settings.get(project-mcp-freeze)");
+	const originalSettings = before.settings?.projectMcp ?? { enabled: false };
+	const beforeLayers = expectOk(await call("layer.list", {}), "layer.list(project-mcp-freeze)");
+	const originalLayer = (beforeLayers.items ?? []).find(
+		(layer) => asRecord(layer, "layer").scope === "workspace" && asRecord(layer, "layer").cwd === workDir,
+	);
+	const frozenId = `qa-frozen-mcp-${String(Date.now())}`;
+	/** 保存工作区层的项目 MCP 状态；保留该层原有的其他覆盖与方案绑定。 */
+	const saveWorkspaceState = async (started, connected, fileHash) => {
+		const current = expectOk(await call("layer.list", {}), "layer.list(current)").items?.find(
+			(layer) => asRecord(layer, "layer").scope === "workspace" && asRecord(layer, "layer").cwd === workDir,
+		);
+		const existing = current === undefined ? undefined : asRecord(current, "layer");
+		expectOk(await call("layer.set", {
+			scope: "workspace",
+			cwd: workDir,
+			planId: existing?.planId ?? null,
+			overrides: {
+				...(asRecord(existing?.overrides ?? {}, "workspace overrides")),
+				projectMcp: { root: workDir, fileHash, started, connected },
+			},
+		}), "layer.set(项目 MCP 状态)");
+	};
+	try {
+		expectOk(await call("settings.save", { projectMcp: { enabled: true } }), "settings.save(项目 MCP 开关)");
+		writeFileSync(
+			file,
+			JSON.stringify({
+				mcpServers: {
+					minimal: {
+						command: process.execPath,
+						args: [fixture],
+						env: { MINIMAL_MCP_PREFIX: "project_mcp" },
+					},
+				},
+			}, null, 2),
+			"utf8",
+		);
+		const discovered = asRecord(
+			expectOk(await call("mcp.discovery", { sessionId: probeSession }), "mcp.discovery(冻结基线)").discovery,
+			"mcp.discovery(冻结基线)",
+		);
+		const fileHash = discovered.fileHash;
+		assert(typeof fileHash === "string" && /^[0-9a-f]{64}$/u.test(fileHash), "项目 MCP 文件应计算 sha256");
+
+		// 工作区启动并连接：未冻结会话先连上，作为冻结后的对照。
+		await saveWorkspaceState(["minimal"], ["minimal"], fileHash);
+		assert(await waitForProjectMcpInheritance(call, probeSession) !== undefined, "工作区启动后继承会话应连上 minimal");
+
+		// 冻结层：快照 + 冻结时写回的启动/连接状态；Agent 后接管，restore 应按它恢复。
+		writeFrozenSessionLayer(state, frozenId, {
+			projectMcp: { root: workDir, fileHash, started: ["minimal"], connected: ["minimal"] },
+		});
+		assert((await createProbeAgent(ctx, frozenId)) === frozenId, "探针应按指定 id 创建冻结会话");
+		const frozenState = expectOk(await call("session.state", { sessionId: frozenId }), "session.state(冻结)");
+		assert(frozenState.frozen === true, "预写 frozenAt 的会话应被识别为冻结");
+		assert(await waitForProjectMcpInheritance(call, frozenId) !== undefined, "冻结会话重新接管时应按冻结状态恢复 minimal");
+		const frozenDiscovery = asRecord(
+			expectOk(await call("mcp.discovery", { sessionId: frozenId }), "mcp.discovery(冻结)").discovery,
+			"mcp.discovery(冻结)",
+		);
+		const frozenItem = (frozenDiscovery.items ?? [])
+			.map((raw) => asRecord(raw, "冻结 item"))
+			.find((item) => item.name === "minimal");
+		assert(frozenItem?.started === true, "冻结视图应保留启动状态");
+		assert(frozenItem?.shouldConnect === true, "冻结视图应保留连接状态");
+
+		// 冻结后连接状态与配置都不可改。
+		expectBusinessError(await call("mcp.discovery.connect", { sessionId: frozenId, names: ["minimal"] }), "冻结后 connect", "locked");
+		expectBusinessError(await call("mcp.discovery.disconnect", { sessionId: frozenId, names: ["minimal"] }), "冻结后 disconnect", "locked");
+		expectBusinessError(await call("session.set", { sessionId: frozenId, planId: null }), "冻结后 session.set", "locked");
+		expectBusinessError(await call("session.reset", { sessionId: frozenId }), "冻结后 session.reset", "locked");
+
+		// 冻结会话不跟随工作区：取消启动后已挂载项保持。
+		await saveWorkspaceState([], [], fileHash);
+		const stillThere = expectOk(await call("catalog.mcp", { sessionId: frozenId }), "catalog.mcp(冻结,工作区已停)");
+		assert(
+			(stillThere.servers ?? []).some((server) => server?.name === "minimal"),
+			"冻结会话不应跟随工作区取消启动",
+		);
+
+		// 未启动时继承会话连接被拒，且不会挂载。
+		expectBusinessError(
+			await call("mcp.discovery.connect", { sessionId: probeSession, names: ["minimal"] }),
+			"未启动时 connect",
+			"bad-request",
+		);
+		assert(await waitForProjectMcpAbsent(call, probeSession), "未启动时 connect 不得挂载 minimal");
+
+		// 恢复工作区启动态，避免影响后续检查（finally 还会按原始层恢复）。
+		await saveWorkspaceState(["minimal"], ["minimal"], fileHash);
+	}
+	finally {
+		rmSync(file, { force: true });
+		rmSync(sessionLayerFile(state, frozenId), { force: true });
+		rmSync(`${state.probe.agentTrigger}.result.json`, { force: true });
+		await call("settings.save", { projectMcp: { enabled: originalSettings.enabled === true } }).catch(() => undefined);
+		if (originalLayer === undefined) {
+			await call("layer.clear", { scope: "workspace", key: workspaceKeyOf(workDir) }).catch(() => undefined);
+		}
+		else {
+			const layer = asRecord(originalLayer, "original layer");
+			await call("layer.set", {
+				scope: "workspace",
+				cwd: workDir,
+				planId: layer.planId ?? null,
+				overrides: asRecord(layer.overrides ?? {}, "original overrides"),
+			}).catch(() => undefined);
+		}
+	}
+}
+
+// ---------------------------------------------------------------------------
 // 检查 10b：技能来源设置（settings.get/save、热生效与路径校验）
 // ---------------------------------------------------------------------------
 
@@ -1953,6 +2195,46 @@ async function checkPlanCrud(ctx) {
 }
 
 // ---------------------------------------------------------------------------
+// 检查 12b：能力方案编辑器已移除「项目级技能解析目录」
+// ---------------------------------------------------------------------------
+
+/**
+ * 能力方案编辑器的清理检查。
+ *
+ * 该输入曾把「按哪个 cwd 解析项目级技能」挂在能力方案上（`skillCwd` 只存在于前端，
+ * 不落盘）。现在项目级来源只按会话/工作区 cwd 解析，方案不再接受该字段：
+ * 1. `plan.save` 带 `skillCwd` 必须被拒绝（字段白名单已收紧）；
+ * 2. 真机加载的 client bundle 不再包含该控件的文案与 locale key；
+ * 3. 已保存能力方案的字段里没有技能解析目录。
+ */
+async function checkPlanEditorCleanup(ctx) {
+	const { state } = ctx;
+	requireHost(ctx);
+	requireCookie(state);
+	const call = callOp(state);
+
+	const rejected = expectBusinessError(
+		await call("plan.save", { name: "qa-plan-cleanup", skillCwd: PROJECT_ROOT }),
+		"plan.save(带已删除的 skillCwd)",
+		"bad-request",
+	);
+	assert(/skillCwd/u.test(String(rejected.error)), `错误应点名 skillCwd，实际：${truncate(String(rejected.error))}`);
+
+	const { source } = await fetchClientBundle(state);
+	for (const removed of ["plan.skillCwd", "项目级技能解析目录", "按此目录刷新"]) {
+		assert(!source.includes(removed), `client bundle 仍包含已删除的「${removed}」`);
+	}
+
+	await ensureFixtures(ctx);
+	const fetched = expectOk(await call("plan.get", { id: state.planA.id }), "plan.get(plan-editor-cleanup)");
+	const keys = Object.keys(asRecord(fetched.item, "plan.item"));
+	assert(
+		!keys.some((key) => /skill/i.test(key) && /cwd|dir|root/i.test(key)),
+		`能力方案不应再有技能解析目录字段，实际字段：${keys.join(",")}`,
+	);
+}
+
+// ---------------------------------------------------------------------------
 // 检查 13：作用域层（global / workspace / session）与优先级来源
 // ---------------------------------------------------------------------------
 
@@ -1999,6 +2281,169 @@ async function checkLayerScope(ctx) {
 	expectOk(await call("session.reset", { sessionId: SESSION_A }), "session.reset(A)");
 	const clearedA = expectOk(await call("session.state", { sessionId: SESSION_A, cwd: PROJECT_ROOT }), "session.state(A, cleared)");
 	assert(clearedA.layers?.session === undefined, "session.reset 后 session 层应消失");
+}
+
+// ---------------------------------------------------------------------------
+// 检查 13b：工作区层「跟随 / 本层覆盖 / 恢复跟随」三态
+// ---------------------------------------------------------------------------
+
+/**
+ * 工作区层三态与冻结隔离。
+ *
+ * 1. 层不存在 = 跟随：预览按上层合并并返回 `unsaved`；
+ * 2. 本层覆盖：只写被覆盖的块，其余块字段缺席（= 跟随）；
+ * 3. 覆盖后未冻结会话实时生效，已冻结会话只读快照、不跟随工作区变化；
+ * 4. 清空覆盖字段 = 恢复跟随，重新继承上层。
+ */
+async function checkWorkspaceLayer(ctx) {
+	const { state } = ctx;
+	requireHost(ctx);
+	await ensureFixtures(ctx);
+	const call = callOp(state);
+	if (state.probeResult === undefined) state.probeResult = await waitForProbeResult(state);
+	const probe = state.probeResult;
+	// 工作区层按 cwd 定 key：必须用探针会话的 cwd，否则会话 A 读不到这份覆盖。
+	const cwd = state.probe.workDir;
+	mkdirSync(cwd, { recursive: true });
+	const workspaceKey = workspaceKeyOf(cwd);
+	const before = expectOk(await call("layer.list", {}), "layer.list(workspace-layer)");
+	const items = (before.items ?? []).map((item) => asRecord(item, "layer"));
+	const originalGlobal = items.find((layer) => layer.scope === "global");
+	const originalWorkspace = items.find((layer) => layer.scope === "workspace" && layer.cwd === cwd);
+	const frozenId = `qa-frozen-workspace-${String(Date.now())}`;
+	try {
+		// 清空上层，保证「跟随」读到的是默认值而不是其他检查留下的方案。
+		await call("layer.clear", { scope: "global", key: "global" }).catch(() => undefined);
+		await call("layer.clear", { scope: "workspace", key: workspaceKey }).catch(() => undefined);
+
+		// 1) 跟随：层不存在时按上层合并，并标记 unsaved。
+		const follow = expectOk(await call("preview.prompt", { scope: "workspace", cwd }), "preview.prompt(跟随)");
+		assert(follow.unsaved === true, "工作区层不存在时应返回 unsaved:true");
+		assert(follow.effective !== null, "跟随态也要给出继承后的合并结果");
+		assert(follow.effective.skills.mode === "all", `跟随态技能模式应继承默认 all，实际 ${String(follow.effective.skills.mode)}`);
+		assert(follow.effective.sources.planId === null, "清空上层后不应有方案来源");
+
+		// 2) 本层覆盖：只写技能块，其余块字段缺席（= 跟随）。
+		const saved = asRecord(
+			expectOk(await call("layer.set", {
+				scope: "workspace",
+				cwd,
+				planId: null,
+				overrides: { skills: { mode: "only", enabled: ["qa-workspace-skill"], disabled: [] } },
+			}), "layer.set(覆盖技能)").item,
+			"layer.set item",
+		);
+		assert(saved.overrides.skills?.mode === "only", "工作区层应保存技能覆盖");
+		assert(
+			saved.overrides.agentsMd === undefined && saved.overrides.mcp === undefined,
+			"未覆盖的块不应写入该层（保持跟随）",
+		);
+		const overridden = expectOk(await call("preview.prompt", { scope: "workspace", cwd }), "preview.prompt(覆盖)");
+		assert(overridden.unsaved === undefined, "已保存的层不应再标记 unsaved");
+		assert(overridden.effective.skills.mode === "only", "覆盖态合并结果应来自本层");
+		assert(
+			JSON.stringify(overridden.effective.skills.enabled) === JSON.stringify(["qa-workspace-skill"]),
+			`覆盖态技能白名单不符：${JSON.stringify(overridden.effective.skills.enabled)}`,
+		);
+
+		// 3) 未冻结会话按实时合并生效（探针会话 A 未发过消息）。
+		const live = expectOk(await call("session.state", { sessionId: probe.sessionA }), "session.state(未冻结)");
+		assert(live.active === true && live.bound === true, "探针会话 A 应存活且已接管");
+		assert(live.frozen === false, "探针会话 A 不应是冻结态");
+		assert(live.effective?.skills.mode === "only", "覆盖块保存后未冻结会话应生效");
+
+		// 4) 已冻结会话不变：预写冻结层（快照白名单与工作区不同），接管后只读快照。
+		writeFrozenSessionLayer(state, frozenId, {}, { skills: { mode: "only", enabled: ["qa-frozen-skill"], disabled: [] } });
+		assert((await createProbeAgent(ctx, frozenId)) === frozenId, "探针应按指定 id 创建冻结会话");
+		const frozenBefore = expectOk(await call("session.state", { sessionId: frozenId }), "session.state(冻结)");
+		assert(frozenBefore.frozen === true, "预写 frozenAt 的会话应被识别为冻结");
+		assert(
+			JSON.stringify(frozenBefore.effective?.skills.enabled) === JSON.stringify(["qa-frozen-skill"]),
+			`冻结会话应按快照生效，实际 ${JSON.stringify(frozenBefore.effective?.skills.enabled)}`,
+		);
+		expectOk(await call("layer.set", {
+			scope: "workspace",
+			cwd,
+			planId: null,
+			overrides: { skills: { mode: "only", enabled: ["qa-workspace-skill-2"], disabled: [] } },
+		}), "layer.set(再次覆盖)");
+		const frozenAfter = expectOk(await call("session.state", { sessionId: frozenId }), "session.state(冻结,工作区已改)");
+		assert(
+			JSON.stringify(frozenAfter.effective?.skills.enabled) === JSON.stringify(["qa-frozen-skill"]),
+			"已冻结会话不应跟随工作区层的后续变化",
+		);
+		const frozenFile = await readJsonIfExists(sessionLayerFile(state, frozenId));
+		assert(frozenFile?.frozenAt !== undefined, "冻结标记不得被普通编辑清除");
+
+		// 5) 恢复跟随：清空覆盖字段后重新继承上层。
+		expectOk(await call("layer.set", { scope: "workspace", cwd, planId: null, overrides: {} }), "layer.set(恢复跟随)");
+		const restored = expectOk(await call("preview.prompt", { scope: "workspace", cwd }), "preview.prompt(恢复跟随)");
+		assert(restored.effective.skills.mode === "all", "恢复跟随后应重新继承上层");
+		assert(restored.effective.skills.enabled.length === 0, "恢复跟随后不应保留本层白名单");
+	}
+	finally {
+		await restoreLayer(call, "global", originalGlobal);
+		await restoreLayer(call, "workspace", originalWorkspace, cwd);
+		rmSync(sessionLayerFile(state, frozenId), { force: true });
+		rmSync(`${state.probe.agentTrigger}.result.json`, { force: true });
+	}
+}
+
+// ---------------------------------------------------------------------------
+// 检查 13c：promptAppend 只属于会话层
+// ---------------------------------------------------------------------------
+
+/**
+ * 临时追加文本的作用域限制。
+ *
+ * 非会话层写 `promptAppend` 必须返回 `bad-request` 且不落盘；会话层仍可写。
+ */
+async function checkPromptAppendScope(ctx) {
+	const { state } = ctx;
+	requireHost(ctx);
+	const call = callOp(state);
+	const cwd = PROJECT_ROOT;
+	const workspaceKey = workspaceKeyOf(cwd);
+	const before = expectOk(await call("layer.list", {}), "layer.list(promptAppend)");
+	const items = (before.items ?? []).map((item) => asRecord(item, "layer"));
+	const originalGlobal = items.find((layer) => layer.scope === "global");
+	const originalWorkspace = items.find((layer) => layer.scope === "workspace" && layer.cwd === cwd);
+	try {
+		for (const [label, target] of [
+			["global", { scope: "global", key: "global" }],
+			["workspace", { scope: "workspace", cwd }],
+		]) {
+			const rejected = expectBusinessError(
+				await call("layer.set", { ...target, planId: null, overrides: { promptAppend: "qa-scope-append" } }),
+				`layer.set(${label}) 带 promptAppend`,
+				"bad-request",
+			);
+			assert(
+				/promptAppend/u.test(String(rejected.error)),
+				`错误信息应点明 promptAppend 只属于会话层，实际：${truncate(String(rejected.error))}`,
+			);
+		}
+		// 被拒绝的写入不能留下层内容。
+		const after = expectOk(await call("layer.list", {}), "layer.list(拒绝后)");
+		const afterItems = (after.items ?? []).map((item) => asRecord(item, "layer"));
+		const workspaceAfter = afterItems.find((layer) => layer.scope === "workspace" && layer.cwd === cwd);
+		assert(
+			JSON.stringify(workspaceAfter?.overrides ?? {}) === JSON.stringify(originalWorkspace?.overrides ?? {}),
+			"被拒绝的写入不得改动工作区层",
+		);
+
+		// 会话层仍可写：临时追加文本只属于会话。
+		const session = asRecord(
+			expectOk(await call("session.set", { sessionId: SESSION_A, overrides: { promptAppend: "qa-scope-append" } }), "session.set(promptAppend)").layer,
+			"session.set layer",
+		);
+		assert(session.overrides?.promptAppend === "qa-scope-append", "会话层应保留 promptAppend");
+		expectOk(await call("session.reset", { sessionId: SESSION_A }), "session.reset(promptAppend)");
+	}
+	finally {
+		await restoreLayer(call, "global", originalGlobal);
+		await restoreLayer(call, "workspace", originalWorkspace, cwd);
+	}
 }
 
 // ---------------------------------------------------------------------------
@@ -2075,20 +2520,38 @@ async function checkClientBundle(ctx) {
 	const entry = new RegExp(`"id":"${PLUGIN_PACKAGE}"[^}]*"inject":\\[[^\\]]*"@deepseek-ai/dsh-client-locale"[^\\]]*\\]`, "u");
 	assert(entry.test(html), "模块图缺少 dsh.client.inject 声明（@deepseek-ai/dsh-client-locale）");
 
-	let asset = await authedFetch(state, `/${clientUrl}`);
+	const { asset, source } = await fetchClientBundle(state, clientUrl);
+	assert(/javascript/u.test(asset.headers.get("content-type") ?? ""), `client bundle content-type 应含 javascript，实际 ${String(asset.headers.get("content-type"))}`);
+	assert(source.startsWith("window.__ModuleLoader__.load({"), "client bundle 必须以 window.__ModuleLoader__.load 交接");
+	const head = source.slice(0, 400);
+	assert(head.includes(`id: "${PLUGIN_PACKAGE}"`) || head.includes("id: '" + PLUGIN_PACKAGE + "'") || head.includes("id: `" + PLUGIN_PACKAGE + "`"), "client bundle loader id 必须等于包名");
+}
+
+/**
+ * 取当前加载的 client bundle。
+ *
+ * HMR 可能因文件 mtime 变化刷新 rev：404 时重取模块图并重试一次。
+ *
+ * @param state - 运行上下文（取 origin 与 cookie）。
+ * @param clientUrl - 模块图里的 client URL；省略时现取。
+ * @returns 响应与源码。
+ */
+async function fetchClientBundle(state, clientUrl) {
+	let url = clientUrl;
+	if (url === undefined) {
+		const html = await (await authedFetch(state, "/")).text();
+		url = findClientUrl(html);
+		assert(url !== undefined, "index HTML 模块图缺少本插件 client 条目");
+	}
+	let asset = await authedFetch(state, `/${url}`);
 	if (asset.status === 404) {
-		// HMR 可能因文件 mtime 变化刷新 rev：重新取图后重试一次。
 		const freshHtml = await (await authedFetch(state, "/")).text();
 		const freshUrl = findClientUrl(freshHtml);
 		assert(freshUrl !== undefined, "重取模块图后仍缺少本插件 client 条目");
 		asset = await authedFetch(state, `/${freshUrl}`);
 	}
 	assert(asset.status === 200, `插件 client bundle 应 200，实际 ${asset.status}`);
-	assert(/javascript/u.test(asset.headers.get("content-type") ?? ""), `client bundle content-type 应含 javascript，实际 ${String(asset.headers.get("content-type"))}`);
-	const source = await asset.text();
-	assert(source.startsWith("window.__ModuleLoader__.load({"), "client bundle 必须以 window.__ModuleLoader__.load 交接");
-	const head = source.slice(0, 400);
-	assert(head.includes(`id: "${PLUGIN_PACKAGE}"`) || head.includes("id: '" + PLUGIN_PACKAGE + "'") || head.includes("id: `" + PLUGIN_PACKAGE + "`"), "client bundle loader id 必须等于包名");
+	return { asset, source: await asset.text() };
 }
 
 // ---------------------------------------------------------------------------
@@ -2152,6 +2615,103 @@ async function checkPreviewModes(ctx) {
 		const response = await call("preview.prompt", args);
 		const body = expectBusinessError(response, `preview.prompt(${label})`, code);
 		assert(typeof body.error === "string" && body.error.length > 0, `preview.prompt(${label}) 必须带可读 error`);
+	}
+}
+
+// ---------------------------------------------------------------------------
+// 检查 15d-2：作用域层预演（提示词 / 指令分开）
+// ---------------------------------------------------------------------------
+
+/**
+ * 工作区层预演检查。
+ *
+ * 1. 已保存层按本层配置预演，`mode:"layer"`，只含本插件贡献的段；
+ * 2. 未保存层按空层 + 草稿预演并返回 `unsaved`，预览不写配置；
+ * 3. 指令预览按该层 cwd 解析宿主指令链，禁用名单生效；无 cwd 用中性根。
+ */
+async function checkLayerPreview(ctx) {
+	const { state } = ctx;
+	requireHost(ctx);
+	await ensureFixtures(ctx);
+	const call = callOp(state);
+	const cwd = state.probe.workDir;
+	mkdirSync(cwd, { recursive: true });
+	const agentsFile = join(cwd, "AGENTS.md");
+	const marker = `QA-LAYER-PREVIEW-${String(Date.now())}`;
+	const before = expectOk(await call("layer.list", {}), "layer.list(layer-preview)");
+	const originalGlobal = (before.items ?? [])
+		.map((item) => asRecord(item, "layer"))
+		.find((layer) => layer.scope === "global");
+	try {
+		// 1) 已保存的全局层：按本层配置预演。
+		expectOk(
+			await call("layer.set", { scope: "global", key: "global", planId: null, overrides: { promptId: state.promptId } }),
+			"layer.set(global 预演)",
+		);
+		const globalPreview = expectOk(await call("preview.prompt", { scope: "global" }), "preview.prompt(global)");
+		assert(globalPreview.mode === "layer", `层预演 mode 应为 layer，实际 ${String(globalPreview.mode)}`);
+		assert(globalPreview.unsaved === undefined, "已保存的全局层不应标记 unsaved");
+		assert(globalPreview.effective?.promptId === state.promptId, "全局层预览应读到本层 promptId");
+		assert(Array.isArray(globalPreview.sections) && globalPreview.sections.length === 1, "层预演只返回本插件贡献的段");
+		const section = asRecord(globalPreview.sections[0], "preview section");
+		assert(section.name === "prompt-scope:profile", `层预演段名应为 prompt-scope:profile，实际 ${String(section.name)}`);
+		assert(section.readonly === false && typeof section.order === "number", "层预演段应可编辑并带 order");
+		assert(typeof globalPreview.rendered === "string" && globalPreview.rendered.includes("# 验收"), "层预演未渲染档案正文");
+		assert(globalPreview.tokens > 0, "层预演应给出 token 估算");
+		assert(typeof globalPreview.note === "string" && globalPreview.note.length > 0, "层预演应说明只含本插件段");
+		assert(
+			!globalPreview.sections.some((item) => String(item?.name ?? "").startsWith("agent-instructions:")),
+			"提示词预演不应混入指令文件段",
+		);
+
+		// 2) 未保存的工作区层：按空层 + 草稿预演，且不写配置。
+		const draft = expectOk(await call("preview.prompt", {
+			scope: "workspace",
+			cwd,
+			draft: { skills: { mode: "only", enabled: ["qa-preview-skill"], disabled: [] } },
+		}), "preview.prompt(workspace 草稿)");
+		assert(draft.unsaved === true, "未保存的工作区层应返回 unsaved");
+		assert(draft.effective?.skills.mode === "only", "草稿覆盖应参与预演");
+		assert(
+			JSON.stringify(draft.effective.skills.enabled) === JSON.stringify(["qa-preview-skill"]),
+			"草稿技能白名单未生效",
+		);
+		const layersAfter = expectOk(await call("layer.list", {}), "layer.list(预演后)");
+		assert(
+			!(layersAfter.items ?? []).some(
+				(layer) => asRecord(layer, "layer").scope === "workspace" && asRecord(layer, "layer").cwd === cwd,
+			),
+			"预览不得写入层文件",
+		);
+
+		// 3) 指令预览：按该层 cwd 解析宿主指令链。
+		writeFileSync(agentsFile, `# ${marker}\n\n只用于层预演检查。\n`, "utf8");
+		const instructions = expectOk(await call("preview.instructions", { cwd }), "preview.instructions(cwd)");
+		assert(Array.isArray(instructions.files) && instructions.files.length > 0, "指令预览应给出文件清单");
+		const projectFile = (instructions.files ?? []).find((file) => String(file.displayPath).endsWith("AGENTS.md"));
+		assert(projectFile !== undefined, `指令预览缺少 ${agentsFile}`);
+		assert(
+			JSON.stringify(instructions.messages).includes(marker),
+			"指令预览消息未包含刚写入的 AGENTS.md 正文",
+		);
+		assert(typeof instructions.chars === "number" && instructions.chars > 0, "指令预览应给出字数");
+		assert(typeof instructions.tokens === "number" && instructions.tokens > 0, "指令预览应给出 token 估算");
+		// 禁用名单按 displayPath 匹配：用清单里的原值回传，不假设它是相对路径还是绝对路径。
+		const disabled = expectOk(
+			await call("preview.instructions", { cwd, disabled: [projectFile.displayPath] }),
+			"preview.instructions(禁用)",
+		);
+		assert(
+			!(disabled.files ?? []).some((file) => file.displayPath === projectFile.displayPath),
+			"禁用的指令文件不应出现在预览里",
+		);
+		// 全局层预演没有 cwd：用中性根，不能把 dsh web 的启动目录当项目根。
+		const neutral = expectOk(await call("preview.instructions", {}), "preview.instructions(中性根)");
+		assert(Array.isArray(neutral.files) && Array.isArray(neutral.messages), "中性根指令预览应返回数组");
+	}
+	finally {
+		rmSync(agentsFile, { force: true });
+		await restoreLayer(call, "global", originalGlobal);
 	}
 }
 
@@ -2526,6 +3086,7 @@ const CHECKS = [
 	{ id: "mcp-all-off", title: "MCP server 全部停用（显式 only + 空名单）", fn: checkMcpAllOff },
 	{ id: "plugin-tools", title: "插件工具来源/全局排除/会话级启停", fn: checkPluginTools },
 	{ id: "project-mcp", title: "项目 .mcp.json 发现/启动/连接", fn: checkProjectMcp },
+	{ id: "project-mcp-freeze", title: "项目 MCP 冻结：locked 与重新接管恢复", fn: checkProjectMcpFreeze },
 	{ id: "settings-sources", title: "技能来源设置与热生效", fn: checkSettingsSources },
 	{ id: "agents-md", title: "AGENTS.md 会话级禁用", fn: checkAgentsMd },
 	{ id: "extra-roots", title: "追加指令目录", fn: checkExtraRoots },
@@ -2534,10 +3095,14 @@ const CHECKS = [
 	{ id: "overview", title: "overview 汇总接口", fn: checkOverview },
 	{ id: "prompt-crud", title: "提示词 CRUD 与回收站", fn: checkPromptCrud },
 	{ id: "plan-crud", title: "能力方案 CRUD", fn: checkPlanCrud },
+	{ id: "plan-editor-cleanup", title: "能力方案编辑器已移除项目级技能解析目录", fn: checkPlanEditorCleanup },
 	{ id: "layer-scope", title: "作用域层与优先级来源", fn: checkLayerScope },
+	{ id: "workspace-layer", title: "工作区层跟随/覆盖/恢复跟随三态", fn: checkWorkspaceLayer },
+	{ id: "prompt-append-scope", title: "promptAppend 只属于会话层", fn: checkPromptAppendScope },
 	{ id: "session-isolation", title: "多会话并发切换不串扰", fn: checkSessionIsolation },
 	{ id: "preview-guard", title: "预览无活跃会话返回结构化错误", fn: checkPreviewGuard },
 	{ id: "preview-modes", title: "preview.prompt 三模式与参数校验", fn: checkPreviewModes },
+	{ id: "layer-preview", title: "作用域层预演（提示词 / 指令分开）", fn: checkLayerPreview },
 	{ id: "pending-selection", title: "对话前选择 session.prepare/pending", fn: checkPendingSelection },
 	{ id: "request-validation", title: "请求参数校验", fn: checkRequestValidation },
 	{ id: "data-purge", title: "数据清理 data.purge", fn: checkDataPurge },
