@@ -1,5 +1,13 @@
 # dsh-prompt-scope
 
+[![npm version](https://img.shields.io/npm/v/dsh-prompt-scope.svg)](https://www.npmjs.com/package/dsh-prompt-scope)
+[![npm downloads](https://img.shields.io/npm/dw/dsh-prompt-scope.svg)](https://www.npmjs.com/package/dsh-prompt-scope)
+[![license: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![Node](https://img.shields.io/badge/node-%5E22.19.0%20%7C%7C%20%3E%3D24.0.0-339933)](package.json)
+[![DSH](https://img.shields.io/badge/DSH-%3E%3D0.2.3--alpha.3%20%3C0.4.0-6f42c1)](#安装)
+
+**简体中文** | [English](README.en.md)
+
 DeepSeek Harness（DSH）插件：**按会话**管理模型收到的系统提示词、技能与 MCP。
 
 > 术语：用户界面的「能力方案」= 人设档案 + 技能名单 + MCP 名单；「人设档案」是一套可复用的系统提示词定制，包含人设开头、可选独立段与人设结尾三处。代码、HTTP op 与数据文件统一使用 `plan`（capability plan）。
