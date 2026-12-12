@@ -2,7 +2,15 @@
 	"name": "dsh-prompt-scope",
 	"version": "0.3.0",
 	"description": "Session-scoped prompt, skill and MCP manager for DeepSeek Harness: choose what each conversation receives, before and during the chat.",
+	"author": {
+		"name": "aaronlei",
+		"url": "https://github.com/aaronlei"
+	},
 	"license": "MIT",
+	"repository": {
+		"type": "git",
+		"url": "git+https://github.com/aaronlei/dsh-prompt-scope.git"
+	},
 	"type": "module",
 	"main": "lib/index.js",
 	"scripts": {
