@@ -7,7 +7,7 @@ DeepSeek Harness（DSH）插件：**按会话**管理模型收到的系统提示
 
 - 每个对话可以有自己的提示词、技能名单与 MCP 名单；
 - 能力方案可绑定到全局 / 工作区 / 会话三层，优先级 **session > workspace > global**；
-- 对话开始前选择能力方案，对话中修改下一轮请求即时生效；
+- 对话开始前选择并调整能力方案；发出第一条消息后配置锁定，整个会话的提示词保持恒定；
 - 数据由插件自管（`$DSH_HOME/prompt-scope/`），不写 `~/.agents`、不改 profile patch。
 
 ## 功能
@@ -30,9 +30,21 @@ DeepSeek Harness（DSH）插件：**按会话**管理模型收到的系统提示
 | 未保存提醒与关闭确认 | 草稿与已保存配置有差异时底栏常驻「已修改，尚未保存」（改回原值自动消失）；遮罩/×/Esc 关闭先弹确认，取消不关闭 |
 | MCP server 全选联动 | 勾选 server 即全选其下工具，取消即全不选；单独工具可再微调 |
 | 对话前选择 | 新建会话前选择能力方案，会话创建时按 cwd 消费一次 |
-| 子 agent 继承 | spawn / fork / team 子 agent 创建时复制父会话的 session 层，提示词、技能开关与 MCP 名单与父会话一致；子会话之后可独立修改 |
+| 子 agent 继承 | spawn / fork / team 子 agent 创建时复制父会话的会话层与快照，提示词、技能开关与 MCP 名单与父会话一致；子会话在冻结前可独立修改 |
 | 审计与回滚 | 原子写、每文件最近 N 版备份、回收站恢复、恢复默认、显式清理数据 |
 | 已删除会话的配置清理 | 会话被外部删除（手动删除存档或第三方会话管理器）后，遗留的会话层在「作用域 → 会话」通过清单弹窗单独列出，侧栏「待清理」指标显示数量，可逐条或批量清理；清理进回收站，可恢复 |
+
+## 界面预览
+
+> 截图来自隔离实例的演示数据，不含真实会话内容。
+
+| 管理页 · 能力方案 | 作用域 · 工作区层配置 |
+|---|---|
+| <img src="docs/images/admin-plans.png" width="780" alt="管理页：能力方案"> | <img src="docs/images/scope-layer.png" width="780" alt="作用域：工作区层配置"> |
+
+| 会话面板 | 保存前提示词预览 |
+|---|---|
+| <img src="docs/images/session-panel.png" width="780" alt="会话面板"> | <img src="docs/images/prompt-preview.png" width="780" alt="保存前提示词预览"> |
 
 ## 与官方 Agent 预设的关系
 
@@ -52,7 +64,7 @@ DSH 0.2.2 起的官方「Agent 预设」是一组 Cordis 子插件行（工具�
 | 维度 | 官方 Agent 预设 | 本插件能力方案 |
 |---|---|---|
 | 本质 | 插件组合 | 提示词 + 技能名单 + MCP 名单 |
-| 生效时机 | 新会话绑定；开聊后锁定 | 保存后下一轮生效，可随时修改 |
+| 生效时机 | 新会话绑定；开聊后锁定 | 保存后下一轮生效，但仅在会话冻结前；发出第一条消息后只读 |
 | 能力范围 | 可增可减 | 提示词/技能可叠加；宿主 MCP 只减不增，项目 `.mcp.json` 可按会话显式挂载 |
 | 数据 | `@deepseek-ai/dsh-agent-preset` 行 | `$DSH_HOME/prompt-scope/` JSON |
 
@@ -63,10 +75,12 @@ DSH 已注册的 MCP 只能过滤，不能新增连接或管理 OAuth；项目 `
 ## 安装
 
 ```sh
-dsh plugin --profile web add <本仓库路径>
+dsh plugin --profile web add dsh-prompt-scope
 dsh --profile web --dump-config   # 确认只多出 prompt-scope 一行
 # 重启 dsh web 后生效（新增客户端包后必须重启）
 ```
+
+> 从本地源码安装（开发/未发布时）：`dsh plugin --profile web add <本仓库路径>`。
 
 要求 DSH `>=0.2.3-alpha.3 <0.4.0`（0.2.3 与 0.3.x 两条宿主线），Node `^22.19.0 || >=24.0.0`。
 
@@ -200,12 +214,12 @@ DSH 的 `agent-instructions` 按下面的顺序发现指令文件；「指令来
 
 ## 实现机制
 
-- **系统提示词定制位**：DSH 按 order 装配系统提示词。每个会话可在 agent 作用域同时定制三个独立位置（见上节），各位置文本每次装配实时读取，改动下一轮生效。实现方式均为 `systemPrompt.section()` 同名覆盖：`keep`=不注册（宿主原值生效）、`remove`=同名空段（DSH 侧据此撤回已准入指令，使该位置不再下发内容）、`custom`/`填`=同名段带该位置自己的正文。其余段（身份、工具说明、MCP）不变。编号依据见 `docs/system-prompt-customization.md` §2.1 与 §3.4。
+- **系统提示词定制位**：DSH 按 order 装配系统提示词。每个会话可在 agent 作用域同时定制三个独立位置（见上节），各位置文本每次装配实时读取，改动在会话冻结前生效。实现方式均为 `systemPrompt.section()` 同名覆盖：`keep`=不注册（宿主原值生效）、`remove`=同名空段（DSH 侧据此撤回已准入指令，使该位置不再下发内容）、`custom`/`填`=同名段带该位置自己的正文。其余段（身份、工具说明、MCP）不变。编号依据见 `docs/development-guide.md` §2.1 与 §4.4。
 - **技能读取**：走 `skills.snapshot({ cwd, scope: scopeParentOf(agent) })`。父 scope 覆盖 global 层与 Agent 预设层（DSH 的全部技能根都在其中），同时避开插件自己在 agent 层注册的 mask provider —— 直接传 `scope: agent` 会读到自己并递归。
 - **技能过滤**：agent 作用域注册 skill provider：① 宿主可见技能中被本会话禁用的返回同名 mask 候选（`modelInvocable=false` / `userInvocable=false`）；② DSH 未覆盖的补充目录（cwd 逐层 `.agents/skills`、用户自定义根）作为补充候选返回，并按会话开关决定是否 mask。`dsh-tool-skill` 的目录、`skill` 工具与 `/` 菜单都以该字段为准，因此三处同时过滤，且无需改写宿主提示词。
 - **目录缓存失效**：保存/恢复会话能力或修改技能来源后，Host 清扫描缓存、让活跃会话的 skill provider 失效，并发出 `agent-preset/selected`，让 Web Client 丢弃按会话缓存的 `skills/list`，`/` 菜单无需刷新页面即可反映新名单。
 - **MCP 过滤**：`system-prompt/assemble` waterfall 将禁用 server 的 `mcp:<server>` 与 `mcp:<server>:tools` 段置空（保留段名以产生撤回写入）；agent scope `tools.restrict({ deny })` 隐藏禁用工具 schema；`tools.guard()` 兜底拒绝被禁工具的调用。面板列举与 deny 名单都按 agent 的父 scope（global + 预设层）视图计算，因此预设层注册的 MCP 也可见、可管，且不会读到本插件自己的 restrict。插件不挂载或卸载宿主已注册的 MCP server；项目 `.mcp.json` 的会话级挂载是显式例外。
-- **子 agent 继承**：在 `agent/created` 识别 `origin=subagent` 的会话（spawn / fork / team 成员），若其没有自己的 session 层，则复制直接父会话的 session 层（`planId` + `overrides`）。父会话若本身是子 agent，创建时已复制过上一层，因此整条链自然传递；子会话之后再保存配置会写入自己的层并独立。复制发生在 scoped 注册之前，首次装配与 MCP 工具 restrict 即可用。`session.prepare` 的待消费选择只属于顶层新会话，不会被同 cwd 的子 agent 消费。
+- **子 agent 继承**：在 `agent/created` 识别 `origin=subagent` 的会话（spawn / fork / team 成员），若其没有自己的 session 层，则复制直接父会话的 session 层（`planId` + `overrides`）；父层已冻结时连同快照与冻结标记一起复制。父会话若本身是子 agent，创建时已复制过上一层，因此整条链自然传递；子会话之后在冻结前保存配置会写入自己的层并独立。复制发生在 scoped 注册之前，首次装配与 MCP 工具 restrict 即可用。`session.prepare` 的待消费选择只属于顶层新会话，不会被同 cwd 的子 agent 消费。
 - **预览**：「预览提示词」把当前草稿随 `preview.prompt` 提交，Host 用 `withDraftConfig()` 在装配期临时按草稿装配（不写会话层），再走真实 `ctx.systemPrompt.assemble({ scope: agent, agent })`，不凭本地配置臆造；`AGENTS.md` 等 durable user 消息从会话历史补入（可关闭）。
 - **生命周期**：全部注册走 scope/effect，Agent 卸载与插件卸载时无残留。
 
@@ -228,9 +242,10 @@ pnpm run test:client  # 构建后校验 client 产物契约
 pnpm run accept       # 真机全量验收（隔离临时 profile，约 2~3 分钟）
 ```
 
-- `docs/requirements.md`：需求书；`docs/design.md`：实现契约（数据模型 / 作用域合并 / scoped 机制 / HTTP op / Client 槽位）。
-- `docs/acceptance.md`：真机验收步骤与结论。
-- `docs/alignment-plan.md`：DSH 与插件的当前可见范围、能力边界与关键约束。
+- `docs/requirements.md`：产品需求书（行为契约与验收依据）。
+- `docs/design.md`：技术设计与实现契约（数据模型 / 作用域合并 / scoped 机制 / HTTP op / Client 槽位 / 工程契约）。
+- `docs/acceptance.md`：验收标准、自动化检查项、手动步骤、回归记录与发布前检查。
+- `docs/development-guide.md`：DSH 机制、可见范围、编号纪律与定制边界（开发指南）。
 
 ## 已知限制
 
@@ -239,7 +254,7 @@ pnpm run accept       # 真机全量验收（隔离临时 profile，约 2~3 分�
 - 「预览提示词」需要该会话处于运行状态且已被本插件接管（真实装配依赖活跃 Agent 与插件贡献）；未运行会话可预览单个人设档案，或在「作用域」页的工作区层/全局层做层预演（只含本插件贡献的段，不是真实装配）。
 - 对话前选择基于内存 pending 记录（同 cwd 新会话先到先得），多并发新建同一工作区会话可能错配，建议一个工作区同一时间只做一个新会话选择。
 - `exposeTools`（`pscope_*` 模型工具）为保留位，当前未启用。
-- 预览在运行中修改是「下一轮生效」，不改写历史消息，不做历史重放。
+- 配置修改在会话冻结前从下一轮请求生效；冻结后只读。不改写历史消息，不做历史重放。
 
 ## License
 
