@@ -3,7 +3,7 @@
  * dsh-prompt-scope 真机验收脚本。
  *
  * 目标：在**不影响用户正在运行的 3080 实例**的前提下，用独立 profile、独立端口、
- * 临时数据目录跑通 `docs/requirements.md` 第 7 节的验收项，并逐项输出 PASS/FAIL/SKIP。
+ * 临时数据目录跑通 `docs/acceptance.md` §1 的验收标准，并逐项输出 PASS/FAIL/SKIP。
  *
  * 用法（详细说明见 docs/acceptance.md）：
  *   pnpm run build                                   # 先构建 lib/index.js 与 lib/client.js
@@ -2436,7 +2436,7 @@ async function checkLayerScope(ctx) {
 	expectOk(await call("layer.set", { scope: "global", key: "global", planId: state.planA.id }), "layer.set(global)");
 	const workspace = expectOk(await call("layer.set", { scope: "workspace", cwd: PROJECT_ROOT, planId: state.planA.id }), "layer.set(workspace)");
 	assert(/^[0-9a-f]{16}$/u.test(workspace.item?.key ?? ""), `workspace key 应为 sha1(cwd) 前 16 位，实际 ${String(workspace.item?.key)}`);
-	// 会话层入口唯一化（需求书 §7）：作用域面板不得手工建/清会话层，
+	// 会话层入口唯一化（需求书 FR-15）：作用域面板不得手工建/清会话层，
 	// 会话层只能由 session.set / session.reset 经运行时建档与清除。
 	expectBusinessError(
 		await call("layer.set", { scope: "session", key: SESSION_A, planId: state.planB.id, overrides: { skills: { disabled: ["qa-layer-skill"] } } }),
@@ -2636,7 +2636,7 @@ async function checkPromptAppendScope(ctx) {
 }
 
 // ---------------------------------------------------------------------------
-// 检查 14：多会话并发快速切换互不串扰（需求书 §7 第 10 条）
+// 检查 14：多会话并发快速切换互不串扰（验收手册 §1-10）
 // ---------------------------------------------------------------------------
 
 async function checkSessionIsolation(ctx) {
@@ -2647,7 +2647,7 @@ async function checkSessionIsolation(ctx) {
 	const write = (sessionId, planId) => call("session.set", { sessionId, planId });
 
 	// 10 次快速切换：每轮 A/B 并发各写一次、轮间串行，最后一轮决定各自最终值。
-	// 验证按 sessionId 分文件写入、跨会话并发不串扰（§7 第 10 条）。
+	// 验证按 sessionId 分文件写入、跨会话并发不串扰（§1-10）。
 	for (let round = 0; round < 5; round += 1) {
 		const even = round % 2 === 0;
 		const responses = await Promise.all([
@@ -2968,7 +2968,7 @@ async function checkRequestValidation(ctx) {
 }
 
 // ---------------------------------------------------------------------------
-// 检查 17：非法配置加载期报错（需求书 §7 第 7 条）
+// 检查 17：非法配置加载期报错（验收手册 §1-7）
 // ---------------------------------------------------------------------------
 
 async function checkInvalidConfig(ctx) {

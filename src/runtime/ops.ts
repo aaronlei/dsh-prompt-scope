@@ -406,7 +406,7 @@ export function registerRuntimeOps(registry: OpRegistry, deps: RuntimeOpDeps): v
 	registry.register("session.reset", (args) => {
 		assertWritable();
 		const sessionId = readSessionId(args);
-		// 冻结不可逆：允许重置等于允许绕过冻结，原则失效（见需求 §2.5）。
+		// 冻结不可逆：允许重置等于允许绕过冻结，原则失效（见需求书 FR-15）。
 		if (runtime.isFrozen(sessionId)) {
 			throw new OpError("locked", "本会话已开始对话，配置已锁定，不能恢复默认。如需不同配置，请新建会话。");
 		}

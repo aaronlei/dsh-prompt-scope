@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 /**
  * 真实装配级验收：在隔离 profile 里注入两个夹具（伪 MCP + 探针），
- * 让宿主真实创建两个 Agent，断言 `docs/requirements.md` 第 7 节
- * 第 3/4/5/6 条的装配结果（提示词注入、技能过滤、MCP 过滤、多会话隔离）。
+ * 让宿主真实创建两个 Agent，断言 `docs/acceptance.md` §1 第 3/4/5/6 条的装配结果
+ * （提示词注入、技能过滤、MCP 过滤、多会话隔离）。
  *
  * 与 run.mjs 的区别：run.mjs 覆盖安装/路由/CRUD/门禁等 API 层验收；
  * 本脚本覆盖「模型实际收到的装配结果」。

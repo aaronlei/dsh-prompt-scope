@@ -1,14 +1,63 @@
-# 真机验收
+# 验收手册
 
-> 对应需求：`docs/requirements.md` §7「验收标准（必须逐条真机通过）」与 §10「通用工程底线」。
+> 对应需求：`docs/requirements.md`（产品行为与验收依据）。实现契约：`docs/design.md`。
+> DSH 机制与编号依据：`docs/development-guide.md`。
 > 目标宿主：DeepSeek Harness **0.2.3-alpha.3 ~ 0.3.x**（安装版 `dsh`，web profile，Node ≥ 22）。
 > 脚本：`scripts/acceptance/run.mjs`（机制层 `scripts/acceptance/harness.mjs`）。
 
-**最近一次全量回归（2026-12-12，dsh 0.3.0-alpha.1，版本声明适配 0.3.0 后）：
-`node scripts/acceptance/run.mjs --fresh`
-→ `PASS 43 / FAIL 0 / SKIP 2`（SKIP：`--with-assembly` 装配专项与 `--cleanup`）。**
+**最近一次全量回归（2026-12-12，插件 0.3.0，dsh 0.3.0-alpha.1）：
+`node scripts/acceptance/run.mjs --fresh --with-assembly --cleanup`
+→ `PASS 46 / FAIL 0 / SKIP 0`。**
 
-## 1. 安全边界（先读）
+本文是**唯一验收手册**：验收标准、自动化检查项、手动步骤、历史执行记录、发布前检查与已知限制都在这里。
+历史记录来自原待办文档，保留原始数字与命令口径。
+
+## 1. 验收标准
+
+> 逐条可验证。每条标注对应的自动化检查 id（§5）与手动步骤（§6）；状态以最近一次全量回归为准。
+
+| # | 验收标准 | 自动化 | 手动 | 状态（2026-12-12） |
+|---|---|---|---|---|
+| 1 | `dsh plugin --profile web add <包名>` 安装、重启，插件卡片与输入框按钮出现 | `plugin-add`、`boot`、`ping`、`client-bundle`（模块图含本插件并注入 locale） | 打开 `--serve` 打印的 URL：左侧栏「提示词与能力作用域」打开管理界面（左侧「内容 / 分发 / 维护」分组导航，八个页面），输入框工具栏按钮打开右侧会话抽屉 | 自动化 PASS；UI 视觉手动待做 |
+| 2 | `--dump-config` 只多出本插件一行，无覆盖、无警告 | `dump-baseline` + `dump-delta` | — | PASS |
+| 3 | 新会话选能力方案 → 系统提示词含能力方案提示词，另一会话不含 | `real-assembly` + `assembly-check`（真实 `assemble` 两会话对比）、`real-session-api`、`layer-scope`、`preview-modes`、`pending-selection` | 真实模型请求下再核对 `system/message` 日志（§6.2） | PASS（装配级）；含模型请求的端到端手动 |
+| 4 | 会话 A 禁用技能 → `skill` 目录无 X、调用被拒；B 不受影响 | `real-assembly` + `assembly-check`（A/B `modelInvocable/userInvocable`、`catalog.skills.enabled`）、`catalog` | UI 面板勾选后跑一次真实 `skill` 调用（§6.3） | PASS（装配级）；UI 手动待做 |
+| 5 | 关闭 MCP server → 工具 schema / system prompt 无其内容，其他会话正常 | `real-assembly` + `assembly-check`（伪 MCP 插件模拟官方段名/工具名，四种配置视图 + `catalog.mcp`）、`catalog`、`mcp-all-off`（全部停用写成显式 `mode='only'` + 空 `servers` 名单） | 真实 MCP server 进程连接与 UI 勾选（§6.4） | PASS（过滤机制）；真实 MCP server 进程连接手动 |
+| 6 | 预览段落与真实装配一致（来源、顺序） | `real-session-api` + `assembly-check`（`preview.prompt({sessionId})` 的段落集合/顺序/文本与真实 `assemble` 比对）、`preview-guard`、`preview-modes` | 与 session 日志人工抽查（§6.5） | PASS（装配比对）；日志抽查手动 |
+| 7 | 非法配置（`storageDir` 相对路径）→ 加载期报错，不静默 | `invalid-config` | — | PASS（口径见 `design.md` §10 第 1 条） |
+| 8 | 卸载 → 监听器/路由/scope 全部释放、DSH 正常启动、数据保留 | `uninstall` + `no-residual` | 进程内证据：`--serve` 后热卸载观察（宿主不提供 CLI 热卸载，§6.6） | PASS（重启级验证） |
+| 9 | 全程无 `/root`、无开发机绝对路径、无 `~/.agents` 写入 | `published-paths` + `isolation` | — | PASS |
+| 10 | 多会话并发修改互不串扰（10 次快速切换压测） | `session-isolation` | — | PASS |
+| 11 | 与官方 Agent 预设共存 | `real-assembly`、`layer-scope`、`session-isolation` | 切换 blank 会话的官方预设后核对本插件注册仍有效 | PASS（装配级）；官方预设切换 UI 手动 |
+| 12 | 未冻结会话保存/恢复能力后 `/` 菜单立即刷新 | `real-session-api`（`agent-preset/selected` 通知） | 浏览器里打开 `/` 菜单核对 | PASS（通知自动化）；菜单视觉手动 |
+| 13 | 技能来源设置 | `settings-sources`、`catalog` | 来源页点开浮层核对技能与真实路径 | PASS（API 级）；UI 手动 |
+| 14 | MCP 模式切换保存生效 | `mcp-all-off`、`catalog.mcp` | 会话面板切到「仅启用勾选」并清空名单后核对；切回「全部启用」后新接入的 server 默认可用 | PASS（API 级）；UI 手动 |
+| 15 | 技能来源与分组（解析根、真实路径、分组顺序） | `catalog`（中性根、path 存在）、`test/skill-groups.test.mjs` | 配置页/会话面板分组与来源页对照 | PASS |
+| 16 | 插件工具（按插件归并、按组排除与启停） | `test/plugin-tools.test.mjs`、`test/plugin-groups.test.mjs`、`test/tool-view.test.mjs`；真机 `plugin-tools` | 「插件工具」页核对归属与工具小组；排除某组后确认工具不再出现在模型工具清单、调用被拒；会话面板取消某组只影响本会话 | 单测 PASS；真机 API 级 PASS；UI 手动待做 |
+| 17 | 项目 `.mcp.json` 发现、启动与连接（含冻结恢复与子代理继承） | `test/project-mcp.test.mjs`（解析/映射/不支持项）、`test/project-mcp-runtime.test.mjs`（工作区启动/默认连接、继承会话只连、显式方案合并开关、hash 失效、冲突、保存后对账、重试不写层、预览临时连接与排除、冻结恢复、子代理继承）、`test/runtime-ops.test.mjs`、`test/session-draft.test.mjs`、`test/session-freeze.test.mjs`、`test/store.test.mjs`；真机 `project-mcp`、`project-mcp-freeze` | 管理页打开开关；工作区层勾选启动与连接，确认继承会话自动挂上；只启动未连接时确认新会话可保存连接；取消启动后确认断开且保存连接也不挂载；修改 `.mcp.json` 后确认状态失效；冻结后确认开关不可用，重新接管按冻结状态恢复；显式方案会话勾选后未保存时配置不变、保存后才连接；勾上后预览能看到 `mcp:<server>` 段且说明临时连接（§6.7） | 单测 PASS；真机 API 级 PASS；UI 手动待做 |
+| 18 | 工作区层结构化编辑：跟随 / 覆盖 / 恢复跟随三态正确 | `workspace-layer`、`test/merge.test.mjs`、`test/store.test.mjs` | 作用域页切换三态并保存，核对层文件字段 | PASS（API 级）；UI 手动待做 |
+| 19 | 工作区层预览：项目链指令、项目级技能与项目 `.mcp.json` 按该 cwd 解析；提示词预览标注「只含本插件贡献的段」；方案编辑器没有解析目录输入 | `layer-preview`、`plan-editor-cleanup`、`test/layer-preview-ops.test.mjs` | 工作区层编辑面板点「预览」核对 | PASS（API 级）；UI 手动待做 |
+| 20 | 非会话层 `layer.set` 带 `promptAppend` 返回 `bad-request`；已冻结会话不随工作区层变更漂移 | `prompt-append-scope`、`workspace-layer`、`test/session-freeze.test.mjs` | — | PASS |
+| 21 | 冻结前后生命周期：第一条消息后配置只读、`locked`、快照不漂移、接管即建档、指标只显示已接管、异常下沉、入口唯一、迁移幂等 | `workspace-layer`、`project-mcp-freeze`、`overview`、`test/session-freeze.test.mjs`、`test/schema`/`data-schema` | §6.8 冻结专项手动核对 | PASS（API 级）；UI 锁定态手动待做 |
+
+### 1.1 冻结专项验收（FR-15）
+
+逐条可验证，自动化覆盖见括号：
+
+1. 新建会话、未发消息时改任意配置项均成功；发出第一条消息后所有配置项（含项目 MCP 的连接/断开）
+   变为只读，`session.set` / `session.reset` / `mcp.discovery.retry` 返回 `locked`
+   （`workspace-layer`、`project-mcp-freeze`）。
+2. 会话冻结后 `session.reset` 被拒绝；未冻结会话可正常重置（`test/session-freeze.test.mjs`）。
+3. 会话建档后，修改工作区或全局层的能力方案，该会话的系统提示词不变（`workspace-layer`）。
+4. 任意被接管的会话都有对应会话层文件；建档失败时列表保留虚线行并标「未保存配置」（`overview`）。
+5. 侧栏指标不出现「运行中会话」；「已接管」正常显示（`overview`）。
+6. 接管失败的会话在其列表行显示告警，侧栏指标无该项（`overview` + UI 手动）。
+7. 「作用域 → 工作区」提供「新建作用域层」入口；全局层由页面中间的「+」创建；两处都没有
+   `session` 作用域选项或「已知会话」选择器（`layer-scope` + UI 手动）。
+8. 插件启动时对历史会话层完成一次性物化；重复启动不重复处理；方案缺失时记录告警且不影响加载
+   （`data-schema`、`test/store.test.mjs` 迁移用例）。
+
+## 2. 安全边界（先读）
 
 验收脚本与手动步骤**共用**以下约束，任何一项都不允许突破：
 
@@ -22,7 +71,7 @@
 | 不修改宿主源码 | 全程只调用公开 CLI 与 HTTP API；不降低、不跳过认证门禁 |
 | 可清理 | profile 目录可 `--cleanup` / `--cleanup-only` 删除；临时目录失败时保留、成功时清理 |
 
-## 2. 认证机制结论（脚本如何拿到合法 cookie）
+## 3. 认证机制（脚本如何拿到合法 cookie）
 
 源码依据：`<dsh 源码>/packages/bundle/web-app/src/index.ts`、
 `<dsh 源码>/apps/cli/src/bin.ts`、`<dsh 源码>/packages/client/connection/src/browser-auth.ts`、
@@ -53,7 +102,7 @@
 | `POST /api/prompt-scope`（`Host: evil.example`） | `403`（文本 `forbidden`） |
 | 卸载插件后访问 `/api/prompt-scope` | `404`（文本 `not found`） |
 
-## 3. 用法
+## 4. 用法
 
 ```sh
 pnpm run build                        # 必须先构建 lib/index.js 与 lib/client.js
@@ -87,7 +136,7 @@ node scripts/acceptance/assembly-check.mjs   # 单独跑装配专项（18 项断
 失败时日志保留在 `/tmp/dsh-prompt-scope-accept-*`（`report.json`、`dump-baseline.yml`、
 `dump-installed.yml`、`server-boot.log`、`server-final.log`、`invalid-config.log`、`probe-result.json`）。
 
-### 3.1 真实装配夹具（`scripts/acceptance/fixtures/`）
+### 4.1 真实装配夹具（`scripts/acceptance/fixtures/`）
 
 脚本在 `boot` 阶段生成 `overlay-fixtures.yml`，用 `--patch` 在**运行时**插入两行（不写入 profile、
 不持久化，卸载/重启即消失）：
@@ -116,72 +165,69 @@ node scripts/acceptance/assembly-check.mjs   # 单独跑装配专项（18 项断
 
 夹具行只用于验收：如果要在浏览器里手动检查 MCP/技能面板，用 `--serve` 启动即可（脚本同样注入夹具）。
 
-## 4. 检查项
+### 4.2 夹具与探针约束（改验收脚本前必读）
 
-| id | 断言 | 需求条目 |
+1. **夹具行注入**：`--patch` 里的 `- insert:` 行 `name` 可用绝对路径，Loader 会规范化为 `file://` URL；
+   但 `client-modules` 按「最近祖先 package.json」识别 client 包，夹具放在本插件仓库内必须自带
+   最小 `fixtures/package.json`，否则会与 `dsh-prompt-scope` 的 client 行冲突（启动失败：
+   resolves from multiple active Loader sources）。
+2. **探针直接写会话层文件后必须 `ctx.emit("tools/change")`**，让 agent scope 的 `tools.restrict` 重算，
+   否则工具视图仍是旧快照；`agent/created` 监听器绑定完成后需留出余量（探针为 300ms）。探针写入的
+   会话层应带占位 `snapshot`：未冻结时装配按三层实时合并，冻结时用它定型；缺快照的层会被当作
+   待迁移数据处理。
+3. **探针会创建真实 Agent**，会话日志默认写 `$DSH_HOME/sessions/<projectKey(cwd)>/`。验收必须同时用
+   `--patch` 把 `session-persistence-jsonl.root` 覆盖到临时目录（`writeStorageOverlay(..., { sessionsDir })`），
+   否则会污染用户会话目录；`isolation` 检查按 `projectKey(probe.workDir)` 精确断言用户目录没有该目录、
+   临时会话根目录里有它。
+4. **`assembly-check.mjs` 的 `addPlugin` 必须 `await`**：pnpm 安装是异步的，未等待时 `startWeb` 可能在
+   profile 写入 bundle 前读取清单，导致插件不在组合树、探针拿不到 `prompt-scope:profile` 段（偶发 FAIL）。
+
+## 5. 自动化检查项
+
+> 「验收标准」列指向 §1 的条目号（`§1-N`）或需求 FR/设计章节；检查项 id 用于 `--only` 过滤。
+
+| id | 断言 | 验收标准 |
 |---|---|---|
-| `preflight` | `dsh --version` 为 0.2.x / 0.3.x、构建产物存在、包名正确、用户数据/`~/.agents`/web profile 快照 | §9、§10 |
-| `profile` | 临时 profile 创建（缺失时）或复用（存在时），边界检查 | §7-1 |
-| `dump-baseline` | 先卸载后 `--dump-config`：无本插件行、stderr 无警告 | §7-2 |
-| `plugin-add` | `dsh plugin --profile pscope-qa add <项目根>` 退出 0；依赖为 `link:`；bundle 进 `dsh.profile.bundles` | §7-1 |
-| `dump-delta` | 安装后 `--dump-config` 与基线 diff **恰好 3 行**（层注释 + `- id: prompt-scope` + `name: dsh-prompt-scope`），无删除行、无警告 | §7-2 |
-| `boot` | `--no-open --port 0` 打印就绪 URL，回环、非保留端口 | §7-1 |
-| `auth` | `GET /?token=` → 303 + `dsh-auth-*` cookie、`HttpOnly`、`SameSite=Strict` | §7-1 |
-| `gate` | 无 cookie=401、伪造 Host=403 | §四 FR-10 |
-| `ping` | `ok/plugin/version/dataDir/locked/ops`；`dataDir` 必须是临时目录；`version` 与 package.json 同步 | §7-7、§10 |
-| `real-assembly` | 夹具探针：真实 `systemPrompt.assemble` 含 `prompt-scope:profile` 且变量/追加文本渲染；会话 B 该段为空；技能 A `modelInvocable/userInvocable=false`、B 为 true；子 Agent（`origin=subagent`）继承父会话的提示词、技能 mask 与持久化 session 层；MCP 四种配置的 sections+tools 视图（默认全开 / server 白名单+工具级禁用 / 全关 / knownTools 空=新工具默认隐藏） | §7-3、§7-4、§7-5 |
-| `real-session-api` | 存活会话的 `session.state` 合并结果（`active` 与 `bound` 均为 `true`）、子 Agent 的 `session.state` 继承父会话层、`preview.prompt({sessionId})` 与真实装配一致（段落集合/顺序/文本）、会话 B 无泄漏、编辑预演 `{sessionId,promptId,append}`、保存前草稿预演 `{sessionId,planId,draft}`（草稿按 `withDraftConfig()` 临时装配，结果等于保存后配置且不写会话层）、`session.agents` | §7-3、§7-6 |
+| `preflight` | `dsh --version` 为 0.2.x / 0.3.x、构建产物存在、包名正确、用户数据/`~/.agents`/web profile 快照 | 需求书 §7、§8 |
+| `profile` | 临时 profile 创建（缺失时）或复用（存在时），边界检查 | §1-1 |
+| `dump-baseline` | 先卸载后 `--dump-config`：无本插件行、stderr 无警告 | §1-2 |
+| `plugin-add` | `dsh plugin --profile pscope-qa add <项目根>` 退出 0；依赖为 `link:`；bundle 进 `dsh.profile.bundles` | §1-1 |
+| `dump-delta` | 安装后 `--dump-config` 与基线 diff **恰好 3 行**（层注释 + `- id: prompt-scope` + `name: dsh-prompt-scope`），无删除行、无警告 | §1-2 |
+| `boot` | `--no-open --port 0` 打印就绪 URL，回环、非保留端口 | §1-1 |
+| `auth` | `GET /?token=` → 303 + `dsh-auth-*` cookie、`HttpOnly`、`SameSite=Strict` | §1-1 |
+| `gate` | 无 cookie=401、伪造 Host=403 | FR-10 |
+| `ping` | `ok/plugin/version/dataDir/locked/ops`；`dataDir` 必须是临时目录；`version` 与 package.json 同步 | §1-7、需求书 §8 |
+| `real-assembly` | 夹具探针：真实 `systemPrompt.assemble` 含 `prompt-scope:profile` 且变量/追加文本渲染；会话 B 该段为空；技能 A `modelInvocable/userInvocable=false`、B 为 true；子 Agent（`origin=subagent`）继承父会话的提示词、技能 mask 与持久化 session 层；MCP 四种配置的 sections+tools 视图（默认全开 / server 白名单+工具级禁用 / 全关 / knownTools 空=新工具默认隐藏） | §1-3、§1-4、§1-5 |
+| `real-session-api` | 存活会话的 `session.state` 合并结果（`active` 与 `bound` 均为 `true`）、子 Agent 的 `session.state` 继承父会话层、`preview.prompt({sessionId})` 与真实装配一致（段落集合/顺序/文本）、会话 B 无泄漏、编辑预演 `{sessionId,promptId,append}`、保存前草稿预演 `{sessionId,planId,draft}`（草稿按 `withDraftConfig()` 临时装配，结果等于保存后配置且不写会话层）、`session.agents` | §1-3、§1-6 |
 | `catalog` | `catalog.skills` 返回条目结构、`sources` 来源表（按 rank 升序、覆盖技能出现的每个来源）、显式 `cwd` 原样回显、无会话时解析根为 `$DSH_HOME`、所有带 `path` 的技能指向真实文件（含 `bundled` 等无单一目录来源）；`catalog.mcp` 返回 `servers` 数组 | FR-1/FR-2 |
 | `mcp-all-off` | 全部停用写成 `mode='only'` + 空 `servers` 名单：保存后 `session.state` 生效配置为 `only`/空名单，`catalog.mcp` 的 server/工具都显示停用，再恢复探针覆盖 | FR-2 |
 | `plugin-tools` | `catalog.plugin-tools` 来源表形状：一个插件包一张卡（`plugin.packageName` 唯一）、卡内按工具小组，`key`/`builtin`/`excluded`/`groups[].tools` 字段齐全，组名取工具名公共前缀，未匹配到已安装包的组标「运行时注册」；`settings.save` 写入 `disabledPluginToolSources` 后对应 `group.excluded=true`、会话面板不再列出该组（管理页仍列出且显示停用），`finally` 恢复原值；会话层 `overrides.pluginTools`（`mode='only'` + 指定组）使 `catalog.mcp({sessionId})` 的 `plugin:<组名>` 伪 server/工具 `enabled` 与选择一致，恢复原覆盖；来源全集含而会话视图缺失的组（未被全局排除）即「当前会话未提供」置灰的数据前提，环境默认预设覆盖全集时以说明柔性处理 | FR-12 |
-| `project-mcp` | `settings.save` 打开项目发现开关后，在探针 workDir 写 `.mcp.json`（最小 stdio MCP server + 与宿主同名的 fake + `sse` + `${...}` 项）：`mcp.discovery` 只返回发现结果（minimal 待命、fake 冲突、sse/变量不支持、`mode=inherited`），`ping` 的 op 清单里没有 `mcp.discovery.connect` / `disconnect`（启动/连接只随 `session.set` 写入）；工作区层保存 `overrides.projectMcp` 的启动+连接状态后，继承会话自动挂上 minimal，工具 `mcp__minimal__project_mcp_echo` 进入 `catalog.mcp`；会话 `session.set` 保存断开后工具消失、工作区状态不变，再保存连接可恢复；把工作区状态改为未启动后已挂载项断开，此时保存连接也不挂载；显式方案会话按草稿方案 `mcp.discovery({planId})` 预览不写层、不改变连接，`session.set` 保存「启动并连接」后挂上、保存关闭后断开；**预览提示词**：草稿勾上但未保存时 `preview.prompt({projectMcp})` 临时连上 minimal 并返回非空 `mcp:minimal` 段与说明 `note`，会话层不变、真实连接不建立；草稿关掉已挂载项时预览排除 `mcp:minimal` 段并说明「保存后会断开」，真实连接不变；改文件后 `stale=true`、启动状态失效、工具消失；探针创建的新子代理继承父会话已挂载的 minimal。检查结束删除声明、触发器并恢复会话层、工作区层与设置 | FR-7、FR-13 |
-| `project-mcp-freeze` | 检查方按运行时同形预写冻结会话层（`frozenAt` + `snapshot` + `overrides.projectMcp` 的启动/连接状态），探针按该 id 建 Agent 走真实接管：`mcp.discovery` 保留冻结时的启动/连接状态、`restore` 按它恢复 minimal 与工具；`mcp.discovery.retry` / `session.set` / `session.reset` 返回 `locked`；工作区取消启动后冻结会话仍保持已挂载；继承会话在工作区未启动时保存连接也不挂载；显式方案会话的合并开关由单测覆盖（`test/project-mcp-runtime.test.mjs`） | FR-13、冻结补充规格 |
+| `project-mcp` | `settings.save` 打开项目发现开关后，在探针 workDir 写 `.mcp.json`（最小 stdio MCP server + 与宿主同名的 fake + `sse` + `${...}` 项）：`mcp.discovery` 只返回发现结果（minimal 待命、fake 冲突、sse/变量不支持、`mode=inherited`），`ping` 的 op 清单里没有 `mcp.discovery.connect` / `disconnect`（启动/连接只随 `session.set` 写入）；工作区层保存 `overrides.projectMcp` 的启动+连接状态后，继承会话自动挂上 minimal，工具 `mcp__minimal__project_mcp_echo` 进入 `catalog.mcp`；会话 `session.set` 保存断开后工具消失、工作区状态不变，再保存连接可恢复；把工作区状态改为未启动后已挂载项断开，此时保存连接也不挂载；显式方案会话按草稿方案 `mcp.discovery({planId})` 预览不写层、不改变连接，`session.set` 保存「启动并连接」后挂上、保存关闭后断开；**预览提示词**：草稿勾上但未保存时 `preview.prompt({projectMcp})` 临时连上 minimal 并返回非空 `mcp:minimal` 段与说明 `note`，会话层不变、真实连接不建立；草稿关掉已挂载项时预览排除 `mcp:minimal` 段并说明「保存后会断开」，真实连接不变；改文件后 `stale=true`、启动状态失效、工具消失；探针创建的新子代理继承父会话已挂载的 minimal。检查结束删除声明、触发器并恢复会话层、工作区层与设置 | §1-17、FR-7、FR-13 |
+| `project-mcp-freeze` | 检查方按运行时同形预写冻结会话层（`frozenAt` + `snapshot` + `overrides.projectMcp` 的启动/连接状态），探针按该 id 建 Agent 走真实接管：`mcp.discovery` 保留冻结时的启动/连接状态、`restore` 按它恢复 minimal 与工具；`mcp.discovery.retry` / `session.set` / `session.reset` 返回 `locked`；工作区取消启动后冻结会话仍保持已挂载；继承会话在工作区未启动时保存连接也不挂载；显式方案会话的合并开关由单测覆盖（`test/project-mcp-runtime.test.mjs`） | §1-17、§1-21、FR-13、FR-15 |
 | `settings-sources` | `settings.get` 结构（`hostRoots` / `knownSources` / `sourceRoots`）；保存存在的自定义根后 `catalog.skills` 发现 `openai-custom` 技能；排除该来源后目录隐藏；相对路径返回 `bad-request`；清理设置 | FR-1、FR-11 |
-| `client-bundle` | index HTML 模块图含本插件条目（id/url/`inject`），client bundle 可 200 服务且 loader id 等于包名 | §7-1、TR-1 |
-| `overview` | 汇总接口返回 plugin/dataDir/locked/promptMode/agents/layers；`bound` 为数字且不超过 `agents.length`，每个 `agents[].bound` 为布尔 | FR-8、TR-6 |
+| `client-bundle` | index HTML 模块图含本插件条目（id/url/`inject`），client bundle 可 200 服务且 loader id 等于包名 | §1-1、`design.md` §9.1 |
+| `overview` | 汇总接口返回 plugin/dataDir/locked/promptMode/agents/layers；`bound` 为数字且不超过 `agents.length`，每个 `agents[].bound` 为布尔 | §1-21、FR-8、`design.md` §4.1 |
 | `prompt-crud` | create/get/update/duplicate/delete/软删列表/`trash.list`+`trash.restore` | FR-3 |
 | `plan-crud` | save/get/list/duplicate/delete，`promptId` 保留 | FR-4 |
 | `plan-editor-cleanup` | 能力方案编辑器已移除「项目级技能解析目录」：`plan.save` 带 `skillCwd` 返回 `bad-request`；真机加载的 client bundle 不含 `plan.skillCwd` 与对应文案；已保存方案的字段里没有技能解析目录 | FR-4 |
-| `layer-scope` | global/workspace(sha1(cwd) 前 16 位)/session 三层写入与按 cwd 解析、`layer.clear`、session 层与 workspace 层互不串扰 | FR-4、TR-6 |
-| `workspace-layer` | 工作区层三态：层不存在=跟随（`preview.prompt({scope})` 按上层合并并返回 `unsaved`）；本层覆盖只写被覆盖的块（其余字段缺席）；覆盖后未冻结会话实时生效；预写冻结层的会话只读快照、不跟随工作区后续改动且 `frozenAt` 不被清除；清空覆盖字段=恢复跟随 | FR-4、TR-6 |
-| `prompt-append-scope` | `layer.set` 对 global / workspace 层带 `promptAppend` 返回 `bad-request` 且不改动该层；会话层 `session.set` 仍可写，`session.reset` 可清 | FR-3、TR-8 |
-| `session-isolation` | 10 次并发快速切换后每个 session 读到自己的能力方案 | §7-10 |
+| `layer-scope` | global/workspace(sha1(cwd) 前 16 位)/session 三层写入与按 cwd 解析、`layer.clear`、session 层与 workspace 层互不串扰 | FR-4、`design.md` §4.1 |
+| `workspace-layer` | 工作区层三态：层不存在=跟随（`preview.prompt({scope})` 按上层合并并返回 `unsaved`）；本层覆盖只写被覆盖的块（其余字段缺席）；覆盖后未冻结会话实时生效；预写冻结层的会话只读快照、不跟随工作区后续改动且 `frozenAt` 不被清除；清空覆盖字段=恢复跟随 | §1-18、§1-21、FR-4、FR-15、`design.md` §4.1.1 |
+| `prompt-append-scope` | `layer.set` 对 global / workspace 层带 `promptAppend` 返回 `bad-request` 且不改动该层；会话层 `session.set` 仍可写，`session.reset` 可清 | §1-20、FR-8、`design.md` §5 |
+| `session-isolation` | 10 次并发快速切换后每个 session 读到自己的能力方案 | §1-10 |
 | `preview-guard` | 无存活 Agent 时 `preview.prompt` 返回 `ok:false, code:not-active`；存活但未接管时为 `not-bound`（两者不互相顶替，均不 500）；草稿预览（带 `planId`/`draft`）无 `sessionId` 时返回 `bad-request` | FR-7 |
 | `preview-modes` | `{promptId, cwd?, append?}` 档案预演：`mode:"prompt-only"`、`effective:null`、单段 `prompt-scope:profile`、变量渲染、append 拼接、order/chars/tokens；无参数/不存在/非法 slug/未运行会话的错误码 | FR-7 |
-| `layer-preview` | `preview.prompt({scope})` 层预演：已保存层 `mode:"layer"`、只含本插件贡献的段、`note`/`rendered`/`tokens` 齐全；未保存层按空层+`draft` 预演并返回 `unsaved`，预览不写层；`preview.instructions({cwd})` 按该层 cwd 解析指令链（临时 `AGENTS.md` 进入消息）、禁用名单生效、无 cwd 用中性根 | FR-7 |
+| `layer-preview` | `preview.prompt({scope})` 层预演：已保存层 `mode:"layer"`、只含本插件贡献的段、`note`/`rendered`/`tokens` 齐全；未保存层按空层+`draft` 预演并返回 `unsaved`，预览不写层；`preview.instructions({cwd})` 按该层 cwd 解析指令链（临时 `AGENTS.md` 进入消息）、禁用名单生效、无 cwd 用中性根 | §1-19、FR-7 |
 | `pending-selection` | `session.prepare` 返回 token/cwd/planId，`session.pending` 能查到该记录 | FR-5 |
-| `request-validation` | 未知 op=404、未知字段/非法 JSON 被拒 | TR-8 |
+| `request-validation` | 未知 op=404、未知字段/非法 JSON 被拒 | `design.md` §5 |
 | `data-purge` | `data.purge` 错误确认被拒；`confirm:"DELETE"` 后提示词与回收站清空 | FR-8 |
-| `invalid-config` | `storageDir` 为相对路径：加载期打印明确错误，插件不可用（不静默） | §7-7 |
-| `data-schema` | 构造旧结构数据目录并启动：启动日志出现「数据版本过旧」与 `schemaVersion` 提示；同目录中当前格式的提示词仍可读、旧结构方案不被当作有效方案（数据版本检测不误伤正常数据） | §7-7、待办 2 |
-| `uninstall` | SIGTERM 正常退出（code 0）、`dsh plugin remove` 退出 0、dump 无本插件行、数据目录保留 | §7-8 |
-| `no-residual` | 卸载后重新启动正常、`/api/prompt-scope` 不再可用（404） | §7-8 |
-| `isolation` | 用户插件数据目录、web profile、`~/.agents` 的 mtime 未变；3080 仍存活 | §7-9、§10 |
-| `published-paths` | `package.json files` 白名单内的发布物（`lib/*.js`、`cordis.patch.yml`、`README.md` 等）无 `/root`、`/home`、`/Users` | §7-9、§10 |
-| `assembly-check` | `--with-assembly` 时以子进程运行装配专项脚本，解析汇总并要求 `FAIL 0`、`PASS ≥18` | §7-3、§7-4、§7-5、§7-6 |
+| `invalid-config` | `storageDir` 为相对路径：加载期明确报错，插件不可用（不静默） | FR-8、`design.md` §10 第 1 条 |
+| `data-schema` | 构造旧结构数据目录并启动：启动日志出现「数据版本过旧」与 `schemaVersion` 提示；同目录中当前格式的提示词仍可读、旧结构方案不被当作有效方案（数据版本检测不误伤正常数据） | §1-21、FR-8、`design.md` §3 |
+| `uninstall` | SIGTERM 正常退出（code 0）、`dsh plugin remove` 退出 0、dump 无本插件行、数据目录保留 | §1-8 |
+| `no-residual` | 卸载后重新启动正常、`/api/prompt-scope` 不再可用（404） | §1-8 |
+| `isolation` | 用户插件数据目录、web profile、`~/.agents` 的 mtime 未变；3080 仍存活 | §1-9、需求书 §8 |
+| `published-paths` | `package.json files` 白名单内的发布物（`lib/*.js`、`cordis.patch.yml`、`README.md` 等）无 `/root`、`/home`、`/Users` | §1-9、需求书 §8 |
+| `assembly-check` | `--with-assembly` 时以子进程运行装配专项脚本，解析汇总并要求 `FAIL 0`、`PASS ≥18` | §1-3、§1-4、§1-5、§1-6 |
 | `cleanup` | `--cleanup` 时删除临时 profile | — |
-
-## 5. 需求 §7 验收映射
-
-| # | 验收条目 | 自动化 | 手动 | 当前状态（2026-11-25） |
-|---|---|---|---|---|
-| 1 | `dsh plugin --profile web add <包名>` 安装、重启，插件卡片与输入框按钮出现 | `plugin-add`、`boot`、`ping`、`client-bundle`（模块图含本插件并注入 locale） | 浏览器打开 `--serve` 打印的 URL：主界面左侧栏「提示词与能力作用域」（MCP连接器下方）打开完整管理界面（左侧「内容 / 分发 / 维护」分组导航，八个页面），插件卡片页只显示摘要与引导，输入框工具栏按钮可打开右侧会话抽屉 | 自动化 PASS（安装/装载/模块图）；UI 视觉手动待做 |
-| 2 | `--dump-config` 只多出本插件一行，无覆盖、无警告 | `dump-baseline` + `dump-delta` | — | PASS |
-| 3 | 新会话选能力方案 → 系统提示词含能力方案提示词，另一会话不含 | `real-assembly` + `assembly-check`（真实 `assemble` 两会话对比）、`real-session-api`、`layer-scope`、`preview-modes`、`pending-selection` | 真实模型请求下再核对 `system/message` 日志（见 §6.2） | PASS（装配级自动化）；含模型请求的端到端手动 |
-| 4 | 会话 A 禁用技能 → `skill` 目录无 X、调用被拒；B 不受影响 | `real-assembly` + `assembly-check`（A/B `modelInvocable/userInvocable`、`catalog.skills.enabled`）、`catalog` | UI 面板勾选后跑一次真实 `skill` 调用（见 §6.3） | PASS（装配级自动化）；UI 手动待做 |
-| 5 | 关闭 MCP server → 工具 schema / system prompt 无其内容，其他会话正常 | `real-assembly` + `assembly-check`（伪 MCP 插件模拟官方段名/工具名，四种配置视图 + `catalog.mcp`）、`catalog`、`mcp-all-off`（全部停用写成显式 `mode='only'` + 空 `servers` 名单） | 真实 MCP server 进程连接与 UI 勾选（见 §6.4） | PASS（过滤机制自动化）；真实 MCP server 进程连接手动 |
-| 6 | 预览段落与真实装配一致（来源、顺序） | `real-session-api` + `assembly-check`（`preview.prompt({sessionId})` 的段落集合/顺序/文本与真实 `assemble` 比对）、`preview-guard`、`preview-modes` | 与 session 日志人工抽查（见 §6.5） | PASS（装配比对自动化）；日志抽查手动 |
-| 7 | 非法配置（`storageDir` 相对路径）→ 加载期报错，不静默 | `invalid-config` | — | PASS（见 §7 宿主行为说明） |
-| 8 | 卸载 → 监听器/路由/scope 全部释放、DSH 正常启动、数据保留 | `uninstall` + `no-residual` | 完整释放的进程内证据以 `--serve` 后热卸载观察（宿主不提供 CLI 热卸载） | PASS（重启级验证） |
-| 9 | 全程无 `/root`、无开发机绝对路径、无 `~/.agents` 写入 | `published-paths` + `isolation` | — | PASS |
-| 10 | 多会话并发修改互不串扰（10 次快速切换压测） | `session-isolation` | — | PASS |
-| 11 | 与官方 Agent 预设共存 | `real-assembly`、`layer-scope`、`session-isolation` | 切换 blank 会话的官方预设后核对本插件注册仍有效 | PASS（装配级）；官方预设切换 UI 手动 |
-| 12 | 保存/恢复会话能力后 `/` 菜单立即刷新 | `real-session-api`（`agent-preset/selected` 通知） | 浏览器里打开 `/` 菜单核对 | PASS（通知自动化）；菜单视觉手动 |
-| 13 | 技能来源设置 | `settings-sources`、`catalog` | 来源页点开浮层核对技能与真实路径 | PASS（API 级）；UI 手动 |
-| 14 | MCP 模式切换保存生效 | `mcp-all-off`、`catalog.mcp` | 会话面板切到「仅启用勾选」并清空名单后核对；切回「全部启用」后新接入的 server 默认可用 | PASS（API 级）；UI 手动 |
-| 15 | 技能来源与分组（解析根、真实路径、分组顺序） | `catalog`（中性根、path 存在）、`test/skill-groups.test.mjs` | 配置页/会话面板分组与来源页对照 | PASS |
-| 16 | 插件工具（按插件归并、按组排除与启停） | `test/plugin-tools.test.mjs`、`test/plugin-groups.test.mjs`、`test/tool-view.test.mjs`；真机检查项 `plugin-tools`（来源表形状、全局排除、会话级组启停、「当前会话未提供」数据前提） | 「插件工具」页核对归属与工具小组；排除某组后确认工具不再出现在模型工具清单、调用被拒；会话面板取消某组只影响本会话 | 单测 PASS；真机 API 级 PASS；真机 UI 手动待做 |
-| 17 | 项目 `.mcp.json` 发现、启动与连接 | `test/project-mcp.test.mjs`（解析/映射/不支持项）、`test/project-mcp-runtime.test.mjs`（工作区启动/默认连接、继承会话只连、显式方案合并开关、hash 失效、冲突、保存后对账、重试不写层、预览临时连接与排除、冻结恢复、子代理继承）、`test/runtime-ops.test.mjs`（`session.set` 写 `overrides.projectMcp`、冻结守卫、op 清单）、`test/session-draft.test.mjs`（开关草稿：未保存不写层、保存才提交）、`test/session-freeze.test.mjs`（项目 MCP 判定分流）、`test/store.test.mjs`（层状态持久化与旧 trusted 忽略）；真机检查项 `project-mcp`、`project-mcp-freeze`（冻结 locked 与重新接管恢复） | 管理页打开开关；工作区层勾选启动与连接，确认继承会话自动挂上；只启动未连接时确认新会话可保存连接；取消启动后确认断开且保存连接也不挂载；修改 `.mcp.json` 后确认状态失效；冻结后确认开关不可用，重新接管按冻结状态恢复；显式方案会话确认一个「启动并连接」开关，勾选后未保存时配置不变、保存后才连接；勾上后点「预览提示词」，确认「预览提示词」里出现 `mcp:<server>` 段与内容、弹窗说明临时连接过，且保存前真实会话未挂上 | 单测 PASS；真机 API 级 PASS（`--only project-mcp` 13 / 0 / 0）；真机 UI 手动待做 |
 
 ## 6. 手动验收步骤
 
@@ -205,7 +251,7 @@ node scripts/acceptance/run.mjs --serve
 
 ### 6.3 技能过滤（#4）
 
-1. 会话 A 打开面板，禁用任一技能 X，保存。
+1. 会话 A 打开面板，禁用任一技能 X，保存（会话未冻结时）。
 2. 让模型调用 `skill` 目录：A 的目录不含 X；直接请求 X 返回结构化拒绝错误（说明本会话已禁用）。
 3. 会话 B 仍可看到并调用 X。
 
@@ -221,7 +267,7 @@ node scripts/acceptance/run.mjs --serve
 ### 6.5 预览一致性（#6）
 
 同时打开会话日志与「预览提示词」面板，逐段核对 `name` / `order` / `source` / 文本；
-差异即为不符合（预览必须来自当前草稿按真实 `assemble` 路径的装配结果，见 `docs/design.md` §4.5）。
+差异即为不符合（预览必须来自当前草稿按真实 `assemble` 路径的装配结果，见 `docs/design.md` §4.2 与 §5）。
 
 ### 6.6 卸载的手动补充（#8）
 
@@ -246,7 +292,7 @@ node scripts/acceptance/run.mjs --serve
 6. 修改 `.mcp.json` 内容后，工作区层与会话面板提示状态失效（stale），工具从会话消失；
    需要到工作区层重新勾选启动/连接。管理页「MCP」不再有自动连接项目列表。
 7. 同一目录**自己显式选能力方案**的会话不继承工作区：会话面板的项目 MCP 只有一个
-    「启动并连接」勾选；勾选后未保存时配置不变、不启动项目命令，保存后打开即连接、关闭即停止并断开。
+   「启动并连接」勾选；勾选后未保存时配置不变、不启动项目命令，保存后打开即连接、关闭即停止并断开。
    能力方案的 MCP 名单不影响项目 server。
 8. 勾上「启动并连接」但**先不保存**，点「预览提示词」：段落表里应出现 `mcp:<server>` 段并带上
    server 的 instructions 正文，弹窗顶部说明「为展示 MCP 段，预览临时连接了……（装配结束已断开，
@@ -257,58 +303,52 @@ node scripts/acceptance/run.mjs --serve
    已按「会话层先存在、Agent 后接管」覆盖该步，手动只需核对界面上的禁用态。
 10. 子代理继承父会话已挂载的项目 MCP（同一套 server 配置在子 Agent scope 重放）。
 
-## 7. 宿主机制结论（实现验收时的依据）
+### 6.8 冻结与生命周期（#21）
 
-1. **非法插件配置不会终止宿主进程**：插件 `apply` 抛错时，Loader 打印
-   `dsh: warning: N entry did not activate` 与插件错误堆栈，其余行继续挂载，web 仍启动。
-   所以 §7-7 的验收口径是「加载期明确报错 + 该插件路由不可用（不静默运行）」，
-   而不是「进程退出」。脚本同时断言错误文本与 `ping` 不可用。
-2. **`--from-default-profile` 是替换语义**：它会用 shipped 模板重建同名 profile（staging + rename，
-   旧目录被删除）。脚本只在 profile 缺失或 `--fresh` 时调用，复用场景绝不调用。
-3. **link 安装离线可用**：profile 初始化写入 `autoInstallPeers: false`，
-   `dsh plugin --profile <p> add <本机目录>` 生成 `link:` 依赖并把 bundle 追加进
-   `dsh.profile.bundles`，无需访问 registry。重复 add 幂等；`remove` 在项目无任何依赖时
-   会报 `ERR_PNPM_CANNOT_REMOVE_MISSING_DEPS`，脚本先读 manifest 判断。
-4. **dump 对比基线**：同一 profile 先卸载取基线、再安装取对比，diff 必须恰好 3 行；
-   不依赖“另建一个干净 profile”，因此可重复执行。
-5. **路由优先级**：`webServer` 按 exact → 最长 prefix → fallback 匹配；插件用
-   `connection.fetch.register('/api/prompt-scope')` 挂在共享 `/api` 通道下，门禁由该通道承担。
-6. **就绪信号**：`dsh web:` URL 行在 Loader settle 后打印，作为脚本的就绪判据；
-   等待期间同时监听子进程退出。
-7. **端口**：`--port 0` 由 OS 分配；脚本遇到 3080/3199/8080 会重试，避免与用户主实例或
-   其它 QA 实例冲突。
-8. **会话创建**：探针夹具在宿主进程内直接 `ctx.agents.create()` 创建真实 Agent（不发模型请求），
-   因此提示词注入、技能/MCP 实例级过滤、预览一致性都能自动断言；含模型请求的端到端核对仍需手动（§6）。
-9. **`preview.prompt` 四种模式**：`{promptId, cwd?, append?}` 是档案预演（不需要活跃 Agent，
-   返回 `mode:"prompt-only"`、`effective:null`，可自动验收）；`{sessionId}` 与
-   `{sessionId, promptId?, append?}` 依赖**已接管**的会话：未运行返回 `code:"not-active"`，运行中但本插件
-   尚未接管返回 `code:"not-bound"`（真实装配必须包含本插件贡献，见 `docs/design.md` §4.1）；
-    `{sessionId, planId?, draft?}` 是保存前草稿预演（`withDraftConfig()` 临时按草稿装配，不写会话层）。
-10. **Client 模块图**：index HTML 内嵌 `{"id":"<包名>","url":"plugins/??<包名>/client.js&rev=<hash>","inject":[...]}`；
-   URL 必须连同 `&rev=` 一起请求（rev 随构建/HMR 变化，stale rev 返回 404），脚本取图后立即请求并在 404 时重取一次。
-11. **夹具行注入**：`--patch` 里的 `- insert:` 行 `name` 可用绝对路径，Loader 会规范化为 `file://` URL；
-    但 `client-modules` 按“最近祖先 package.json”识别 client 包，夹具放在本插件仓库内必须自带
-    最小 `fixtures/package.json`，否则会与 `dsh-prompt-scope` 的 client 行冲突（启动失败：resolves from
-    multiple active Loader sources）。
-12. **探针直接写会话层文件**后，必须 `ctx.emit("tools/change")` 让 agent scope 的 restrict 重算，
-    否则工具视图仍是旧快照；`agent/created` 监听器绑定完成后需留出余量（探针为 300ms）。
-    探针写入的会话层应带 `snapshot`（占位）：未冻结时装配按三层实时合并，冻结时用它定型；
-    缺快照的层会被当作待迁移数据处理。
-13. **探针会创建真实 Agent**，会话日志默认写 `$DSH_HOME/sessions/<projectKey(cwd)>/`。验收必须同时用
-    `--patch` 覆盖 `session-persistence-jsonl.root` 到临时目录（`writeStorageOverlay(..., { sessionsDir })`），
-    否则会污染用户会话目录；`isolation` 检查按 `projectKey(probe.workDir)` 精确断言用户目录没有该目录、
-    临时会话根目录里有该目录。
-14. **`assembly-check.mjs` 的 `addPlugin` 必须 `await`**：pnpm 安装是异步的，未等待时 `startWeb` 可能在
-    profile 写入 bundle 前读取清单，导致插件不在组合树、探针拿不到 `prompt-scope:profile` 段（偶发 FAIL）。
-15. **配置冻结**：会话发出第一条消息后 `frozenAt` 写入会话层，此后 `session.set`、`session.reset`
-    与 `mcp.discovery.retry` 均返回 `code:"locked"`。验收须覆盖两个方向：
-    冻结前可正常写入；冻结后被拒绝。
-    不要用「新建后立即写」来验收保存路径——那只能证明未冻结分支可用。
-16. **历史会话**：`agent/pre-step` 只在有新消息时触发，覆盖不到插件上线前就聊过很多轮的历史会话。
-    接管时另有补判（比对会话事件流里的 `user/message`），启动迁移也会据存档补写 `frozenAt`。
-    验收历史会话时**不要先发消息**：打开即应为锁定态，否则说明补判失效。
+1. 新建会话但**不发消息**：会话抽屉可自由改技能/MCP/方案/追加文本，保存后可再次修改。
+2. 发送第一条消息后：抽屉顶部出现「本会话已开始，配置已锁定」，所有编辑控件置灰；
+   `session.set` / `session.reset` / `mcp.discovery.retry` 直接调用均返回 `locked`。
+3. 修改工作区层或全局层的能力方案：已冻结会话的 `preview.prompt({sessionId})` 与真实装配不变；
+   未冻结会话跟随变化。
+4. 作用域「会话」页签：每个已接管会话都有层文件；已删除会话的遗留层归入「已删除的会话」分组，
+   可逐条/批量清理（进回收站）。
+5. 侧栏指标只显示配置层 / 已接管 / 待清理；不出现「运行中会话」。
+6. 制造「运行中但未接管」超过 3 秒（如热重载后先不触发补绑）：该会话行显示警示徽标；
+   侧栏指标不出现该项。
+7. 作用域页只在工作区页签有「新增作用域层」；全局层只有页面中间的「+」；两处都没有
+   `session` 作用域选项或「已知会话」选择器。
+8. 重启插件后历史会话层（只有 `planId` 的旧格式）被物化为快照；再次重启不重复处理；
+   引用方案已删除时日志告警但不阻断加载。
+9. 不要用「新建会话后立即写」来验收保存路径——那只证明未冻结分支可用。保存路径必须分别覆盖
+   冻结前（写成功）与冻结后（`locked`）两个方向。
+10. 验收历史会话（插件上线前已聊过很多轮）时**不要先发消息**：打开即应为锁定态，否则说明
+    `agent/pre-step` 之外的补判失效（接管时比对事件流的 `user/message`）。
 
-## 8. 已知限制与待办
+## 7. 回归记录
+
+> 数字来自原待办与验收文档，保留原始命令口径；`PASS/FAIL/SKIP` 以对应命令的输出为准。
+
+| 日期 | 宿主版本 | 命令 | 结果 | 说明 |
+|---|---|---|---|---|
+| 2026-12-10 | 0.2.3-alpha.4 | `node scripts/acceptance/run.mjs --profile pscope-verify --fresh --with-assembly --cleanup` | PASS 40 / FAIL 0 / SKIP 0 | 0.2.3 收尾：`mcp-all-off` 标题修正、新增 `plugin-tools` 真机检查 |
+| 2026-12-11 | 0.2.3 系列安装版 | `node scripts/acceptance/run.mjs --with-assembly --cleanup` | PASS 46 / FAIL 0 / SKIP 0 | 新增 5 个检查项（`workspace-layer` / `layer-preview` / `project-mcp-freeze` / `plan-editor-cleanup` / `prompt-append-scope`） |
+| 2026-12-12 | 0.3.0-alpha.1 | `node scripts/acceptance/run.mjs --fresh` | PASS 43 / FAIL 0 / SKIP 2 | 版本声明适配 0.3.0 后；SKIP 为未带 `--with-assembly` 与 `--cleanup` |
+| 2026-12-12 | 0.3.0-alpha.1 | `node scripts/acceptance/run.mjs --fresh --with-assembly --cleanup` | PASS 46 / FAIL 0 / SKIP 0 | 0.3.0 发布前全量回归：含 `c4ba378` 指令来源排除；装配专项与 cleanup 均执行 |
+
+## 8. 发布前检查
+
+发布 npm 包前逐项确认：
+
+1. `pnpm run typecheck`、`pnpm test`、`pnpm run test:client`、`pnpm run build` 全部通过。
+2. 全量真机验收通过：`node scripts/acceptance/run.mjs --fresh --with-assembly --cleanup`
+   （应无 SKIP，FAIL 0）。
+3. `pnpm pack` 后在**隔离 profile** 安装 tarball（不走 link），启动、管理页八个页面、会话抽屉、
+   预览与开关可用；卸载后无残留、数据目录保留。这是发布前唯一未自动化覆盖的路径。
+4. `package.json` 的 `files` 白名单与 `published-paths` 检查一致：发布物无 `/root`、`/home`、`/Users`。
+5. README 的版本与兼容说明（`engines.dsh`、验收基线）同步；CHANGELOG 覆盖本轮行为变化与兼容性影响。
+6. 确认 `cordis.patch.yml` 只 insert 本插件一行。
+
+## 9. 已知限制与未覆盖
 
 1. **真实模型请求与 UI 视觉仍为手动**（§6）：脚本用探针创建真实 Agent 验证装配与过滤，但不发起
    模型请求，因此 `system/message` 的端到端核对、`skill` 工具真实调用被拒、浏览器里的管理页/会话抽屉
@@ -318,13 +358,16 @@ node scripts/acceptance/run.mjs --serve
    连接/进程生命周期与 UI 勾选需手动（§6.4）。项目 `.mcp.json` 的 `project-mcp` 检查使用真实的
    最小 stdio MCP server（`fixtures/minimal-mcp.mjs`）覆盖了 mcp-client 的 spawn/initialize/
    tools/list 链路，但不覆盖官方连接器的 OAuth/凭据与 HTTP 认证。
-3. 两条命令的分工与顺序：`run.mjs`（`pnpm run accept`）覆盖安装/启动/门禁/API/CRUD/卸载/隔离 +
+3. **两条命令的分工与顺序**：`run.mjs`（`pnpm run accept`）覆盖安装/启动/门禁/API/CRUD/卸载/隔离 +
    内置真实装配检查；`assembly-check.mjs` 是可单跑的装配专项（18 项断言）。全量一次跑完用
    `pnpm run accept --with-assembly`；定位装配问题时可只跑 `node scripts/acceptance/assembly-check.mjs`。
-4. 未覆盖（建议后续补）：`locked=true` 只读模式、`engines.dsh` 版本不满足时的加载拒绝、Windows/macOS。
-5. `--serve` 模式下用 Ctrl-C 结束时，实例退出码可能是 130（SIGINT 属正常中断），脚本仍以 0 退出。
+4. **未覆盖（建议后续补）**：`locked=true` 只读模式、`engines.dsh` 版本不满足时的加载拒绝、
+   Windows/macOS；FR-9 的 `pscope_*` 模型工具当前未实现（`exposeTools` 为保留占位）。
+5. **旧数据策略**：非会话层 `promptAppend` 按非法忽略、启动不改写磁盘（开发阶段有意不迁移）；
+   更早的 `presets/` 目录等旧结构只告警、不自动迁移。
+6. `--serve` 模式下用 Ctrl-C 结束时，实例退出码可能是 130（SIGINT 属正常中断），脚本仍以 0 退出。
 
-## 9. 清理
+## 10. 清理
 
 ```sh
 node scripts/acceptance/run.mjs --cleanup-only            # 删除默认临时 profile（pscope-qa）
@@ -336,7 +379,7 @@ rm -rf /tmp/dsh-prompt-scope-accept-*                     # 失败时保留的 a
 清理只删除 `$DSH_HOME/profiles/<临时 profile>`（脚本会校验路径确实是该目录），
 不会触碰 `web` 等 shipped profile，也不会删除用户插件数据目录。
 
-## 技能来源与补充发现验证
+## 11. 技能来源与补充发现验证
 
 默认与 DSH 完全一致：DSH 能读到的技能（global、Agent 预设层的 `customSkillDirs`、内置 `bundled`）
 都能在面板列出、都能按会话开关；插件只补充 DSH 没有的两类根——cwd 向上逐层 `.agents/skills`
@@ -350,4 +393,5 @@ rm -rf /tmp/dsh-prompt-scope-accept-*                     # 失败时保留的 a
 | API 级 | `catalog.skills` 返回 `openai-project` / `openai-custom` 来源技能；`sources` 来源表按 rank 升序覆盖全部出现来源；显式 `cwd` 原样回显；无会话时解析根为 `$DSH_HOME`；带 `path` 的技能指向真实文件；`enabled` 随会话层变化，`session.set` / `session.reset` 后目录缓存刷新（provider `invalidate()`） |
 | 手动 | 在 `~/.agents/skills` 放一个技能后重启实例：「技能来源」页 `user-agents` 卡片高亮并可点开浮层看到该技能与真实路径；会话面板可勾选/取消，禁用后下一轮模型技能目录不再包含它 |
 
-同名技能按 registry 的分层与 rank 裁决（近层赢；同层 rank 小者赢），来源标签以胜出者为准。
+同名技能按 registry 的分层与 rank 裁决（近层赢；同层 rank 小者胜），来源标签以胜出者为准。
+完整来源表与编号纪律见 `docs/development-guide.md` §2.4 与 §3.2。

@@ -28,7 +28,7 @@ import { resolveAgentsHome, resolveDshHome } from "@deepseek-ai/dsh-home-paths";
 import type { InstructionSourceInfo } from "../client/types.ts";
 
 /**
- * 读取序号（1 起的连续整数，与 `docs/alignment-plan.md` §2.2 的「顺序」一致）。
+ * 读取序号（1 起的连续整数，与 `docs/development-guide.md` §3.1 的「读取序号」一致）。
  *
  * 不是 rank、不是顺序值：见本模块开头的说明。
  */

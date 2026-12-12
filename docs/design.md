@@ -1,8 +1,10 @@
 # 实现设计（契约文档）
 
-> 本文是 `docs/requirements.md` 的落地契约：数据模型、作用域合并、Host scoped 机制、
-> HTTP API、Client 插槽与文件分工。实现以本文为准；与需求书冲突时以需求书的原则为准并在 PR 中说明。
+> 本文是本插件唯一的实现契约：数据模型、作用域合并、Host scoped 机制、HTTP API、Client 插槽、
+> 工程契约与宿主机制依据。实现以本文为准；`docs/requirements.md` 只定义产品行为，
+> 两者冲突时以需求书的原则为准并在 PR 中指出实现偏差。
 > 目标运行时：DSH **>=0.2.3-alpha.3 <0.4.0**（验收基线 0.3.0-alpha.1 安装版）web profile，Node ≥ 22。
+> DSH 编号表、可见范围与撤回语义见 `docs/development-guide.md`，本文不复述。
 
 ## 0. 术语
 
@@ -19,7 +21,7 @@
 - **忙闲**（busy）：Agent 是否正在处理一轮（`agent.status === 'running'`，含等待审批与等待回答）。
   与活性、接管正交，见 §4.1。
 - **撤回**（retraction）：DSH 协议层动作——某来源以空文本重新提交同名段，使其已准入的指令作废。
-  只在实现层使用，见 `docs/system-prompt-customization.md` §4。
+  只在实现层使用，见 `docs/development-guide.md` §5。
 
 术语分层原则：**技术文档保留准确的专业术语，界面文案一律用结果导向的日常表达**。
 本插件的使用者未必了解 DSH 内部机制，界面不出现**动作类**协议词汇（准入、撤回、waterfall 等）；
@@ -501,6 +503,8 @@ MCP server 发现：从装配 sections `mcp:<server>` ∪ 当前工具名 `mcp__
 技能目录：`ctx.skills.snapshot({ cwd, scope: scopeParentOf(agent) })` 返回
 name/description/source/provider/path（父 scope 覆盖 global + 预设层，且不含本插件的 mask provider）。
 
+技能来源的完整 rank 档位与裁决顺序见 `docs/development-guide.md` §3.2；本节只描述本插件读取方式。
+
 ### 4.3 项目 `.mcp.json` 的会话级发现与挂载
 
 DSH 的 MCP 连接由 `@deepseek-ai/dsh-mcp-client` 提供：每个插件实例连接一个 server，工具以
@@ -552,7 +556,7 @@ Agent scope（`agentCtx.plugin(McpClient, config)`）上挂载，因此本插件
   已挂载的项目 server 不再被能力方案的 `mcp` 名单或会话宿主名单二次过滤。运行时按
   「已挂载的项目 server」集合分流装配段、`tools.restrict`/`guard` 与 `catalog.mcp`。
 
-**安全边界**（对应待办 11 的验收口径）：
+**安全边界**（对应 FR-13 的验收口径）：
 
 - 默认关；开关只表示「允许发现」，发现本身不执行任何命令。
 - 启动和连接都是显式动作，不存在「自动连接」这一层概念：工作区层决定启动与默认连接，
@@ -610,6 +614,32 @@ server，让它们的 MCP 段出现在预览里；只用于装配，不写层、
 - **影响范围**：工作区层页面从 `layer.list` 统计该 `cwd` 下会话层的 `frozenAt`：未冻结 N 个
   「保存后将受影响」，已冻结 M 个「已定型，不受影响」。计数只是提示，不是写入校验。
 - **不做的事**：不预演冻结快照（快照属于会话层数据）、不触发 `skills/change`、不写 `session-*`。
+
+### 4.5 指令文件的注入与排除
+
+DSH 只读它自己的指令根（见 `docs/development-guide.md` §3.1），本插件在其上做两类动作：
+**会话级减法**（按文件或来源禁用）与**追加目录注入**（`extraAgentsRoots`）。两者都在
+`agent/pre-step` 的 `enter` 决策上处理，且共用同一套发现与去重。
+
+- **发现**：宿主基线来自 `discoverBaselineInstructionFiles`（用户级 + 项目链）；本插件补充目录
+  读取各目录顶层 `AGENTS.md` / `CLAUDE.md`（不递归），已出现在宿主清单里的路径跳过。单文件上限
+  1 MiB、整帧上限 65536 字节，超限内容省略并写明。读取序号与来源标签见 `instruction-roots.ts`。
+- **减法**：会话层 `agentsMd.disabled` 按 `Instructions from: <displayPath>` 前缀把对应段从消息里
+  切掉；全局 `disabledInstructionSources` 按来源标签排除（`session-nested` 兜底不在基线清单里的
+  会话内动态补读）。全局排除优先于会话/层的逐份勾选。切分是**有损**操作：若某文件正文恰好包含
+  同前缀行会被误判段界，这是已知限制。**不改 `source` 字段**，保住宿主 baseline 对账。
+- **注入**：追加目录中当前启用且非重复的文件，按「已下发集合」规划分段：首次
+  `Instructions from:`、内容变化 `Updated instructions from:`、删除或禁用 `Instructions removed:`；
+  拼成一条 `<system-reminder>` 包裹的 durable user 消息，紧跟在宿主那条指令消息之后（没有则追加
+  到本步消息末尾）。`source.kind = 'agent-instructions'`，`changes` 记录每个分段的 action/path/scope。
+  已下发集合从 Session 事件流的 `user/message` 重放（`instructionHistory`）；宿主不提供历史读取时
+  退化为「每个会话注入一次」（运行时内存记录）。
+- **去重**：`markInstructionDuplicates()` 按解析软链后的真实路径与 trim 内容判定，靠前者赢；
+  面板清单、勾选联动与实际注入共用同一判定，合并组只显示**实际下发的那一份**（首领），其余标
+  「不单独下发」。被禁用或读不到正文的文件不参与「谁赢」判定，避免禁用首领后整组丢失。
+- **预览**：`preview.instructions` 按当前配置推算将下发的两条消息（宿主一条、本插件一条），
+  给出 `<system-reminder>` 原文、文件清单与 token 估算；不等会话先发一轮请求。
+- **不做的事**：不改写宿主已注入的历史消息、不回溯删除会话级禁用前已下发的内容、不替换宿主扫描根。
 
 ## 5. HTTP API
 
@@ -679,7 +709,8 @@ HTTP 200 承载业务错误，400=非法请求，500=内部错误。所有 op �
    来源的段从消息里裁掉（`session-nested` 覆盖不在基线清单里的动态补读路径）；全局排除优先于会话/
    层的逐份勾选，被排除文件在会话面板与层编辑器中不可勾选、也不写进覆盖。卡片的编号是 1 起的**读取序号**，
    既不是技能来源的 `rank`（100 起），也不是 system prompt 的「顺序值」（0 / 3050 / 10200）：
-   宿主 `agent-instructions` 没有这两套编号，顺序只由发现遍历决定（见 `alignment-plan.md` §1.4）。
+   宿主 `agent-instructions` 没有这两套编号，顺序只由发现遍历决定
+   （见 `docs/development-guide.md` §3.1）。
 
    会话面板的 `AGENTS.md` 分区按同一套读取序号分组（`client/instruction-groups.ts`，组头三态复选框
    可整组启停），与技能按 rank 分组的版式一致；合并组只显示**实际下发的那一份**（首领，
@@ -836,9 +867,9 @@ UI 只用 baseline 的 `react` 与原生 HTML 元素（不引入 `@deepseek-ai/d
 
 **两套编号严禁混用**：skill 来源优先级叫 **rank**（界面显示 `rank 300`），system prompt 拼接
 顺序叫 **order**（界面显示「顺序值 `3050`」）。二者来自不同源码、服务不同系统、互不排序；
-完整的源码出处、用途与设计意图见 `docs/alignment-plan.md` §2.1「rank 与 order 是两套独立编号」。
+完整的源码出处、用途与设计意图见 `docs/development-guide.md` §2.4「三套编号严禁混用」。
 
-注意「撤回」在 `docs/system-prompt-customization.md` §4 是核心概念，保留原文；两处措辞不同是
+注意「撤回」在 `docs/development-guide.md` §5 是核心概念，保留原文；两处措辞不同是
 **有意的**：文档解释机制，界面描述结果。
 
 ## 7. 代码结构（职责边界）
@@ -846,18 +877,19 @@ UI 只用 baseline 的 `react` 与原生 HTML 元素（不引入 `@deepseek-ai/d
 | 目录 / 文件 | 职责 |
 |---|---|
 | `src/index.ts`、`src/config.ts`、`src/http.ts`、`src/storage.ts` | 插件装配、配置校验、管理路由分发与数据目录 |
-| `src/runtime/**` | SessionRuntime（Agent 接管：agent scope 注册、提示词/技能/MCP 过滤；活性取自宿主注册表）、op 注册、技能来源表（`host-roots.ts`）与指令来源表（`instruction-roots.ts`）、补充发现、装配预览、插件工具来源推导（`plugin-inventory.ts`）与工具视图补齐（`tool-view.ts`） |
+| `src/placement.ts` | 三段定制位（0 / 3050 / 10200）的渲染与档案预演分段，纯函数 |
+| `src/runtime/**` | SessionRuntime（Agent 接管：agent scope 注册、提示词/技能/MCP/指令过滤；活性取自宿主注册表）、op 注册、技能来源表（`host-roots.ts`）与指令来源表（`instruction-roots.ts`）、指令注入与去重（`instruction-injection.ts`）、补充发现、装配预览、插件工具来源推导（`plugin-inventory.ts`）与工具视图补齐（`tool-view.ts`） |
 | `src/runtime/project-mcp.ts`、`src/runtime/project-mcp-runtime.ts` | 项目 `.mcp.json` 的纯函数解析/映射（stdio、streamable-http 静态 header、不支持项识别）与 Agent scope 级挂载（启动/连接状态、首轮等待、冻结恢复、断开/回收） |
 | `src/plugin-tools.ts` | 插件工具的命名规则：工具名 → 工具小组 → 伪 server `plugin:<组名>`（纯函数，store 校验与运行时采集共用） |
 | `src/store/**`、`src/ops/**` | 数据模型与校验、文件存储、数据 schema 版本检测（`store/schema.ts`）、CRUD op |
-| `src/client/**` | Web Client 槽位与组件、locale、样式、会话草稿推导、技能分组、插件工具分组（`plugin-groups.ts`）、作用域层结构化编辑（`ScopeManager.tsx`）与层预演 |
+| `src/client/**` | Web Client 槽位与组件、locale、样式、会话草稿推导（`session-draft.ts`）、技能分组（`skill-groups.ts`）、指令分组（`instruction-groups.ts`）、插件工具分组（`plugin-groups.ts`）、作用域层结构化编辑（`ScopeManager.tsx`）与层选择纯逻辑（`layer-selection.ts`） |
 | `scripts/verify-client.mjs`、`scripts/acceptance/**` | Client 产物契约校验与真机验收 |
 | `test/**` | 单元与契约测试 |
 
 接口边界：`src/store/**` 导出纯函数式 store（构造时给 dataDir/config）；`src/ops/**` 只做入参校验与
 store 调用；`src/runtime/**` 通过结构化 `StoreLike` 接口读数据，不 import 存储实现。
 
-## 8. 硬性约束（来自需求书）
+## 8. 硬性约束
 
 1. 不写 `~/.agents/**`、不改 profile 的 `cordis.patch.yml`、patch 只 insert 自己一行。
 2. 源码与配置不含开发机绝对路径（测试也校验）。
@@ -866,3 +898,87 @@ store 调用；`src/runtime/**` 通过结构化 `StoreLike` 接口读数据，�
 5. 会话预览只读真实装配，不凭本地配置臆造；无会话的层预演按已保存层配置投射（只含本插件贡献的段），
    必须标注口径、不得伪装成真实装配（§4.4）。
 6. 活性只问 `ctx.agents`，接管只问 `bindings`；两者不互相顶替，也不合并成单一布尔对外（§4.1）。
+
+## 9. 工程契约与配置项
+
+### 9.1 运行面与交付形态
+
+- **双面插件**：Host 负责状态、装配、持久化、路由；Client 只做 UI 与 RPC 镜像，不读文件系统，
+  一切数据经 `/api/prompt-scope` 获取。
+- `package.json` 必须同时具备：
+
+```json
+{
+  "exports": { ".": "./lib/index.js", "./client": "./lib/client.js" },
+  "dsh": {
+    "bundle": { "patch": "./cordis.patch.yml" },
+    "client": { "platform": "web", "inject": ["@deepseek-ai/dsh-client-locale"] }
+  }
+}
+```
+
+- Client bundle 必须是 `window.__ModuleLoader__.load({ id: '<包名>', factory })` 的 lazy-CJS 形态，
+  `id` 严格等于包名；构建产物由 `scripts/verify-client.mjs` 校验。
+- `cordis.patch.yml` **只允许 insert 自己一行**，禁止覆盖任何非本插件 id；禁止绝对路径与开发机配置。
+- 注册全部通过 `ctx.on()` / `ctx.tools.register()` / `ctx.effect()`；路由用
+  `ctx.effect(() => registerRoute({ connection }))`，内部走 `connection.fetch.register`。插件不直接
+  持有 HTTP server，也不在无 `connection` 的组合下强行降级。卸载必须无残留（监听器、路由、
+  agent scope 注册、定时器）。
+- 配置用 Schemastery 导出同名 `Config`；非法配置在加载期抛错（fail loudly），不等到运行中暴露。
+
+### 9.2 配置项
+
+实际配置（默认值写在 schema，非法值加载期抛错）：
+
+| 字段 | 默认 | 说明 |
+|---|---|---|
+| `storageDir` | `""` | 数据目录；空＝`$DSH_HOME/prompt-scope`，必须绝对路径 |
+| `promptMode` | `append` | 无人设档案时的默认注入方式；`replace` 是旧数据里 `replace-both` 的同义词，加载时迁移 |
+| `exposeTools` | `false` | 保留占位（规划中的 `pscope_*` 模型工具，当前未实现，见 FR-9） |
+| `maxBackups` | `5` | 每文件备份份数（0..100） |
+| `locked` | `false` | 只读模式：面板可查看，所有写操作被拒绝 |
+| `ignoreAgentsMd` | `true` | 已废弃（保留兼容）：指令文件改用独立「预览指令」，当前实现不读取 |
+| `sessionCacheMax` | `200` | 会话状态缓存上限（LRU） |
+| `disabledSkillSources` | `[]` | 从目录中排除的技能来源 |
+| `disabledInstructionSources` | `[]` | 从模型可见指令中排除的指令来源 |
+| `pendingSelectionTtlMs` | `120000` | 会话前选择记录有效期 |
+| `extraSkillRoots` | `[]` | 追加技能根（绝对路径；按 `openai-custom` 来源处理） |
+| `extraAgentsRoots` | `[]` | 追加指令文件目录（绝对路径；读取顶层 `AGENTS.md` / `CLAUDE.md`，不递归） |
+
+用户级 `settings.json`（与 prompts/plans/layers 并列）：`skillRoots` / `agentsRoots` /
+`disabledSkillSources` / `disabledInstructionSources` / `disabledPluginToolSources` /
+`projectMcp`。**排除项覆盖部署配置，自定义根与指令目录追加**到 `config.extraSkillRoots` /
+`config.extraAgentsRoots` 之后去重。字段按「提供才更新」保存：技能来源页、指令来源页、
+插件工具页各提交自己那部分，不会清空对方。`settings.save` 写入后热失效技能目录。
+
+## 10. 宿主机制依据
+
+以下结论来自安装版真机验证与 DSH 源码核对，是本文机制与验收脚本的共同前提；验收步骤本身见
+`docs/acceptance.md`。
+
+1. **非法插件配置不终止宿主进程**：插件 `apply` 抛错时，Loader 打印
+   `dsh: warning: N entry did not activate` 与错误堆栈，其余行继续挂载，web 仍启动。因此验收口径是
+   「加载期明确报错 + 该插件路由不可用（不静默运行）」，而不是「进程退出」。
+2. **`--from-default-profile` 是替换语义**：用 shipped 模板重建同名 profile（staging + rename，
+   旧目录被删除）；只在 profile 缺失或显式重建时调用，复用场景绝不调用。
+3. **link 安装离线可用**：profile 初始化写入 `autoInstallPeers: false`，
+   `dsh plugin --profile <p> add <本机目录>` 生成 `link:` 依赖并把 bundle 追加进
+   `dsh.profile.bundles`，无需访问 registry；重复 add 幂等。项目无其它依赖时 `remove` 会报
+   `ERR_PNPM_CANNOT_REMOVE_MISSING_DEPS`，验收脚本先读 manifest 判断。
+4. **dump 对比基线**：同一 profile 先卸载取基线、再安装取对比，diff 恰好 3 行（层注释 +
+   `- id: prompt-scope` + `name: dsh-prompt-scope`），不依赖另建干净 profile，可重复执行。
+5. **路由优先级**：`webServer` 按 exact → 最长 prefix → fallback 匹配；插件用
+   `connection.fetch.register('/api/prompt-scope')` 挂在共享 `/api` 通道下，门禁由该通道承担。
+6. **就绪信号**：`dsh web: http://127.0.0.1:<port>/?token=<token>` 行在 Loader settle 后打印，
+   是进程就绪判据；等待期间同时监听子进程退出。
+7. **端口**：`--port 0` 由 OS 分配；验收脚本避开 3080/3199/8080 等保留端口，命中即重试。
+8. **Client 模块图**：index HTML 内嵌
+   `{"id":"<包名>","url":"plugins/??<包名>/client.js&rev=<hash>","inject":[...]}`；URL 必须连同
+   `&rev=` 一起请求（rev 随构建/HMR 变化，stale rev 返回 404）。
+9. **真实装配可离线触发**：探针在宿主进程内 `ctx.agents.create()` 创建真实 Agent（不发模型请求），
+   即可断言提示词注入、技能/MCP 实例级过滤与预览一致性；夹具与探针细节见 `docs/acceptance.md`
+   §4.1 与 §4.2。
+10. **预览模式**：`preview.prompt` 四种模式的契约见 §5；`not-active`（不在跑）与
+    `not-bound`（在跑但本插件未接管）不互相顶替。
+11. **冻结补判**：历史会话不会再次触发 `agent/pre-step`，接管时比对会话事件流的 `user/message`
+    立即冻结；启动迁移也会据存档补写 `frozenAt`（§4.1.1）。

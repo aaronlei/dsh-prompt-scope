@@ -21,7 +21,7 @@ const packageJson = JSON.parse(readFileSync(join(root, "package.json"), "utf8"))
 const patch = readFileSync(join(root, "cordis.patch.yml"), "utf8");
 const name = packageJson.name;
 
-/** 开发机绝对路径特征；发布物里出现即视为泄漏（需求书第 10 节第 1 条）。 */
+/** 开发机绝对路径特征；发布物里出现即视为泄漏（需求书第 8 节第 1 条）。 */
 const DEV_ABSOLUTE_PATH = /\/(?:root|home|Users)\//;
 
 /** 递归收集目录下匹配扩展名的文件（相对 root 的绝对路径列表）。 */
@@ -61,7 +61,7 @@ test("manifest: bundle patch 文件存在且随包发布", () => {
 test("manifest: engines 声明 Node 与 DSH 兼容范围", () => {
 	assert.equal(typeof packageJson.engines?.node, "string", "engines.node 必须声明");
 	const dshRange = packageJson.engines?.dsh;
-	assert.equal(typeof dshRange, "string", "engines.dsh 必须声明（需求书 §8：升级前用 engines.dsh 检查）");
+	assert.equal(typeof dshRange, "string", "engines.dsh 必须声明（需求书 §6：升级前用 engines.dsh 检查）");
 	// 宿主与 dsh-tools 同版本发布，从 peer 依赖推导，避免手写版本号随宿主升级而漂移。
 	// 满足性判定与宿主 evaluatePluginCompatibility 同口径：semver.satisfies 且 prerelease 参与匹配，
 	// 支持一个范围覆盖多条宿主线（如 0.2.3-alpha.3 与 0.3.0-alpha.1）。

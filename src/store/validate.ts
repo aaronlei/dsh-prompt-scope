@@ -520,7 +520,7 @@ export function validateLayerSetInput(value: unknown, options?: { allowSession?:
 		"layer",
 	);
 	const scope = validateScope(record.scope);
-	// 会话层只能由运行时在接管时建档，用户无法手工创建（见需求 §7）。
+	// 会话层只能由运行时在接管时建档，用户无法手工创建（见需求书 FR-15）。
 	if (scope === "session" && !internal) {
 		throw badRequest("会话层由插件在接管会话时自动创建，请在对应会话的能力面板中配置");
 	}

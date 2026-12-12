@@ -6,7 +6,7 @@
  *   files.ts 的 discoverInstructionFiles（两条用户级根 → 仓库根到 cwd 逐层）、
  *   state.ts 的 touchedPaths 动态补读。
  *
- * 编号约束见 `docs/alignment-plan.md` §2.2 与 §1.4：这里是**读取序号**（1、2、3…），
+ * 编号约束见 `docs/development-guide.md` §3.1 与 §2.4：这里是**读取序号**（1、2、3…），
  * 既不是技能来源的 `rank`（100 起），也不是 system prompt 的「顺序值」。
  *
  * 运行：node --test test/instruction-roots.test.mjs（或 pnpm test）。
