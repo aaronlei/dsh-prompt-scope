@@ -1,57 +1,59 @@
 # dsh-prompt-scope
 
-[![npm version](https://img.shields.io/npm/v/dsh-prompt-scope.svg)](https://www.npmjs.com/package/dsh-prompt-scope)
-[![npm downloads](https://img.shields.io/npm/dw/dsh-prompt-scope.svg)](https://www.npmjs.com/package/dsh-prompt-scope)
-[![license: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-[![Node](https://img.shields.io/badge/node-%5E22.19.0%20%7C%7C%20%3E%3D24.0.0-339933)](package.json)
-[![DSH](https://img.shields.io/badge/DSH-%3E%3D0.2.3--alpha.3%20%3C0.4.0-6f42c1)](README.en.md#installation)
+[简体中文](README.md) · **English**
 
-[简体中文](README.md) | **English**
+<p align="center">
+  <a href="https://www.npmjs.com/package/dsh-prompt-scope"><img src="https://img.shields.io/npm/v/dsh-prompt-scope.svg?style=flat-square&logo=npm" alt="npm version"></a>
+  <a href="https://www.npmjs.com/package/dsh-prompt-scope"><img src="https://img.shields.io/npm/dw/dsh-prompt-scope.svg?style=flat-square&logo=npm" alt="npm downloads"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg?style=flat-square" alt="license: MIT"></a>
+  <a href="package.json"><img src="https://img.shields.io/badge/node-%5E22.19.0%20%7C%7C%20%3E%3D24.0.0-339933.svg?style=flat-square&logo=nodedotjs&logoColor=white" alt="Node"></a>
+  <a href="README.en.md#installation"><img src="https://img.shields.io/badge/DSH-%3E%3D0.2.3--alpha.3%20%3C0.4.0-6f42c1.svg?style=flat-square" alt="DSH"></a>
+</p>
 
-A DeepSeek Harness (DSH) plugin that manages, **per session**, the system prompt, skills and MCP servers a model receives.
+> **dsh-prompt-scope** is a DeepSeek Harness (DSH) plugin that manages, **per session**, the system prompt, skills and MCP servers a model receives — so every conversation can have its own reusable capability setup that stays constant once it starts.
 
-> Terminology: the UI term **capability plan** = persona profile + skill selection + MCP selection. Code, HTTP ops and data files use `plan` (`plan.*`, `plans/<id>.json`, `planId`). A **persona profile** is a reusable system-prompt customization with three slots: persona prefix, an optional standalone section, and persona suffix. **Agent preset** refers exclusively to DSH's built-in composition feature (see below).
+**Terminology**: the UI term **capability plan** = persona profile + skill selection + MCP selection. Code, HTTP ops and data files use `plan` (`plan.*`, `plans/<id>.json`, `planId`). A **persona profile** is a reusable system-prompt customization with three slots: persona prefix, an optional standalone section, and persona suffix. **Agent preset** refers exclusively to DSH's built-in composition feature (see below).
 
-- Every conversation can have its own prompt, skills and MCP selection.
-- Capability plans bind to three scope layers — global / workspace / session — with priority **session > workspace > global**.
-- Pick and adjust a plan before the conversation starts; once the first message is sent the configuration is frozen and the session prompt stays constant.
-- Data is owned by the plugin (`$DSH_HOME/prompt-scope/`); it does not write `~/.agents` or modify profile patches.
+- 🎯 **Independent per conversation** — each conversation has its own prompt, skill list and MCP list, without cross-talk.
+- 🧭 **Three scope layers** — plans bind to global / workspace / session with priority **session > workspace > global**.
+- 🔒 **Constant once started** — adjust freely before the first message; afterwards the configuration is frozen and the session prompt stays constant.
+- 💾 **Self-owned data** — stored under `$DSH_HOME/prompt-scope/`; the plugin does not write `~/.agents` or modify profile patches.
 
 ## Features
 
-| Capability | Description |
-|---|---|
-| Session-scoped skill toggle | **Exactly the same visibility as DSH**: skills from the global layer, Agent preset layer (including preset `customSkillDirs` such as `dsh-doc`) and bundled skills are all listed and can be toggled per session. The skill catalog, the `skill` tool and the `/` menu are filtered together; saving refreshes the `/` menu immediately. Skills are grouped by source with group-level select/clear; like MCP it uses an explicit mode: `All enabled` (new skills default to enabled) or `Only selected` (allow-list, empty list = all disabled). |
-| Session-scoped MCP toggle | Servers/tools already registered by DSH: server-level on/off plus tool-level selection. Hidden from the model schema, instructions sections and on-demand catalog sections removed, calls rejected as a fallback, without affecting other sessions. Real MCP servers and plugin tool groups each use an independent explicit mode: `All enabled` (newly connected servers are available by default; only the disabled list is stored) or `Only selected` (allow-list, empty = all disabled). |
-| Project `.mcp.json` discovery | Off by default. After enabling it on the MCP page, the session panel discovers the nearest project `.mcp.json` from the current working directory. The workspace layer has two states: **start** (record configuration only, run nothing) and **connect** (default connection for inherited sessions). Inherited sessions can only change their own connection; they cannot connect while the workspace has not started the server. Sessions that explicitly pick a plan do not inherit the workspace state and use a single "start & connect" toggle. Toggles in the session panel are drafts until **Save to this session**: nothing is written and no project command runs before saving. The project command only runs on connect; tools appear as `mcp__<name>__*`. Saved state becomes stale when the file changes. OAuth and `${...}` expansion are unsupported; discovery itself never runs commands. |
-| Read-only MCP catalog | The MCP page lists the servers and tools already connected to the host for inspection; the plugin does not add servers, mount connections or manage OAuth. |
-| Instruction sources | Lists the instruction locations DSH reads by default (`$DSH_HOME`, `~/.agents`, repository root up to cwd with `.local` overrides, session-nested directories) and lets you add extra instruction roots (top-level `AGENTS.md` / `CLAUDE.md`, not recursive). Separate page from skill sources. |
-| Skill sources | Add custom skill roots and exclude sources; the default set matches DSH (no extra Codex directories). Sources are listed by rank, each card can expand to the skills actually discovered there with real paths, and sources that currently have skills are highlighted. Saving invalidates the catalog. |
-| Session-level AGENTS.md disable | Lists every instruction file the host reads (user-global + project chain) and lets you disable any of them per session. |
-| Persona profiles | Full CRUD, duplicate, soft delete to trash, JSON import/export, template variables such as `{{cwd}}`, and **three independent slots that can be active at the same time** (see "System-prompt slots"). |
-| Capability plans | Prompt + skill selection + MCP selection bundled into one plan, bindable to the three scope layers. The editor groups skills by source and only lists stable sources (global / user / bundled / preset); project-level sources are previewed from a workspace layer's cwd. |
-| Structured workspace/global layers | Workspace and global layers are edited as three blocks — instructions / skills / MCP — each in "inherit from parent" or "override in this layer" state. No raw JSON overrides or per-layer append text. Workspace layers provide a project-level projection (project-chain instructions, project skills, project `.mcp.json`; prompt and instruction previews are separate, and the prompt preview is marked "plugin-contributed sections only"). Inherited content is shown read-only with its source. Project `.mcp.json` servers can be marked "start" and "connect" per workspace layer; unchecking start disconnects already-mounted servers in unfrozen inherited sessions. Sessions that pick a plan explicitly are not affected by the layer and use the merged toggle in the session panel. |
-| Instant plan-switch preview | Switching the plan in the session drawer immediately re-renders skills/MCP/AGENTS.md/append text for the target plan; unsaved field edits participate in the preview and switching back restores them. The saved result matches the preview. |
-| Pre-save prompt preview | "Preview prompt" assembles the current draft (including unsaved edits) through the **real assembly path** and shows sections (name / order value / source / characters / token estimate / read-only flag) plus the rendered text. System sections only. Draft project-MCP toggles are included: an unsaved "start & connect" server is temporarily connected for the preview (then disconnected, nothing written); a previously mounted server removed in the draft is excluded with a note that saving will disconnect it. The preview writes nothing; save only when satisfied. |
-| Separate instruction preview | "Preview instructions" **computes the durable user messages** a session would receive from the current configuration without sending a turn (unsaved toggles included): one host message (user-level + project chain) and one plugin message (appended roots), each with the raw `<system-reminder>` content, file list, characters and tokens. Kept separate from prompt preview because DSH treats the system prompt and instruction files as distinct objects. |
-| Unsaved-change guard | When the draft differs from the saved configuration, "Modified, not saved" stays in the footer (it disappears when reverted). Closing via overlay, × or Esc asks for confirmation first; cancel keeps the drawer open. |
-| MCP server/tool linkage | Selecting a server selects all of its tools; clearing it clears them all. Individual tools can still be adjusted. |
-| Pre-conversation selection | Choose a plan before a new session starts; the host consumes the pending record once when an Agent is created for that cwd. |
-| Sub-agent inheritance | Spawn / fork / team sub-sessions copy the parent session layer and snapshot when created, so prompt, skill toggles and MCP selection match the parent. Sub-sessions can diverge before they are frozen. |
-| Audit and rollback | Atomic writes, the latest N backups per file, trash restore, restore-default, and explicit data purge. |
-| Cleanup of deleted sessions | When a session is deleted externally (manual archive deletion or a third-party session manager), its orphaned layer is listed under Scopes → Sessions in a picker dialog; the sidebar "to clean" metric shows the count and rows can be cleaned individually or in bulk (into trash, restorable). |
+- **Session-scoped skill toggle** — **Exactly the same visibility as DSH**: skills from the global layer, Agent preset layer (including preset `customSkillDirs` such as `dsh-doc`) and bundled skills are all listed and can be toggled per session. The skill catalog, the `skill` tool and the `/` menu are filtered together; saving refreshes the `/` menu immediately. Skills are grouped by source with group-level select/clear; like MCP it uses an explicit mode: `All enabled` (new skills default to enabled) or `Only selected` (allow-list, empty list = all disabled).
+- **Session-scoped MCP toggle** — Servers/tools already registered by DSH: server-level on/off plus tool-level selection. Hidden from the model schema, instructions sections and on-demand catalog sections removed, calls rejected as a fallback, without affecting other sessions. Real MCP servers and plugin tool groups each use an independent explicit mode: `All enabled` (newly connected servers are available by default; only the disabled list is stored) or `Only selected` (allow-list, empty = all disabled).
+- **Project `.mcp.json` discovery** — Off by default. After enabling it on the MCP page, the session panel discovers the nearest project `.mcp.json` from the current working directory. The workspace layer has two states: **start** (record configuration only, run nothing) and **connect** (default connection for inherited sessions). Inherited sessions can only change their own connection; they cannot connect while the workspace has not started the server. Sessions that explicitly pick a plan do not inherit the workspace state and use a single "start & connect" toggle. Toggles in the session panel are drafts until **Save to this session**: nothing is written and no project command runs before saving. The project command only runs on connect; tools appear as `mcp__<name>__*`. Saved state becomes stale when the file changes. OAuth and `${...}` expansion are unsupported; discovery itself never runs commands.
+- **Read-only MCP catalog** — The MCP page lists the servers and tools already connected to the host for inspection; the plugin does not add servers, mount connections or manage OAuth.
+- **Instruction sources** — Lists the instruction locations DSH reads by default (`$DSH_HOME`, `~/.agents`, repository root up to cwd with `.local` overrides, session-nested directories) and lets you add extra instruction roots (top-level `AGENTS.md` / `CLAUDE.md`, not recursive). Separate page from skill sources.
+- **Skill sources** — Add custom skill roots and exclude sources; the default set matches DSH (no extra Codex directories). Sources are listed by rank, each card can expand to the skills actually discovered there with real paths, and sources that currently have skills are highlighted. Saving invalidates the catalog.
+- **Session-level AGENTS.md disable** — Lists every instruction file the host reads (user-global + project chain) and lets you disable any of them per session.
+- **Plugin tools** — Lists plugin-owned tools by providing plugin (one card per plugin, groups inside), with whole-plugin or whole-group **global exclusion**; the session panel and plans toggle the same groups, and global exclusion wins.
+- **Persona profiles** — Full CRUD, duplicate, soft delete to trash, JSON import/export, template variables such as `{{cwd}}`, and **three independent slots that can be active at the same time** (see "System-prompt slots").
+- **Capability plans** — Prompt + skill selection + MCP selection bundled into one plan, bindable to the three scope layers. The editor groups skills by source and only lists stable sources (global / user / bundled / preset); project-level sources are previewed from a workspace layer's cwd.
+- **Structured workspace/global layers** — Workspace and global layers are edited as three blocks — instructions / skills / MCP — each in "inherit from parent" or "override in this layer" state. No raw JSON overrides or per-layer append text. Workspace layers provide a project-level projection (project-chain instructions, project skills, project `.mcp.json`; prompt and instruction previews are separate, and the prompt preview is marked "plugin-contributed sections only"). Inherited content is shown read-only with its source. Project `.mcp.json` servers can be marked "start" and "connect" per workspace layer; unchecking start disconnects already-mounted servers in unfrozen inherited sessions. Sessions that pick a plan explicitly are not affected by the layer and use the merged toggle in the session panel.
+- **Instant plan-switch preview** — Switching the plan in the session drawer immediately re-renders skills/MCP/AGENTS.md/append text for the target plan; unsaved field edits participate in the preview and switching back restores them. The saved result matches the preview.
+- **Pre-save prompt preview** — "Preview prompt" assembles the current draft (including unsaved edits) through the **real assembly path** and shows sections (name / order value / source / characters / token estimate / read-only flag) plus the rendered text. System sections only. Draft project-MCP toggles are included: an unsaved "start & connect" server is temporarily connected for the preview (then disconnected, nothing written); a previously mounted server removed in the draft is excluded with a note that saving will disconnect it. The preview writes nothing; save only when satisfied.
+- **Separate instruction preview** — "Preview instructions" **computes the durable user messages** a session would receive from the current configuration without sending a turn (unsaved toggles included): one host message (user-level + project chain) and one plugin message (appended roots), each with the raw `<system-reminder>` content, file list, characters and tokens. Kept separate from prompt preview because DSH treats the system prompt and instruction files as distinct objects.
+- **Unsaved-change guard** — When the draft differs from the saved configuration, "Modified, not saved" stays in the footer (it disappears when reverted). Closing via overlay, × or Esc asks for confirmation first; cancel keeps the drawer open.
+- **MCP server/tool linkage** — Selecting a server selects all of its tools; clearing it clears them all. Individual tools can still be adjusted.
+- **Pre-conversation selection** — Choose a plan before a new session starts; the host consumes the pending record once when an Agent is created for that cwd.
+- **Sub-agent inheritance** — Spawn / fork / team sub-sessions copy the parent session layer and snapshot when created, so prompt, skill toggles and MCP selection match the parent. Sub-sessions can diverge before they are frozen.
+- **Audit and rollback** — Atomic writes, the latest N backups per file, trash restore, restore-default, and explicit data purge.
+- **Cleanup of deleted sessions** — When a session is deleted externally (manual archive deletion or a third-party session manager), its orphaned layer is listed under Scopes → Sessions in a picker dialog; the sidebar "to clean" metric shows the count and rows can be cleaned individually or in bulk (into trash, restorable).
 
 ## Screenshots
 
 > Screenshots come from an isolated instance with demo data; no real conversations are included. The UI screenshots use the Chinese locale.
 
-| Admin · capability plans | Scopes · workspace layer configuration |
-|---|---|
-| <img src="docs/images/admin-plans.png" width="780" alt="Admin: capability plans"> | <img src="docs/images/scope-layer.png" width="780" alt="Scopes: workspace layer configuration"> |
-
-| Session panel | Pre-save prompt preview |
-|---|---|
-| <img src="docs/images/session-panel.png" width="780" alt="Session panel"> | <img src="docs/images/prompt-preview.png" width="780" alt="Pre-save prompt preview"> |
+<p align="center">
+  <img src="docs/images/admin-plans.png" width="49%" alt="Admin: capability plans">
+  <img src="docs/images/scope-layer.png" width="49%" alt="Scopes: workspace layer configuration">
+</p>
+<p align="center">
+  <img src="docs/images/session-panel.png" width="49%" alt="Session panel">
+  <img src="docs/images/prompt-preview.png" width="49%" alt="Pre-save prompt preview">
+</p>
 
 ## Relationship to official Agent presets
 
