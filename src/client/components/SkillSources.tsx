@@ -76,6 +76,10 @@ function SourceRow(props: {
 					<span className="dps-mono dps-listName">{root.source}</span>
 					<Badge tone={inUse ? "ok" : "default"}>{inUse ? t("sources.inUse") : t("sources.notInUse")}</Badge>
 					<span className="dps-grow" />
+					{/* 与「指令来源」页一致：存在性徽标放在行尾归属与排除勾选之前。 */}
+					<Badge tone={root.exists === true ? "ok" : "warn"}>
+						{root.exists === true ? t("sources.exists") : t("sources.missing")}
+					</Badge>
 					{trailing}
 					{extra}
 				</div>
@@ -93,9 +97,6 @@ function SourceRow(props: {
 					) : (
 						<span className="dps-mono">{root.resolvedPath}</span>
 					)}
-					<Badge tone={root.exists === true ? "ok" : "warn"}>
-						{root.exists === true ? t("sources.exists") : t("sources.missing")}
-					</Badge>
 				</div>
 				<div className="dps-hint">{root.note}</div>
 				<Disclosure

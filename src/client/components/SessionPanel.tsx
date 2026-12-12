@@ -19,6 +19,7 @@ import type { McpServerInfo, McpToolInfo, ProjectMcpDiscovery, Translate } from 
 import { draftOf, inheritedPlanOf, isDraftDirty, isProjectMcpDirty, overridesOf, previewDraft, sessionLayerOf, withProjectMcp, type PanelData, type PanelDraft } from "../session-draft.ts";
 import {
 	groupInstructionFiles,
+	selectableInstructionFiles,
 	toggleInstructionGroup,
 	toggleLinkedInstruction,
 	visibleInstructionFiles,
@@ -145,16 +146,18 @@ function InstructionFileGroup(props: {
 	onToggleGroup: (group: InstructionGroup, checked: boolean) => void;
 }): ReactNode {
 	const { t, group, locked } = props;
-	const total = group.files.length;
-	const checked = group.files.filter((file) => props.checkedOf(file.displayPath)).length;
+	// 来源被全局排除的文件由全局设置决定，不参与本会话的组统计与整组勾选。
+	const selectable = selectableInstructionFiles(group.files);
+	const total = selectable.length;
+	const checked = selectable.filter((file) => props.checkedOf(file.displayPath)).length;
 	const label = group.source ?? t("agents.groupUnknown");
 	return (
 		<div className="dps-skillGroup">
 			<div className="dps-skillGroupHead">
 				<Checkbox
-					checked={checked === total}
+					checked={total > 0 && checked === total}
 					indeterminate={checked > 0 && checked < total}
-					disabled={locked}
+					disabled={locked || total === 0}
 					title={t("session.agentsMdGroupToggle", { label })}
 					label={(
 						<span className="dps-skillGroupTitle">
@@ -162,14 +165,15 @@ function InstructionFileGroup(props: {
 								? null
 								: <Badge tone="brand">{t("agents.step", { step: group.step })}</Badge>}
 							<span className="dps-mono">{label}</span>
-							<Badge>{t("skills.groupCount", { count: total })}</Badge>
+							<Badge>{t("skills.groupCount", { count: group.files.length })}</Badge>
 						</span>
 					)}
-					onChange={(next) => props.onToggleGroup(group, next)}
+					onChange={(next) => props.onToggleGroup({ ...group, files: selectable }, next)}
 				/>
 			</div>
 			<div className="dps-skillGroupBody">
 				{group.files.map((file) => {
+					const sourceExcluded = file.sourceExcluded === true;
 					// 组内路径 = 自己 + 首领 + 其它成员（去重）；只取 leader/mergedWith 会漏掉自己。
 					const mergedPaths = file.mergeLeader === undefined
 						? []
@@ -178,8 +182,8 @@ function InstructionFileGroup(props: {
 					return (
 						<div key={file.displayPath} className="dps-rowWrap">
 							<Checkbox
-								checked={props.checkedOf(file.displayPath)}
-								disabled={locked}
+								checked={sourceExcluded ? false : props.checkedOf(file.displayPath)}
+								disabled={locked || sourceExcluded}
 								label={<span className="dps-mono">{file.displayPath}</span>}
 								onChange={(next) => props.onToggle(file.displayPath, next)}
 							/>
@@ -198,9 +202,10 @@ function InstructionFileGroup(props: {
 											<div key={path} className="dps-faint">
 												{t("session.agentsMdMergedSkipped", { path })}
 											</div>
-										))}
+									))}
 								</Disclosure>
 							)}
+							{sourceExcluded ? <Badge tone="warn">{t("agents.excludedBadge")}</Badge> : null}
 						</div>
 					);
 				})}

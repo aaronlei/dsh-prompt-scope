@@ -310,6 +310,8 @@ export interface AgentsFileInfo {
 	step?: number;
 	/** 来源标签：`user-dsh` / `user-agents` / `project` / `plugin-extra`。 */
 	source?: string;
+	/** 所属来源已被全局排除；旧版 Host 缺省。 */
+	sourceExcluded?: boolean;
 	/**
 	 * 合并组：内容相同（软链或完全一样的副本）的文件共用一份下发，勾选联动。
 	 *
@@ -512,6 +514,8 @@ export interface SkillSettingsValues {
 	agentsRoots: string[];
 	/** 排除的来源标签。 */
 	disabledSkillSources: string[];
+	/** 排除的指令来源标签。 */
+	disabledInstructionSources: string[];
 	/** 全局排除的插件工具组（如 `mcp_connector`、`read`）。 */
 	disabledPluginToolSources: string[];
 	/** 项目 MCP 自动发现设置；旧版 Host 可能没有该字段。 */
@@ -525,6 +529,7 @@ export interface SkillSourcesInfo {
 		extraSkillRoots: string[];
 		extraAgentsRoots: string[];
 		disabledSkillSources: string[];
+		disabledInstructionSources: string[];
 	};
 	/** 用户设置；未保存过为 null。 */
 	settings: (SkillSettingsValues & { updatedAt?: string }) | null;
@@ -533,6 +538,7 @@ export interface SkillSourcesInfo {
 		extraRoots: string[];
 		extraAgentsRoots: string[];
 		disabledSkillSources: string[];
+		disabledInstructionSources: string[];
 	};
 	/** DSH 自身提供、插件不重复扫描的技能根；项目级根随 cwd 动态解析。 */
 	hostRoots: SkillRootInfo[];

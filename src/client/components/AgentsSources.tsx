@@ -6,6 +6,9 @@
  * 会话内动态补读），下半页管理本插件补充的指令文件目录（每个目录顶层的
  * `AGENTS.md` / `CLAUDE.md`，不递归）。
  *
+ * 与「技能来源」页一致，每个来源可整体排除：被排除来源的指令文件仍由宿主读取，
+ * 但本插件在请求前把它们从注入消息里裁掉，模型看不到内容。
+ *
  * 序号用 1、2、3…，不是技能来源的 `rank`，也不是 system prompt 的「顺序值」：
  * 宿主 `agent-instructions` 没有这两套编号。
  *
@@ -14,11 +17,12 @@
 import { useCallback, useEffect, useState } from "react";
 import type { ReactNode } from "react";
 import { settings as settingsApi } from "../api.ts";
-import type { InstructionSourceInfo, SkillSourcesInfo, Translate } from "../types.ts";
+import type { InstructionSourceInfo, SkillSettingsValues, SkillSourcesInfo, Translate } from "../types.ts";
 import { PathListSection } from "./PathList.tsx";
 import {
 	Badge,
 	Button,
+	Checkbox,
 	Disclosure,
 	ErrorNotice,
 	Icon,
@@ -33,16 +37,33 @@ import {
 	useToast,
 } from "./shared.tsx";
 
+/** 本页草稿：追加目录与排除来源；技能根与技能排除归「技能来源」页签。 */
+type AgentsSourcesDraft = Pick<SkillSettingsValues, "agentsRoots" | "disabledInstructionSources">;
+
+/** 由 Host 返回推导草稿：排除项取生效值（用户设置覆盖部署配置）。 */
+function draftOf(data: SkillSourcesInfo): AgentsSourcesDraft {
+	return {
+		agentsRoots: [...(data.settings?.agentsRoots ?? [])],
+		disabledInstructionSources: [...(data.effective.disabledInstructionSources ?? [])],
+	};
+}
+
 /**
  * 一行指令来源：与「技能来源」页的来源卡片同一套版式。
  *
- * 指令文件不能按来源整体排除（宿主照样会读），所以这里没有排除勾选，
- * 只如实展示位置、当前是否存在以及读取哪些候选名。
+ * 排除只影响本插件下发给模型的内容（宿主仍会读取这些位置），因此卡片同时展示
+ * 位置、当前是否存在以及读取哪些候选名，勾选后由本插件在请求前裁掉对应段。
  */
-function InstructionSourceRow(props: { source: InstructionSourceInfo; t: Translate }): ReactNode {
-	const { source, t } = props;
+function InstructionSourceRow(props: {
+	source: InstructionSourceInfo;
+	t: Translate;
+	excluded: boolean;
+	locked: boolean;
+	onToggle: (checked: boolean) => void;
+}): ReactNode {
+	const { source, t, excluded, locked, onToggle } = props;
 	// 真实文件存在时高亮：与技能来源页「这个来源真的有内容」是同一个信号。
-	const classes = source.exists === true ? "dps-card dps-sourceCardActive" : "dps-card";
+	const classes = source.exists === true && !excluded ? "dps-card dps-sourceCardActive" : "dps-card";
 	return (
 		<div className={classes}>
 			<div className="dps-cardBody dps-stack">
@@ -56,6 +77,13 @@ function InstructionSourceRow(props: { source: InstructionSourceInfo; t: Transla
 					<span className="dps-faint">
 						{source.owner === "host" ? t("agents.fromDsh") : t("agents.fromPlugin")}
 					</span>
+					{/* 与「技能来源」页一致：排除勾选固定放在行尾。 */}
+					<Checkbox
+						checked={excluded}
+						disabled={locked}
+						label={t("agents.exclude")}
+						onChange={onToggle}
+					/>
 				</div>
 				<div className="dps-rowWrap">
 					<span className="dps-mono dps-faint">{source.path}</span>
@@ -79,7 +107,7 @@ function InstructionSourceRow(props: { source: InstructionSourceInfo; t: Transla
 export function AgentsSources(props: { t: Translate }): ReactNode {
 	const { t } = props;
 	const locked = useLocked();
-	const [draft, setDraft] = useState<string[] | undefined>(undefined);
+	const [draft, setDraft] = useState<AgentsSourcesDraft | undefined>(undefined);
 	const [newRoot, setNewRoot] = useState("");
 	const [saving, setSaving] = useState(false);
 	const [actionError, setActionError] = useState<string | undefined>(undefined);
@@ -95,7 +123,7 @@ export function AgentsSources(props: { t: Translate }): ReactNode {
 	// 数据刷新后重建草稿；保存前用户编辑不会触发 reload。
 	useEffect(() => {
 		if (state.data === undefined) return;
-		setDraft([...(state.data.settings?.agentsRoots ?? [])]);
+		setDraft(draftOf(state.data));
 	}, [state.data]);
 
 	/** 追加一项；校验失败时不改动草稿。 */
@@ -106,11 +134,11 @@ export function AgentsSources(props: { t: Translate }): ReactNode {
 			setActionError(t("path.invalid"));
 			return;
 		}
-		if (draft.includes(value)) {
+		if (draft.agentsRoots.includes(value)) {
 			setActionError(t("path.duplicate"));
 			return;
 		}
-		setDraft([...draft, value]);
+		setDraft({ ...draft, agentsRoots: [...draft.agentsRoots, value] });
 		setNewRoot("");
 		setActionError(undefined);
 	};
@@ -118,16 +146,28 @@ export function AgentsSources(props: { t: Translate }): ReactNode {
 	/** 移除第 index 项。 */
 	const removeRoot = (index: number): void => {
 		if (draft === undefined) return;
-		setDraft(draft.filter((_, current) => current !== index));
+		setDraft({ ...draft, agentsRoots: draft.agentsRoots.filter((_, current) => current !== index) });
+	};
+
+	/** 勾选/取消排除一个来源。 */
+	const toggleSource = (source: string, checked: boolean): void => {
+		if (draft === undefined) return;
+		const next = checked
+			? [...new Set([...draft.disabledInstructionSources, source])]
+			: draft.disabledInstructionSources.filter((item) => item !== source);
+		setDraft({ ...draft, disabledInstructionSources: next });
 	};
 
 	const save = async (): Promise<void> => {
 		if (draft === undefined) return;
 		setSaving(true);
 		setActionError(undefined);
-		// 只提交本页字段：技能根与排除来源沿用已保存的值，不被本页清空。
+		// 只提交本页字段：技能根与技能排除沿用已保存的值，不被本页清空。
 		const result = await callApi(
-			settingsApi.save({ agentsRoots: draft }),
+			settingsApi.save({
+				agentsRoots: draft.agentsRoots,
+				disabledInstructionSources: draft.disabledInstructionSources,
+			}),
 			(failure) => setActionError(failureText(failure, t)),
 		);
 		setSaving(false);
@@ -162,7 +202,14 @@ export function AgentsSources(props: { t: Translate }): ReactNode {
 						</Disclosure>
 						<div className="dps-stack">
 							{(state.data.instructionSources ?? []).map((source) => (
-								<InstructionSourceRow key={source.source} source={source} t={t} />
+								<InstructionSourceRow
+									key={source.source}
+									source={source}
+									t={t}
+									excluded={draft.disabledInstructionSources.includes(source.source)}
+									locked={locked}
+									onToggle={(checked) => toggleSource(source.source, checked)}
+								/>
 							))}
 						</div>
 						<div className="dps-hint">{t("agents.sessionHint")}</div>
@@ -178,7 +225,7 @@ export function AgentsSources(props: { t: Translate }): ReactNode {
 							empty: t("agents.empty"),
 							deployment: state.data.deployment.extraAgentsRoots,
 						}}
-						values={draft}
+						values={draft.agentsRoots}
 						onAdd={addRoot}
 						onRemove={removeRoot}
 						input={{ value: newRoot, onChange: setNewRoot }}

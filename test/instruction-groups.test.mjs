@@ -9,8 +9,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
+	disabledInstructionPaths,
 	groupInstructionFiles,
 	linkedInstructionPaths,
+	selectableInstructionFiles,
 	toggleInstructionGroup,
 	toggleLinkedInstruction,
 	visibleInstructionFiles,
@@ -60,6 +62,28 @@ test("toggleInstructionGroup: 整组统一设为勾选/取消", () => {
 	assert.equal(cleared["src/AGENTS.md"], false);
 	// 其它组不受影响。
 	assert.equal(cleared["/x/AGENTS.md"], undefined);
+});
+
+test("selectableInstructionFiles: 来源被全局排除的文件不参与本会话勾选", () => {
+	const files = [
+		file("~/.dsh/AGENTS.md", 1, "user-dsh", { sourceExcluded: true }),
+		file("AGENTS.md", 3, "project"),
+	];
+	assert.deepEqual(selectableInstructionFiles(files).map((item) => item.displayPath), ["AGENTS.md"]);
+});
+
+test("disabledInstructionPaths: 被排除来源的路径不写进会话/层覆盖", () => {
+	const files = [
+		file("~/.dsh/AGENTS.md", 1, "user-dsh", { sourceExcluded: true }),
+		file("AGENTS.md", 3, "project"),
+		file("src/AGENTS.md", 3, "project"),
+	];
+	const disabled = disabledInstructionPaths(files, {
+		"~/.dsh/AGENTS.md": false,
+		"AGENTS.md": false,
+		"src/AGENTS.md": true,
+	});
+	assert.deepEqual(disabled, ["AGENTS.md"], "只记录非来源排除且未勾选的路径");
 });
 
 test("groupInstructionFiles: 合并组文件保留在各自分组并带 mergeLeader", () => {

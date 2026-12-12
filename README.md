@@ -141,6 +141,11 @@ DSH 的 `agent-instructions` 按下面的顺序发现指令文件；「指令来
   的去重事实，只让它可解释。
 - 会话级仍可逐份开关：会话抽屉的 `AGENTS.md` 分区按**读取序号分组**（组头可整组启停），
   取消勾选后该文件（含追加目录的）不再下发。
+- **按来源整体排除**：本页每张来源卡片带「排除此来源」勾选，保存到全局设置
+  `disabledInstructionSources`。宿主仍会读取这些位置，本插件在每次请求前把这些来源的指令段从
+  `agent/pre-step` 注入消息里裁掉（`session-nested` 覆盖不在基线清单里的动态补读路径），模型看不到
+  内容；已经进入会话历史的内容不会回溯删除。全局排除优先于会话抽屉与作用域层的逐份勾选：被排除的
+  文件在两处显示为不可勾选，取消全局排除后自动恢复。
 
 ## 数据与安全
 
@@ -165,12 +170,14 @@ DSH 的 `agent-instructions` 按下面的顺序发现指令文件；「指令来
 | `ignoreAgentsMd` | `true` | 已废弃（保留兼容）：指令文件改用会话面板的「预览指令」，提示词预览只含 system 段 |
 | `sessionCacheMax` | `200` | 会话状态缓存上限（保留位，当前按需读文件） |
 | `disabledSkillSources` | `[]` | 从技能目录中排除的来源（如 `user-agents`） |
+| `disabledInstructionSources` | `[]` | 从模型可见指令中排除的来源（如 `user-dsh`、`project`） |
 | `extraSkillRoots` | `[]` | 追加的用户技能目录（绝对路径） |
 | `extraAgentsRoots` | `[]` | 追加的指令文件目录（绝对路径；读取顶层 `AGENTS.md` / `CLAUDE.md`） |
 | `pendingSelectionTtlMs` | `120000` | 会话前选择记录的有效期 |
 
 「技能来源」页面把 `skillRoots` / `disabledSkillSources` 写入
-`$DSH_HOME/prompt-scope/settings.json`，「指令来源」页面写 `agentsRoots`：排除项覆盖部署配置，
+`$DSH_HOME/prompt-scope/settings.json`，「指令来源」页面写 `agentsRoots` /
+`disabledInstructionSources`：排除项覆盖部署配置，
 自定义根追加到 `extraSkillRoots` / `extraAgentsRoots` 之后（去重）；保存时校验绝对路径、
 目录存在性与来源标签，并热失效目录。两个页面各自保存自己提交的字段，互不清空。
 

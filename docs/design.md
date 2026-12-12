@@ -166,6 +166,7 @@ interface SkillSettings {
   skillRoots: string[]         // 用户追加的绝对路径根（追加到 config.extraSkillRoots）
   agentsRoots: string[]        // 追加的指令文件目录（读取顶层 AGENTS.md / CLAUDE.md）
   disabledSkillSources: string[] // 覆盖 config.disabledSkillSources
+  disabledInstructionSources: string[] // 覆盖 config.disabledInstructionSources（按来源排除指令）
   disabledPluginToolSources: string[] // 全局排除的插件工具组（插件工具页勾选排除的组）
   projectMcp: {              // 项目 .mcp.json 发现设置（默认关闭）
     enabled: boolean
@@ -250,7 +251,7 @@ $DSH_HOME/prompt-scope/          # config.storageDir 可覆盖，必须绝对路
   layers/<scope>-<key>.json      # global-global.json / workspace-<hash>.json / session-<id>.json
   trash/<kind>-<id>-<ts>.json    # 软删除对象快照
   backups/<path-hash>/<ts>.json  # 每文件最近 maxBackups 份
-  settings.json                  # 来源设置（skillRoots / agentsRoots / disabledSkillSources / disabledPluginToolSources / projectMcp）
+  settings.json                  # 来源设置（skillRoots / agentsRoots / disabledSkillSources / disabledInstructionSources / disabledPluginToolSources / projectMcp）
   state.json                     # 数据 schema 版本标记（schemaVersion、updatedAt）
 ```
 
@@ -265,8 +266,8 @@ $DSH_HOME/prompt-scope/          # config.storageDir 可覆盖，必须绝对路
 损坏，也不会自动迁移旧结构。
 
 `settings.json` 的字段都是「提供才更新」：技能来源页提交 `skillRoots` / `disabledSkillSources`，
-指令来源页提交 `agentsRoots`，插件工具页提交 `disabledPluginToolSources`；未提交的字段沿用已有值，
-避免整份替换清空另一项。
+指令来源页提交 `agentsRoots` / `disabledInstructionSources`，插件工具页提交
+`disabledPluginToolSources`；未提交的字段沿用已有值，避免整份替换清空另一项。
 
 本插件不改写宿主已注册的 MCP：这些 server 的定义、连接与 OAuth 归宿主侧的 MCP 接入方——接入方
 可能是任意插件、官方连接器，也可能是将来本插件自身的直接接入，插件不假定其中任何一种；插件只对
@@ -648,9 +649,9 @@ HTTP 200 承载业务错误，400=非法请求，500=内部错误。所有 op �
 | | `session.prepare` | `{ cwd, planId?, overrides? }` | `{ item: PendingSelection }`（新建会话前选择，agent 创建时按 cwd 消费一次） |
 | | `session.pending` | — | `{ items: PendingSelection[] }` |
 | 设置 | `settings.get` | — | `{ deployment, settings, effective, builtinRoots, knownSources }`：部署配置、用户设置、生效值、内置根与来源候选 |
-| | `settings.save` | `{ skillRoots?, agentsRoots?, disabledSkillSources?, disabledPluginToolSources?, projectMcp? }` | `{ settings, effective }`：按字段部分更新；校验绝对路径/存在的目录/来源标签后写入 `settings.json`，并热失效技能目录。`projectMcp` 只接受 `{ enabled }`，不再有 `trusted` |
+| | `settings.save` | `{ skillRoots?, agentsRoots?, disabledSkillSources?, disabledInstructionSources?, disabledPluginToolSources?, projectMcp? }` | `{ settings, effective }`：按字段部分更新；校验绝对路径/存在的目录/来源标签后写入 `settings.json`，并热失效技能目录。`projectMcp` 只接受 `{ enabled }`，不再有 `trusted` |
 | 能力 | `catalog.skills` | `{ sessionId?, cwd? }` | `{ items: SkillSummary[], sources: SkillRootInfo[], cwd? }`（`sources` 按 rank 升序，供技能分组排序与组说明；有会话时按会话 cwd，无会话时按默认 Agent 预设的 scope 读取；显式传 `cwd` 时按该目录解析项目级来源，供工作区层预演；未显式传 `cwd` 时用中性根 `$DSH_HOME`，不把 `dsh web` 的启动目录当项目根） |
-| | `catalog.agents` | `{ sessionId?, cwd?, disabled? }` | `{ items }`：指令文件清单（读取序号、真实路径、存在性、合并标记）。有会话时按该会话 agent 解析；无会话但传 `cwd` 时用宿主 `discoverBaselineInstructionFiles({ cwd })` 解析，并合并本插件追加目录——供工作区层预演；`disabled` 传草稿/层合并后的禁用名单（缺省视为全启用）。两者都没有时用中性根 `$DSH_HOME` 解析，只含用户级来源与插件追加目录（全局层视图） |
+| | `catalog.agents` | `{ sessionId?, cwd?, disabled? }` | `{ items }`：指令文件清单（读取序号、真实路径、存在性、合并标记；来源被全局排除时 `sourceExcluded: true` 且 `enabled: false`）。有会话时按该会话 agent 解析；无会话但传 `cwd` 时用宿主 `discoverBaselineInstructionFiles({ cwd })` 解析，并合并本插件追加目录——供工作区层预演；`disabled` 传草稿/层合并后的禁用名单（缺省视为全启用）。两者都没有时用中性根 `$DSH_HOME` 解析，只含用户级来源与插件追加目录（全局层视图） |
 | | `catalog.mcp` | `{ sessionId?, cwd? }` | `{ servers: [{ name, enabled, connected, kind?, group?, tools: [{ name, publicName, enabled }] }] }`：按 agent 的父 scope（预设层）列工具，含本会话已禁用的工具（`enabled=false`），便于重新勾选；`kind='plugin'` 的条目是插件工具组（`group` 为组名），`enabled` 由 `pluginTools` 判定；已挂载的项目 server 恒为可用（启动/连接已由运行时裁决），不读方案/宿主名单；无会话但传 `cwd` 时同时列出项目 `.mcp.json` 的发现结果（只读、不连接），供工作区层预演 |
 | 项目 MCP | `mcp.discovery` | `{ sessionId, planId? }` / `{ cwd }` | `{ discovery }`：`enabled`（发现开关）、`mode`（`inherited` / `plan`）、文件来源与 hash、`stale`、`pending`；每个 item 带 `started`、`shouldConnect`、`connected`、`canConnect`、状态与工具数。带 `planId` 时按尚未保存的方案预览状态（`null`＝继承），不写层；`cwd` 模式是无 Agent 的只读预演，只返回发现结果，不读层状态、不连接 |
 | | `mcp.discovery.retry` | `{ sessionId, names }` | `{ discovery }`：对已保存状态要求连接、但上次挂载失败的 server 重新对账；**不写任何层**。冻结会话返回 `locked` |
@@ -673,8 +674,10 @@ HTTP 200 承载业务错误，400=非法请求，500=内部错误。所有 op �
    哪些指令文件，后者决定模型能看到哪些技能；两者共用同一套「追加路径列表」区块（`PathList`）。
    指令来源页上半部分是按宿主读取顺序排列的来源卡片列表（`instructionSourceList()`：两条用户级根、
    项目链与 `.local` 覆盖层、会话内动态补读、本插件补充目录），字段与技能来源同构——符号写法、
-   真实路径或解析原因、存量探测、读取的文件名——但**不提供排除勾选**：宿主照样按自己的规则读，
-   本插件只能按文件做会话级减法（会话面板的 `AGENTS.md` 分区）。卡片的编号是 1 起的**读取序号**，
+   真实路径或解析原因、存量探测、读取的文件名——并提供与技能来源同款的「排除此来源」勾选
+   （`disabledInstructionSources`）：宿主仍按自己的规则读，本插件在 `agent/pre-step` 注入前把对应
+   来源的段从消息里裁掉（`session-nested` 覆盖不在基线清单里的动态补读路径）；全局排除优先于会话/
+   层的逐份勾选，被排除文件在会话面板与层编辑器中不可勾选、也不写进覆盖。卡片的编号是 1 起的**读取序号**，
    既不是技能来源的 `rank`（100 起），也不是 system prompt 的「顺序值」（0 / 3050 / 10200）：
    宿主 `agent-instructions` 没有这两套编号，顺序只由发现遍历决定（见 `alignment-plan.md` §1.4）。
 

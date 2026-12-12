@@ -479,6 +479,7 @@ export function registerRuntimeOps(registry: OpRegistry, deps: RuntimeOpDeps): v
 				extraSkillRoots: [...config.extraSkillRoots],
 				extraAgentsRoots: [...config.extraAgentsRoots],
 				disabledSkillSources: [...config.disabledSkillSources],
+				disabledInstructionSources: [...config.disabledInstructionSources],
 			},
 			settings: stored,
 			effective,

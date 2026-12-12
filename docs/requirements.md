@@ -302,6 +302,11 @@
   与组内其它「不单独下发」的路径。已有会话层里只禁用了组内某一份的旧数据，加载时按首领状态归一化。
 - **会话面板分组**：`AGENTS.md` 清单按读取序号分组（1 用户级 `$DSH_HOME`、2 `$DSH_AGENTS_HOME`、
   3 项目链、5 本插件追加；会话内动态补读不在基线清单里），组头为三态复选框，可整组启停。
+- **指令来源排除**（`disabledInstructionSources`）：按读取序号表里的来源标签整体排除。宿主仍按
+  自己的规则读取这些位置，本插件在 `agent/pre-step` 注入前把对应段从消息里裁掉（`session-nested`
+  覆盖不在基线清单里的动态补读路径）；本插件追加目录被排除时不补发并撤回已下发内容。全局排除优先于
+  会话抽屉与作用域层的逐份勾选：被排除文件在两处显示为不可勾选，也不写进会话层/层覆盖；已经进入
+  会话历史的内容不回溯删除。
 - **排除来源**（`disabledSkillSources`）：按来源标签隐藏本插件目录与模型可见技能；宿主技能通过
   agent 层同名 mask 覆盖，补充技能直接不返回。
 - **来源视图**：按 rank 升序列出全部已知来源，每张卡片给出符号位置、真实目录或解析原因、归属
@@ -311,7 +316,8 @@
 - **解析根**：无活跃会话时 `catalog.skills` 使用中性根 `$DSH_HOME`，不把 `dsh web` 的启动目录当
   项目根；项目级来源按工作区层的 cwd 解析（FR-14），能力方案编辑器不提供解析目录输入。
 - 持久化：`settings.json`（与 prompts/plans/layers 并列），不写 profile patch；`config.locked=true`
-  时拒绝写入。`skillRoots` / `agentsRoots` / `disabledSkillSources` 都按「提供才更新」保存：
+  时拒绝写入。`skillRoots` / `agentsRoots` / `disabledSkillSources` / `disabledInstructionSources`
+  都按「提供才更新」保存：
   两个页面各提交自己那部分，不会清空对方。
 - 保存后：清扫描缓存、让所有活跃会话的 skill provider 失效（`skills/change`），并发
   `agent-preset/selected` 使浏览器端 `/` 菜单缓存失效；新来源从下一次目录读取生效。
@@ -534,12 +540,14 @@
 | `ignoreAgentsMd` | `true` | 已废弃（保留兼容）：指令文件改用独立「预览指令」 |
 | `sessionCacheMax` | `200` | 会话状态缓存上限（保留位） |
 | `disabledSkillSources` | `[]` | 从目录中排除的技能来源 |
+| `disabledInstructionSources` | `[]` | 从模型可见指令中排除的指令来源 |
 | `pendingSelectionTtlMs` | `120000` | 会话前选择记录有效期 |
 | `extraSkillRoots` | `[]` | 追加技能根（绝对路径） |
 | `extraAgentsRoots` | `[]` | 追加指令文件目录（绝对路径；读取顶层 `AGENTS.md` / `CLAUDE.md`） |
 
-用户级「技能来源」页面把 `skillRoots` / `agentsRoots` / `disabledSkillSources` 保存到
-`$DSH_HOME/prompt-scope/settings.json`：排除项覆盖部署配置，自定义根与指令目录追加到
+用户级「技能来源」与「指令来源」页面把 `skillRoots` / `agentsRoots` / `disabledSkillSources` /
+`disabledInstructionSources` 保存到 `$DSH_HOME/prompt-scope/settings.json`：排除项覆盖部署配置，
+自定义根与指令目录追加到
 `config.extraSkillRoots` / `config.extraAgentsRoots` 之后（去重）；`settings.get` / `settings.save`
 提供读写与热失效。
 

@@ -71,6 +71,36 @@ export function toggleInstructionGroup(
 }
 
 /**
+ * 组内可以按会话/层勾选的文件。
+ *
+ * 来源已被全局排除的文件由全局设置决定，勾了也不会生效；把它们从组统计与
+ * 整组勾选里剔除，避免界面给出「勾上就能恢复」的假象。
+ *
+ * @param files - 组内文件。
+ */
+export function selectableInstructionFiles(files: readonly AgentsFileInfo[]): AgentsFileInfo[] {
+	return files.filter((file) => file.sourceExcluded !== true);
+}
+
+/**
+ * 本次勾选结果里应写入禁用名单的路径。
+ *
+ * 全局来源排除优先于会话/作用域层：被排除来源的路径不写进层覆盖，
+ * 否则取消全局排除后仍会被历史覆盖挡住。
+ *
+ * @param files - 指令清单。
+ * @param enabled - displayPath → 是否勾选。
+ */
+export function disabledInstructionPaths(
+	files: readonly AgentsFileInfo[],
+	enabled: Readonly<Record<string, boolean>>,
+): string[] {
+	return files
+		.filter((file) => file.sourceExcluded !== true && enabled[file.displayPath] === false)
+		.map((file) => file.displayPath);
+}
+
+/**
  * 与某个文件「合并下发」的全部路径（含自己）。
  *
  * 同一份内容（软链或完全一样的副本）DSH 只下发一份，勾选联动才能表达

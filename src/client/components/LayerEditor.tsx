@@ -14,7 +14,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { catalog, previewPrompt } from "../api.ts";
-import { groupInstructionFiles, toggleInstructionGroup, toggleLinkedInstruction } from "../instruction-groups.ts";
+import {
+	disabledInstructionPaths,
+	groupInstructionFiles,
+	selectableInstructionFiles,
+	toggleInstructionGroup,
+	toggleLinkedInstruction,
+} from "../instruction-groups.ts";
 import { isServerOn, isSkillOn, isToolOn, normalizePath } from "../layer-selection.ts";
 import { groupSkills } from "../skill-groups.ts";
 import type {
@@ -366,9 +372,8 @@ export function LayerEditor(props: {
 		}
 		if (block.agents) {
 			next.agentsMd = {
-				disabled: (data.data?.agents ?? [])
-					.filter((file) => agentsEnabled[file.displayPath] === false)
-					.map((file) => file.displayPath),
+				// 全局来源排除优先于层覆盖：不把被排除来源的路径写进本层。
+				disabled: disabledInstructionPaths(data.data?.agents ?? [], agentsEnabled),
 			};
 		}
 		return next;
@@ -401,9 +406,14 @@ export function LayerEditor(props: {
 	const toolOn = (server: string, tool: string): boolean => (block.mcp
 		? serverChecks[server] !== false && toolChecks[server]?.[tool] !== false
 		: (effective === undefined ? true : isToolOn(effective.mcp, server, tool)));
+	/** 来源被全局排除的文件：本层勾选无效，也不写进覆盖。 */
+	const sourceExcludedPaths = useMemo(
+		() => new Set((data.data?.agents ?? []).filter((file) => file.sourceExcluded === true).map((file) => file.displayPath)),
+		[data.data?.agents],
+	);
 	const agentOn = (displayPath: string): boolean => (block.agents
-		? agentsEnabled[displayPath] !== false
-		: !(effective?.agentsMd.disabled.includes(displayPath) ?? false));
+		? !sourceExcludedPaths.has(displayPath) && agentsEnabled[displayPath] !== false
+		: !sourceExcludedPaths.has(displayPath) && !(effective?.agentsMd.disabled.includes(displayPath) ?? false));
 
 	/** 跟随时说明内容来自哪里（能力方案 / 工作区层 / 全局层 / 默认）。 */
 	// 跟随态说明「块跟随的到底是谁」：能力方案优先；工作区层再退到全局层；
@@ -485,37 +495,47 @@ export function LayerEditor(props: {
 				{instructionGroups.length === 0 ? <div className="dps-muted">{t("empty")}</div> : (
 					<div className="dps-skillGroups">
 						{instructionGroups.map((group) => {
-							const enabledCount = group.files.filter((file) => agentOn(file.displayPath)).length;
+							// 来源被全局排除的文件不参与本层的组统计与整组勾选。
+							const selectable = selectableInstructionFiles(group.files);
+							const enabledCount = selectable.filter((file) => agentOn(file.displayPath)).length;
 							return (
 								<div key={group.key} className="dps-skillGroup">
 									<div className="dps-skillGroupHead">
 										<Checkbox
-											checked={enabledCount === group.files.length}
-											indeterminate={enabledCount > 0 && enabledCount < group.files.length}
-											disabled={!block.agents}
+											checked={selectable.length > 0 && enabledCount === selectable.length}
+											indeterminate={enabledCount > 0 && enabledCount < selectable.length}
+											disabled={!block.agents || selectable.length === 0}
 											label={(
 												<span className="dps-skillGroupTitle">
 													{group.step === undefined ? null : <Badge tone="brand">{t("agents.step", { step: group.step })}</Badge>}
 													<span className="dps-mono">{group.source ?? t("agents.groupUnknown")}</span>
 												</span>
 											)}
-											onChange={(checked) => setAgentsEnabled((current) => toggleInstructionGroup(current, group, checked))}
+											onChange={(checked) => setAgentsEnabled((current) => toggleInstructionGroup(
+												current,
+												{ ...group, files: selectable },
+												checked,
+											))}
 										/>
 									</div>
 									<div className="dps-skillGroupBody">
-										{group.files.map((file) => (
-											<div key={file.displayPath} className="dps-rowWrap">
-												<Checkbox
-													checked={agentOn(file.displayPath)}
-													disabled={!block.agents}
-													label={<span className="dps-mono">{file.displayPath}</span>}
-													onChange={(checked) => setAgentsEnabled((current) => toggleLinkedInstruction(current, data.data?.agents ?? [], file.displayPath, checked))}
-												/>
-												{file.mergeLeader === undefined ? null : (
-													<span className="dps-faint">{t("session.agentsMdMerged", { count: (file.mergedWith?.length ?? 0) + 1 })}</span>
-												)}
-											</div>
-										))}
+										{group.files.map((file) => {
+											const sourceExcluded = file.sourceExcluded === true;
+											return (
+												<div key={file.displayPath} className="dps-rowWrap">
+													<Checkbox
+														checked={sourceExcluded ? false : agentOn(file.displayPath)}
+														disabled={!block.agents || sourceExcluded}
+														label={<span className="dps-mono">{file.displayPath}</span>}
+														onChange={(checked) => setAgentsEnabled((current) => toggleLinkedInstruction(current, data.data?.agents ?? [], file.displayPath, checked))}
+													/>
+													{file.mergeLeader === undefined ? null : (
+														<span className="dps-faint">{t("session.agentsMdMerged", { count: (file.mergedWith?.length ?? 0) + 1 })}</span>
+													)}
+													{sourceExcluded ? <Badge tone="warn">{t("agents.excludedBadge")}</Badge> : null}
+												</div>
+											);
+										})}
 									</div>
 								</div>
 							);
@@ -676,7 +696,7 @@ export function LayerEditor(props: {
 				onClose={() => setInstructionPreviewOpen(false)}
 				{...(workspace && cwd !== undefined ? { cwd } : {})}
 				disabled={block.agents
-					? (data.data?.agents ?? []).filter((file) => agentsEnabled[file.displayPath] === false).map((file) => file.displayPath)
+					? disabledInstructionPaths(data.data?.agents ?? [], agentsEnabled)
 					: (effective?.agentsMd.disabled ?? [])}
 			/>
 

@@ -2077,6 +2077,49 @@ async function checkSettingsSources(ctx) {
 		}
 		rmSync(root, { recursive: true, force: true });
 	}
+
+	// 指令来源排除：设置持久化、生效值与 catalog.agents 的排除态必须一致。
+	try {
+		const excludedSave = expectOk(
+			await call("settings.save", { disabledInstructionSources: ["user-dsh"] }),
+			"settings.save(disabledInstructionSources)",
+		);
+		assert(
+			asStringArray(asRecord(excludedSave.settings, "settings.save settings").disabledInstructionSources ?? [], "disabledInstructionSources")
+				.includes("user-dsh"),
+			"settings.save 未保存 disabledInstructionSources",
+		);
+		assert(
+			asStringArray(asRecord(excludedSave.effective, "settings.save effective").disabledInstructionSources ?? [], "effective.disabledInstructionSources")
+				.includes("user-dsh"),
+			"settings.save 的生效值应包含被排除的指令来源",
+		);
+		const excludedAgents = expectOk(await call("catalog.agents", { cwd: PROJECT_ROOT }), "catalog.agents(excluded source)");
+		for (const item of excludedAgents.items) {
+			const entry = asRecord(item, "catalog.agents item");
+			assert(typeof entry.source === "string" && entry.source !== "", "catalog.agents 条目应带来源标签");
+			if (entry.source === "user-dsh") {
+				assert(entry.sourceExcluded === true, "被排除来源的指令文件应标记 sourceExcluded");
+				assert(entry.enabled === false, "被排除来源的指令文件应显示为未启用");
+			}
+			else {
+				assert(entry.sourceExcluded !== true, `未排除来源 ${String(entry.source)} 不应被标记 sourceExcluded`);
+			}
+		}
+		const badSource = await call("settings.save", { disabledInstructionSources: ["Bad Source!"] });
+		assert(
+			badSource.status === 200 && badSource.json?.ok === false && badSource.json.code === "bad-request",
+			"非法指令来源标签必须返回 bad-request",
+		);
+	}
+	finally {
+		await call("settings.save", { disabledInstructionSources: [] });
+	}
+	const resetAgents = expectOk(await call("catalog.agents", { cwd: PROJECT_ROOT }), "catalog.agents(reset source)");
+	assert(
+		resetAgents.items.every((item) => asRecord(item, "item").sourceExcluded !== true),
+		"取消指令来源排除后不应残留 sourceExcluded",
+	);
 }
 
 // ---------------------------------------------------------------------------

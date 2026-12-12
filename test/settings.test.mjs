@@ -22,6 +22,7 @@ const BASE_CONFIG = {
 	ignoreAgentsMd: true,
 	sessionCacheMax: 200,
 	disabledSkillSources: [],
+	disabledInstructionSources: [],
 	pendingSelectionTtlMs: 120_000,
 	openaiSkills: true,
 	extraSkillRoots: [],
@@ -126,13 +127,48 @@ test("settings: 按字段部分更新，任一页签保存不清空另一页签�
 		const agentsRoot = makeRoot(root, "agents-a");
 		store.saveSkillSettings({ skillRoots: [skillRoot], disabledSkillSources: ["bundled"] });
 		// 「指令来源」页签只提交指令文件目录。
-		const saved = store.saveSkillSettings({ agentsRoots: [agentsRoot] });
+		const saved = store.saveSkillSettings({
+			agentsRoots: [agentsRoot],
+			disabledInstructionSources: ["user-dsh"],
+		});
 		assert.deepEqual(saved.skillRoots, [skillRoot], "保存指令目录不应清空技能根");
 		assert.deepEqual(saved.agentsRoots, [agentsRoot]);
 		assert.deepEqual(saved.disabledSkillSources, ["bundled"], "保存指令目录不应清空排除来源");
+		assert.deepEqual(saved.disabledInstructionSources, ["user-dsh"]);
 		// 「技能来源」页签只提交技能根与排除来源。
 		const back = store.saveSkillSettings({ skillRoots: [], disabledSkillSources: [] });
 		assert.deepEqual(back.agentsRoots, [agentsRoot], "保存技能来源不应清空指令目录");
+		assert.deepEqual(back.disabledInstructionSources, ["user-dsh"], "保存技能来源不应清空指令来源排除");
+	});
+});
+
+test("settings: 指令来源排除按字段保存、去重并拒绝非法标签", () => {
+	withStore((store) => {
+		const saved = store.saveSkillSettings({
+			disabledInstructionSources: ["user-dsh", "session-nested", "user-dsh"],
+		});
+		assert.deepEqual(saved.disabledInstructionSources, ["user-dsh", "session-nested"]);
+		assert.deepEqual(store.getSkillSettings().disabledInstructionSources, ["user-dsh", "session-nested"]);
+		throwsCode(() => store.saveSkillSettings({
+			disabledInstructionSources: ["Bad Source!"],
+		}), "bad-request");
+		throwsCode(() => store.saveSkillSettings({
+			disabledInstructionSources: "user-dsh",
+		}), "bad-request");
+	});
+});
+
+test("settings: 旧文件缺少 disabledInstructionSources 时按空列表读取", () => {
+	withStore((store, root) => {
+		writeFileSync(join(root, "settings.json"), JSON.stringify({
+			skillRoots: [],
+			agentsRoots: [],
+			disabledSkillSources: ["bundled"],
+			updatedAt: "2026-01-01T00:00:00.000Z",
+		}), "utf8");
+		const settings = store.getSkillSettings();
+		assert.deepEqual(settings.disabledInstructionSources, []);
+		assert.deepEqual(settings.disabledSkillSources, ["bundled"]);
 	});
 });
 
@@ -183,21 +219,25 @@ test("mergeSkillSources: 用户设置覆盖排除来源，根合并去重", () =
 		extraSkillRoots: ["/deployment/skills"],
 		extraAgentsRoots: [],
 		disabledSkillSources: ["bundled"],
+		disabledInstructionSources: ["project"],
 	};
 	assert.deepEqual(mergeSkillSources(config, null), {
 		extraRoots: ["/deployment/skills"],
 		extraAgentsRoots: [],
 		disabledSkillSources: ["bundled"],
+		disabledInstructionSources: ["project"],
 	});
 	assert.deepEqual(mergeSkillSources(config, {
 		skillRoots: ["/user/skills", "/deployment/skills"],
 		agentsRoots: [],
 		disabledSkillSources: [],
+		disabledInstructionSources: ["user-dsh"],
 		updatedAt: "2026-01-01T00:00:00.000Z",
 	}), {
 		extraRoots: ["/deployment/skills", "/user/skills"],
 		extraAgentsRoots: [],
 		disabledSkillSources: [],
+		disabledInstructionSources: ["user-dsh"],
 	});
 });
 
@@ -206,15 +246,16 @@ test("mergeSkillSources: 两组追加路径各自合并去重，互不干扰", (
 		extraSkillRoots: ["/deploy/skills"],
 		extraAgentsRoots: ["/deploy/agents"],
 		disabledSkillSources: [],
+		disabledInstructionSources: [],
 	};
 	const merged = mergeSkillSources(config, {
 		skillRoots: ["/user/skills"],
 		agentsRoots: ["/deploy/agents", "/user/agents"],
 		disabledSkillSources: [],
+		disabledInstructionSources: [],
 		updatedAt: "2026-01-01T00:00:00.000Z",
 	});
 	assert.deepEqual(merged.extraRoots, ["/deploy/skills", "/user/skills"]);
 	// 部署项排在前且去重：/deploy/agents 重复出现只保留一次。
 	assert.deepEqual(merged.extraAgentsRoots, ["/deploy/agents", "/user/agents"]);
 });
-

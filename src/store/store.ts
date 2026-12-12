@@ -178,6 +178,8 @@ function isSkillSettings(value: unknown): value is SkillSettings {
 	if (value.agentsRoots !== undefined && !isStringArray(value.agentsRoots)) return false;
 	// `disabledPluginToolSources` 同上：旧文件没有该字段时按空列表处理。
 	if (value.disabledPluginToolSources !== undefined && !isStringArray(value.disabledPluginToolSources)) return false;
+	// `disabledInstructionSources` 同样是后加字段：缺失合法，存在时必须是字符串数组。
+	if (value.disabledInstructionSources !== undefined && !isStringArray(value.disabledInstructionSources)) return false;
 	// `projectMcp` 是后加字段：旧文件缺失合法；存在时只做宽松形态校验。
 	if (value.projectMcp !== undefined) {
 		if (!isPlainObject(value.projectMcp)) return false;
@@ -775,6 +777,7 @@ export class PromptScopeStore {
 			skillRoots: raw.skillRoots,
 			agentsRoots: raw.agentsRoots ?? [],
 			disabledSkillSources: raw.disabledSkillSources,
+			disabledInstructionSources: raw.disabledInstructionSources ?? [],
 			disabledPluginToolSources: raw.disabledPluginToolSources ?? [],
 			// 旧文件缺少 projectMcp 时按关闭处理；旧 trusted 字段直接忽略。
 			projectMcp: {
@@ -798,6 +801,7 @@ export class PromptScopeStore {
 			skillRoots: clean.skillRoots ?? previous?.skillRoots ?? [],
 			agentsRoots: clean.agentsRoots ?? previous?.agentsRoots ?? [],
 			disabledSkillSources: clean.disabledSkillSources ?? previous?.disabledSkillSources ?? [],
+			disabledInstructionSources: clean.disabledInstructionSources ?? previous?.disabledInstructionSources ?? [],
 			disabledPluginToolSources: clean.disabledPluginToolSources ?? previous?.disabledPluginToolSources ?? [],
 			projectMcp: {
 				enabled: clean.projectMcp?.enabled ?? previous?.projectMcp.enabled ?? false,

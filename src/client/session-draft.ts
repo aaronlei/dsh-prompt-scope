@@ -17,6 +17,7 @@
  * @module dsh-prompt-scope/client/session-draft
  */
 import type { AgentSession, AgentsFileInfo, EffectiveConfig, McpServerInfo, Overrides, Plan, PlanMcp, PlanPluginTools, PluginToolSourceInfo, PreparedSelection, ProjectMcpDiscovery, PromptProfile, ScopeLayer, SelectionMode, SessionStateResult, SkillRootInfo, SkillSummary } from "./types.ts";
+import { disabledInstructionPaths } from "./instruction-groups.ts";
 import { pluginGroupOf } from "./plugin-groups.ts";
 
 /** 面板加载到的全部数据。 */
@@ -286,10 +287,8 @@ export function overridesOf(data: PanelData, draft: PanelDraft): Overrides | und
 			: { mode: "all", enabled: [], disabled: unchecked };
 	}
 	if (draft.dirty.agentsMd) {
-		const disabled = data.instructionFiles
-			.filter((file) => draft.instructionEnabled[file.displayPath] === false)
-			.map((file) => file.displayPath);
-		overrides.agentsMd = { disabled };
+		// 全局来源排除优先于会话层：不把被排除来源的路径写进覆盖，取消全局排除后自动恢复。
+		overrides.agentsMd = { disabled: disabledInstructionPaths(data.instructionFiles, draft.instructionEnabled) };
 	}
 	if (draft.dirty.mcp) overrides.mcp = mcpOverrideOf(data, draft);
 	if (draft.dirty.pluginTools) overrides.pluginTools = pluginToolsOverrideOf(data, draft);

@@ -59,6 +59,7 @@ import {
 	PLUGIN_STEP,
 	instructionSectionsFromText,
 	isDuplicateInstruction,
+	isInstructionExcludedBySource,
 	markInstructionDuplicates,
 	mergeInstructionSections,
 	messageText,
@@ -216,7 +217,9 @@ interface InstructionEntry {
 	step: number;
 	/** 来源标签：`user-dsh` / `user-agents` / `project` / `plugin-extra`。 */
 	source: string;
-	/** 用户是否启用（会话级禁用名单）；与「读不到正文」是两回事。 */
+	/** 所属来源是否被全局排除（`settings.json` 的 `disabledInstructionSources`）。 */
+	sourceExcluded: boolean;
+	/** 用户是否启用（会话级禁用名单 + 全局来源排除）；与「读不到正文」是两回事。 */
 	enabled: boolean;
 	/** 是否来自本插件追加目录（`extraAgentsRoots`）。 */
 	extra: boolean;
@@ -1538,6 +1541,7 @@ export class SessionRuntime {
 				enabled: entry.enabled,
 				step: entry.step,
 				source: entry.source,
+				...(entry.sourceExcluded ? { sourceExcluded: true } : {}),
 				...(mark.group === undefined ? {} : { mergeLeader: mark.group }),
 				...(mark.mergedWith.length === 0 ? {} : { mergedWith: [...mark.mergedWith] }),
 			};
@@ -1594,8 +1598,12 @@ export class SessionRuntime {
 	 * @param agent - 目标会话。
 	 * @param disabled - 本次判定下视为禁用的 displayPath 集合（可以是草稿）。
 	 */
-	private async instructionEntries(agent: Agent, disabled: ReadonlySet<string>): Promise<InstructionEntry[]> {
-		return this.instructionEntriesAt(this.cwdOf(agent), disabled);
+	private async instructionEntries(
+		agent: Agent,
+		disabled: ReadonlySet<string>,
+		disabledSources?: ReadonlySet<string>,
+	): Promise<InstructionEntry[]> {
+		return this.instructionEntriesAt(this.cwdOf(agent), disabled, disabledSources);
 	}
 
 	/**
@@ -1606,26 +1614,34 @@ export class SessionRuntime {
 	 * @param cwd - 工作区目录。
 	 * @param disabled - 本次判定下视为禁用的 displayPath 集合。
 	 */
-	private async instructionEntriesAt(cwd: string, disabled: ReadonlySet<string>): Promise<InstructionEntry[]> {
+	private async instructionEntriesAt(
+		cwd: string,
+		disabled: ReadonlySet<string>,
+		disabledSources?: ReadonlySet<string>,
+	): Promise<InstructionEntry[]> {
 		const hosted = await this.hostedAgentsFilesAt(cwd);
 		const extra = this.extraAgentsFiles(hosted);
 		const dshGlobal = join(resolveDshHome(), "AGENTS.md");
 		const agentsGlobal = join(resolveAgentsHome(), "AGENTS.md");
+		const excludedSources = disabledSources ?? new Set(this.skillSources().disabledInstructionSources);
 		const entryOf = (file: { displayPath: string; absolutePath: string }, isExtra: boolean): InstructionEntry => {
 			// 序号与「指令来源」页同一套：1 用户级 $DSH_HOME、2 $DSH_AGENTS_HOME、
 			// 3 项目链（含 .local 覆盖层）、5 本插件追加目录。会话内动态补读（4）不在基线清单里。
 			const step = isExtra
 				? PLUGIN_STEP
 				: (file.absolutePath === dshGlobal ? 1 : (file.absolutePath === agentsGlobal ? 2 : 3));
-			const enabled = !disabled.has(file.displayPath);
+			const source = step === 1
+				? "user-dsh"
+				: (step === 2 ? "user-agents" : (step === 3 ? "project" : "plugin-extra"));
+			const sourceExcluded = excludedSources.has(source);
+			const enabled = !disabled.has(file.displayPath) && !sourceExcluded;
 			return {
 				displayPath: file.displayPath,
 				absolutePath: file.absolutePath,
 				realPath: realpathOf(file.absolutePath),
 				step,
-				source: step === 1
-					? "user-dsh"
-					: (step === 2 ? "user-agents" : (step === 3 ? "project" : "plugin-extra")),
+				source,
+				sourceExcluded,
 				enabled,
 				extra: isExtra,
 				content: enabled ? this.readInstructionSource(file.absolutePath) : undefined,
@@ -2319,7 +2335,8 @@ export class SessionRuntime {
 			await this.projectMcp.awaitPending(agent);
 			const decision = await next();
 			try {
-				return await this.injectExtraInstructions(agent, this.filterInstructionMessages(agent, decision));
+				const filtered = await this.filterInstructionMessages(agent, decision);
+				return await this.injectExtraInstructions(agent, filtered);
 			}
 			catch (error) {
 				this.deps.logger.warn(`[prompt-scope] 过滤/注入 AGENTS.md 失败：${errorMessage(error)}`);
@@ -2457,21 +2474,51 @@ export class SessionRuntime {
 	 * @param decision - 宿主 `next()` 返回的决策。
 	 * @returns 过滤后的决策；未命中任何禁用项时原样返回。
 	 */
-	private filterInstructionMessages(agent: Agent, decision: PreStepDecision): PreStepDecision {
+	private async filterInstructionMessages(agent: Agent, decision: PreStepDecision): Promise<PreStepDecision> {
 		const disabled = new Set(this.effective(agent).config.agentsMd.disabled);
-		if (disabled.size === 0) return decision;
+		const disabledSources = new Set(this.skillSources().disabledInstructionSources);
+		if (disabled.size === 0 && disabledSources.size === 0) return decision;
 		if (decision.kind !== "enter") return decision;
+		// 来源排除按「路径 → 来源」判定；动态补读的子目录文件不在清单里，按 session-nested 兜底。
+		const sourceByPath = disabledSources.size === 0
+			? new Map<string, string>()
+			: await this.instructionSourceMap(agent, disabled, disabledSources);
 		let changed = false;
 		const messages = decision.messages.map((message) => {
-			const filtered = this.filterInstructionMessage(message, disabled);
+			const filtered = this.filterInstructionMessage(message, disabled, sourceByPath, disabledSources);
 			if (filtered !== message) changed = true;
 			return filtered;
 		});
 		return changed ? { ...decision, messages } : decision;
 	}
 
-	/** 过滤单条消息：按 `Instructions from:` 前缀切掉被禁用文件的段落。 */
-	private filterInstructionMessage(message: StepMessage, disabled: ReadonlySet<string>): StepMessage {
+	/**
+	 * 来源排除用的「displayPath → 来源」表。
+	 *
+	 * 与面板、预览共用同一套发现：宿主的基线清单（用户级 + 项目链）来自
+	 * `discoverBaselineInstructionFiles`，本插件追加目录按 `plugin-extra` 记。
+	 * 只在确实有来源被排除时才扫描（例如会话内动态补读的路径交给兜底判定）。
+	 *
+	 * @param agent - 会话。
+	 * @param disabled - 会话级禁用名单（不参与来源判定，只为与别处共用发现逻辑）。
+	 * @param disabledSources - 被全局排除的来源标签。
+	 */
+	private async instructionSourceMap(
+		agent: Agent,
+		disabled: ReadonlySet<string>,
+		disabledSources: ReadonlySet<string>,
+	): Promise<Map<string, string>> {
+		const entries = await this.instructionEntries(agent, disabled, disabledSources);
+		return new Map(entries.map((entry) => [entry.displayPath, entry.source]));
+	}
+
+	/** 过滤单条消息：按 `Instructions from:` 前缀切掉被禁用或来源被排除的段落。 */
+	private filterInstructionMessage(
+		message: StepMessage,
+		disabled: ReadonlySet<string>,
+		sourceByPath: ReadonlyMap<string, string>,
+		disabledSources: ReadonlySet<string>,
+	): StepMessage {
 		const record = message as unknown as {
 			source?: { kind?: string; changes?: { path?: string }[] };
 			content?: unknown[];
@@ -2485,7 +2532,8 @@ export class SessionRuntime {
 				.map((change) => change?.path)
 				.filter((path): path is string => typeof path === "string"),
 		);
-		const targets = [...disabled].filter((path) => present.has(path));
+		const targets = [...present].filter((path) =>
+			disabled.has(path) || isInstructionExcludedBySource(sourceByPath, disabledSources, path));
 		if (targets.length === 0) return message;
 
 		let changed = false;

@@ -1,7 +1,8 @@
 /**
  * 技能来源设置的合并。
  *
- * 部署配置（`config.extraSkillRoots` / `config.disabledSkillSources`）提供默认值；
+ * 部署配置（`config.extraSkillRoots` / `config.disabledSkillSources` /
+ * `config.disabledInstructionSources`）提供默认值；
  * 用户在设置页保存的 `$DSH_HOME/prompt-scope/settings.json` 覆盖排除项并追加自定义根。
  * 纯函数，便于单测；不读写文件。
  *
@@ -14,13 +15,14 @@ import type { EffectiveSkillSources, SkillSettingsRecord } from "./types.ts";
 /** 合并所需的部署配置子集。 */
 export type SkillSourceConfig = Pick<
 	Config,
-	"extraSkillRoots" | "extraAgentsRoots" | "disabledSkillSources"
+	"extraSkillRoots" | "extraAgentsRoots" | "disabledSkillSources" | "disabledInstructionSources"
 >;
 
 /**
  * 合并部署配置与用户级技能来源设置。
  *
  * - `disabledSkillSources`：用户设置存在时整体覆盖部署值；
+ * - `disabledInstructionSources`：同上，用户设置存在时整体覆盖部署值；
  * - 自定义根：部署根 + 用户根合并去重（部署配置不能被用户删除）。
  *
  * @param config - 部署配置。
@@ -35,6 +37,7 @@ export function mergeSkillSources(
 		extraRoots: mergePaths(config.extraSkillRoots, stored?.skillRoots),
 		extraAgentsRoots: mergePaths(config.extraAgentsRoots, stored?.agentsRoots),
 		disabledSkillSources: stored?.disabledSkillSources ?? config.disabledSkillSources,
+		disabledInstructionSources: stored?.disabledInstructionSources ?? config.disabledInstructionSources,
 	};
 }
 

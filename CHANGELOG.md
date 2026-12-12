@@ -2,6 +2,23 @@
 
 ## 0.2.3 — 未发布
 
+### 新增：「指令来源」支持按来源整体排除
+
+- **入口**：指令来源页每张来源卡片新增「排除此来源」勾选，与技能来源页同款；保存进全局设置
+  `settings.json` 的 `disabledInstructionSources`（部署配置同名默认值可被用户设置覆盖）。
+- **生效方式**：宿主仍按自己的规则读取 `AGENTS.md` / `CLAUDE.md`，本插件在 `agent/pre-step`
+  注入前把对应来源的段从消息里裁掉——基线清单按宿主 `discoverBaselineInstructionFiles` 的
+  displayPath → 来源判定（`user-dsh` / `user-agents` / `project`），不在清单里的动态补读路径按
+  `session-nested` 兜底；本插件追加目录被排除时不再补发，并给已下发内容发撤回。已进入会话历史的
+  内容不回溯删除。
+- **优先级**：全局来源排除优先于会话抽屉与作用域层的逐份勾选，被排除文件在两处显示「来源已排除」
+  且不可勾选；保存会话/层覆盖时不把被排除路径写进 `agentsMd.disabled`，取消全局排除后自动恢复。
+  预览（`preview.instructions`）与 `catalog.agents` 同步反映排除态（`sourceExcluded`）。
+- **验证**：`pnpm typecheck`、`pnpm test`（399 项）、`pnpm build`、`pnpm test:client`（locale 548 键）通过；
+  隔离实例真机验证（`.preview/verify-instruction-sources.mjs`）：来源页勾选保存、`settings.get` 持久化、
+  `catalog.agents` 标记 `sourceExcluded`/`enabled=false`、指令预览不再包含被排除来源正文、会话抽屉行不可
+  勾选且带「来源已排除」、取消排除后恢复。
+
 ### 修复：作用域层编辑面板的 overrides 回传无限循环，预览弹窗永远加载中
 
 - **问题**：`a1187af` 把 `draft.overrides` 加进 LayerEditor `buildOverrides` 的依赖后，编辑器

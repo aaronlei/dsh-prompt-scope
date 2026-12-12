@@ -180,6 +180,8 @@ export interface SkillSettingsRecord {
 	skillRoots: string[];
 	agentsRoots: string[];
 	disabledSkillSources: string[];
+	/** 全局排除的指令来源标签；旧文件缺失时为空列表。 */
+	disabledInstructionSources: string[];
 	/** 全局排除的插件工具组；旧文件缺失时为空列表。 */
 	disabledPluginToolSources: string[];
 	/** 项目 MCP 自动发现设置；旧文件缺失按关闭处理。 */
@@ -195,6 +197,8 @@ export interface EffectiveSkillSources {
 	extraAgentsRoots: string[];
 	/** 实际排除的来源标签。 */
 	disabledSkillSources: string[];
+	/** 实际排除的指令来源标签。 */
+	disabledInstructionSources: string[];
 }
 
 /** 会话前选择（pending）记录。 */
@@ -232,6 +236,8 @@ export interface AgentsFileItem {
 	step: number;
 	/** 来源标签：`user-dsh` / `user-agents` / `project` / `plugin-extra`。 */
 	source: string;
+	/** 所属来源已被全局排除（`settings.json` 的 `disabledInstructionSources`）。 */
+	sourceExcluded?: boolean;
 	/**
 	 * 合并组：内容相同（软链或完全一样的副本）的文件共用一份下发，勾选联动。
 	 *

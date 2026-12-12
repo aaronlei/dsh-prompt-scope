@@ -243,6 +243,42 @@ export interface PreviewInstructionResult {
 /** 本插件追加目录的读取序号；面板分组与「宿主/插件」消息拆分都用它。 */
 export const PLUGIN_STEP = 5;
 
+/** 不在基线清单里的指令路径（宿主会话内动态补读的子目录）的来源标签。 */
+export const SESSION_NESTED_INSTRUCTION_SOURCE = "session-nested";
+
+/**
+ * 一份指令文件属于哪个来源。
+ *
+ * 基线清单（宿主发现 + 本插件追加目录）里的路径直接查表；动态补读的子目录文件
+ * 不在清单里，按「会话内动态」归类——这是排除 `session-nested` 的判定依据。
+ *
+ * @param sourceByPath - displayPath → 来源标签。
+ * @param displayPath - 待判定的模型可见路径。
+ * @returns 来源标签。
+ */
+export function instructionSourceOf(
+	sourceByPath: ReadonlyMap<string, string>,
+	displayPath: string,
+): string {
+	return sourceByPath.get(displayPath) ?? SESSION_NESTED_INSTRUCTION_SOURCE;
+}
+
+/**
+ * 这份指令文件是否因所属来源被全局排除而不应下发。
+ *
+ * @param sourceByPath - displayPath → 来源标签。
+ * @param disabledSources - 被全局排除的来源标签。
+ * @param displayPath - 待判定的模型可见路径。
+ */
+export function isInstructionExcludedBySource(
+	sourceByPath: ReadonlyMap<string, string>,
+	disabledSources: ReadonlySet<string>,
+	displayPath: string,
+): boolean {
+	if (disabledSources.size === 0) return false;
+	return disabledSources.has(instructionSourceOf(sourceByPath, displayPath));
+}
+
 /**
  * 按当前配置推算指令消息（**预览**，不等会话先发一次请求）。
  *

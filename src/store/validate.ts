@@ -727,7 +727,15 @@ export function validateSkillSettingsInput(value: unknown): Partial<SkillSetting
 	// `openaiSkills` 是已废弃字段：旧客户端仍可能传，接受但忽略，不参与生效计算。
 	assertKnownKeys(
 		record,
-		["openaiSkills", "skillRoots", "agentsRoots", "disabledSkillSources", "disabledPluginToolSources", "projectMcp"],
+		[
+			"openaiSkills",
+			"skillRoots",
+			"agentsRoots",
+			"disabledSkillSources",
+			"disabledInstructionSources",
+			"disabledPluginToolSources",
+			"projectMcp",
+		],
 		"技能来源设置",
 	);
 	if (record.openaiSkills !== undefined && typeof record.openaiSkills !== "boolean") {
@@ -759,6 +767,26 @@ export function validateSkillSettingsInput(value: unknown): Partial<SkillSetting
 			sources.push(item);
 		}
 		result.disabledSkillSources = sources;
+	}
+
+	// 指令来源与技能来源共用同一套标签规则（`user-dsh`、`session-nested` 等都符合）。
+	if (record.disabledInstructionSources !== undefined) {
+		const rawSources = record.disabledInstructionSources;
+		if (!Array.isArray(rawSources)) throw badRequest("disabledInstructionSources 必须是字符串数组");
+		if (rawSources.length > SKILL_SETTINGS_LIMITS.sources) {
+			throw badRequest(`disabledInstructionSources 最多 ${String(SKILL_SETTINGS_LIMITS.sources)} 项`);
+		}
+		const sources: string[] = [];
+		const seenSources = new Set<string>();
+		for (const item of rawSources) {
+			if (typeof item !== "string" || !SKILL_SOURCE_LABEL.test(item)) {
+				throw badRequest(`disabledInstructionSources 含非法来源标签：${String(item)}`);
+			}
+			if (seenSources.has(item)) continue;
+			seenSources.add(item);
+			sources.push(item);
+		}
+		result.disabledInstructionSources = sources;
 	}
 
 	if (record.disabledPluginToolSources !== undefined) {

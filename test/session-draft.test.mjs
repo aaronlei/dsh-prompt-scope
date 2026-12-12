@@ -263,6 +263,21 @@ test("agentsMd: 取消勾选生成禁用名单，重新勾选则清空", () => {
 	assert.deepEqual(overridesOf(data, allOn)?.agentsMd, { disabled: [] });
 });
 
+test("agentsMd: 全局来源排除的路径不写进会话禁用名单", () => {
+	const data = panelData({
+		instructionFiles: [
+			{ displayPath: "~/.dsh/AGENTS.md", absolutePath: "/home/u/.dsh/AGENTS.md", enabled: false, sourceExcluded: true },
+			{ displayPath: "AGENTS.md", absolutePath: "/repo/AGENTS.md", enabled: true },
+		],
+	});
+	const draft = draftOf(data, "");
+	assert.equal(draft.instructionEnabled["~/.dsh/AGENTS.md"], false, "Host 已把被排除来源标成未启用");
+	const next = { ...draft, dirty: { ...draft.dirty, agentsMd: true } };
+	// 全局排除优先：只提交用户真正取消勾选的其它文件，不把来源排除写进会话层，
+	// 否则取消全局排除后仍会被历史覆盖挡住。
+	assert.deepEqual(overridesOf(data, next)?.agentsMd, { disabled: [] });
+});
+
 test("agentsMd: 未改动时不写 agentsMd，保留既有覆盖", () => {
 	const existing = { agentsMd: { disabled: ["AGENTS.md"] } };
 	const state = {

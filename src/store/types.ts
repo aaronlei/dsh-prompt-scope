@@ -281,6 +281,8 @@ export interface SkillSettings {
 	agentsRoots: string[];
 	/** 从目录与模型可见技能中排除的来源标签。 */
 	disabledSkillSources: string[];
+	/** 从模型可见指令中排除的指令来源标签（如 `user-dsh`、`project`）。 */
+	disabledInstructionSources: string[];
 	/**
 	 * 全局排除的插件工具组（按工具名首段聚合，如 `mcp_connector`、`read`）。
 	 *
@@ -298,6 +300,7 @@ export interface SkillSettingsInput {
 	skillRoots: string[];
 	agentsRoots: string[];
 	disabledSkillSources: string[];
+	disabledInstructionSources: string[];
 	disabledPluginToolSources: string[];
 	/** 项目 MCP 自动发现设置（部分更新）。 */
 	projectMcp?: Partial<ProjectMcpSettings>;

@@ -42,6 +42,8 @@ export interface Config {
 	sessionCacheMax: number;
 	/** 从技能目录中排除的来源（如 user-agents）。 */
 	disabledSkillSources: string[];
+	/** 从模型可见指令中排除的指令来源（如 user-dsh、project）。 */
+	disabledInstructionSources: string[];
 	/** 新建会话时最多等待多少毫秒的会话前选择（pending 记录过期时间）。 */
 	pendingSelectionTtlMs: number;
 	/** 追加的用户技能目录（绝对路径；按自定义来源 openai-custom 处理）。 */
@@ -60,6 +62,7 @@ export const Config: Schema<Config> = Schema.object({
 	ignoreAgentsMd: Schema.boolean().default(true),
 	sessionCacheMax: Schema.natural().default(200),
 	disabledSkillSources: Schema.array(String).default([]),
+	disabledInstructionSources: Schema.array(String).default([]),
 	pendingSelectionTtlMs: Schema.natural().default(120_000),
 	extraSkillRoots: Schema.array(String).default([]),
 	extraAgentsRoots: Schema.array(String).default([]),
