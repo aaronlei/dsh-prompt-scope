@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.3.1 — 2026-12-13
+
+### 修复：「插件工具」页把第三方插件工具误标为运行时注册
+
+- **问题**：`blender_inspect` / `blender_op` 等由 `dsh-blender-plugin` 注册的工具，在插件工具页
+  显示为「运行时注册」，并提示「没有对应的静态插件包」。归属判定只认包名与工具组的规范化键
+  整串相等或任意方向子串包含，而第三方插件的包名普遍带 `-plugin`（`dsh-blender-plugin` ↔
+  `blender_inspect` 没有任何共同规范化键）；包内文本兜底又把非 `-tool-` 包排除在外；DSH 的
+  `docs/tool-catalog.md` 只覆盖 shipped 工具，第三方插件天然查不到。
+- **修复**：`matchInstalledPlugin` 新增领域词根匹配——包名去掉 scope 与通用词后的专有词
+  （`dsh-blender-plugin` → `blender`）与工具名首段对齐即归属，新增导出 `domainWordsOf`；
+  包名/组名的包含关系收紧为「互为前缀」并排除 `app`、`session` 等通用词，修掉
+  `blender_session` 被 `dsh-session` 抢、`read_file` 被 `dsh-read-aloud` 抢的既存误配。
+  文本兜底保持只扫工具包：实测放开到 profile 包会让 `read_file` 被 `dsh-cost-meter` 命中。
+- **验证**：`pnpm typecheck`、`pnpm test`（401 项）、`pnpm build` 通过；按本机真实 profile 清单
+  （314 个包）核对：`blender_*` 六个工具全部归到 `dsh-blender-plugin` 并聚成一张卡，
+  `read`、`bash`、`apply_patch`、`shell`、`timeline_pull`、`web_search` 等归属与修复前一致。
+
 ## 0.3.0 — 2026-12-12
 
 > 首个公开发布版本，累积 0.2.0–0.2.3 的未发布内容。
