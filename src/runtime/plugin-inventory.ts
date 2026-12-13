@@ -7,8 +7,13 @@
  *      得到用户安装的插件包；
  *   2. 扫描 DSH 自身的安装目录（`@deepseek-ai/dsh/node_modules/@deepseek-ai/*`），
  *      得到随发行版内置的包——`list_mcp` 这类核心工具就在这里，不在 profile 清单里；
- *   3. 归属判定：先按包名与工具组规范化匹配（`dsh-mcp-connector` ↔ `mcp_connector`），
- *      包名对不上时再在包内 JS 文本里找工具名字面量（核心工具名通常是字面量）。
+ *   3. 归属判定，按可靠性从高到低：
+ *      a. DSH 构建期生成的 `docs/tool-catalog.md`（只覆盖 shipped 工具）；
+ *      b. 包名与工具组规范化匹配（`dsh-mcp-connector` ↔ `mcp_connector`），
+ *         整串对不上时只拿组名首段与包名对齐，不做任意方向的子串包含；
+ *      c. 领域词根匹配：包名里的专有词出现在工具名首段（`blender_*` ↔ `dsh-blender-plugin`）。
+ *         第三方插件的包名普遍带 `-plugin`，工具名前缀才是它能被识别的唯一依据；
+ *      d. 包内 JS 文本里找工具名字面量（核心工具名通常是字面量）。
  *
  * 匹配仍是启发式的，界面必须同时展示包名、版本、安装目录与工具清单，
  * 让用户能自己判断这个来源是什么，而不是只看到一个缩写。
@@ -341,6 +346,34 @@ function isToolPackage(pkg: InstalledPluginInfo): boolean {
 	return pkg.packageName.includes("-tool-") || pkg.packageName.endsWith("-tool");
 }
 
+/**
+ * 包名里不构成领域的通用词：出现在包名中不代表该包提供了同名工具。
+ *
+ * `apply_patch` 这类工具名很容易被 `dsh-app` 的 `app` 抢走，
+ * `session` 这类词又会让 `blender_session` 误配到 `dsh-session`。
+ */
+const GENERIC_WORDS = new Set([
+	"dsh", "plugin", "plugins", "bundle", "bundles", "app", "apps",
+	"tool", "tools", "client", "ui", "extension", "extensions", "server", "servers",
+]);
+
+/**
+ * 包名里的领域词根：去掉 scope 与通用词后长度 ≥ 4 的词。
+ *
+ * `dsh-blender-plugin` → `["blender"]`，`@huai_xin/dsh-workbuddy` → `["workbuddy"]`。
+ * 长度下限用于排除 `mcp`、`web`、`app` 这类过短、跨包重名的词。
+ *
+ * @param packageName - npm 包名。
+ * @returns 领域词根（小写）。
+ */
+export function domainWordsOf(packageName: string): string[] {
+	return packageName
+		.replace(/^@[^/]+\//, "")
+		.split(/[-_.+@/]+/)
+		.map((word) => word.toLowerCase())
+		.filter((word) => word.length >= 4 && !GENERIC_WORDS.has(word));
+}
+
 /** 词字符判定。 */
 function isWordChar(char: string): boolean {
 	return char !== "" && /[A-Za-z0-9_]/.test(char);
@@ -362,7 +395,8 @@ function containsToken(text: string, token: string): boolean {
 /**
  * 为一个工具组匹配包。
  *
- * 顺序：DSH 工具目录精确映射 → 包名规范化匹配（精确 / 包含）→
+ * 顺序：DSH 工具目录精确映射 → 包名规范化匹配（精确 / 组名首段对齐）→
+ * 领域词根匹配（`blender_*` ↔ `dsh-blender-plugin`）→
  * 包内 JS 文本独立词匹配（优先工具包，兜底动态注册）。
  *
  * @param group - 工具名分组（`pluginToolGroupOf` 的结果）。
@@ -390,17 +424,34 @@ export function matchInstalledPlugin(
 	if (key.length >= 3) {
 		const exact = packages.find((pkg) => pluginKeyOf(pkg.packageName) === key);
 		if (exact !== undefined) return exact;
-		if (key.length >= 6) {
-			const fuzzy = packages.find((pkg) => {
-				const normalized = pluginKeyOf(pkg.packageName);
-				return normalized.includes(key) || key.includes(normalized);
-			});
-			if (fuzzy !== undefined) return fuzzy;
-		}
+		// 只允许「组名与包名互为前缀」这一种包含关系（`timeline_pull` ↔ `dsh-timeline`、
+		// `browserskill` ↔ `browser-skill-dsh-plugin`）。任意位置的子串包含会让
+		// `blender_session` 被 `dsh-session` 的 `session` 抢走，让 `read_file` 被 `dsh-read-aloud` 抢走。
+		const aligned = packages.find((pkg) => {
+			const normalized = pluginKeyOf(pkg.packageName);
+			if (normalized.length < 4 || GENERIC_WORDS.has(normalized)) return false;
+			return key.startsWith(normalized) || normalized.startsWith(key);
+		});
+		if (aligned !== undefined) return aligned;
 	}
-	// 3) 包内 JS 文本兜底：只在**工具包**里找独立词。
+	// 3) 领域词根匹配：第三方插件的包名普遍带 `-plugin`，与工具前缀没有共同规范化键
+	//    （`dsh-blender-plugin` ↔ `blender_inspect`）。此时用包名里的专有词对齐工具名首段，
+	//    比包内文本扫描精确，也不受 `-tool-` 包名白名单限制。
+	const firstSegments = new Set(
+		tools
+			.map((name) => pluginKeyOf(name.split("_")[0] ?? ""))
+			.filter((segment) => segment.length >= 4),
+	);
+	if (firstSegments.size > 0) {
+		const byDomain = packages.find(
+			(pkg) => pkg.origin === "profile" && domainWordsOf(pkg.packageName).some((word) => firstSegments.has(word)),
+		);
+		if (byDomain !== undefined) return byDomain;
+	}
+	// 4) 包内 JS 文本兜底：只在**工具包**里找独立词。
 	//    统计/展示类插件（如 cost-meter 的轨迹代码）会引用大量工具名，
-	//    参与兜底会抢走归属；独立词匹配同时避免 `im_read_file` 命中 `read_file`。
+	//    参与兜底会抢走归属（`read_file` 会被 cost-meter 命中）；独立词匹配同时避免
+	//    `im_read_file` 命中 `read_file`。
 	if (tools.length === 0) return undefined;
 	return packages.filter(isToolPackage).find((pkg) => {
 		const text = packageText(pkg.path);

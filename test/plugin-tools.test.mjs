@@ -8,7 +8,7 @@ import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { matchInstalledPlugin, pluginKeyOf, pluginToolSources } from "../src/runtime/plugin-inventory.ts";
+import { domainWordsOf, matchInstalledPlugin, pluginKeyOf, pluginToolSources } from "../src/runtime/plugin-inventory.ts";
 import { pluginToolGroupOf, pluginToolServer, pluginToolServerOf } from "../src/plugin-tools.ts";
 import { SessionRuntime } from "../src/runtime/session-runtime.ts";
 import { PromptScopeStore } from "../src/store/store.ts";
@@ -165,6 +165,40 @@ test("plugin-inventory: 包名对不上时按包内 JS 文本归属（DSH 内建
 	const matched = matchInstalledPlugin("list_mcp", ["list_mcp"], [pkg]);
 	assert.equal(matched?.packageName, "@deepseek-ai/dsh-tool-mcp", "核心工具名在 DSH 包内是字面量，应能归属");
 	assert.equal(matched?.origin, "dsh");
+});
+
+test("plugin-inventory: 第三方插件按包名词根归属（dsh-blender-plugin）", () => {
+	const packages = [
+		{ packageName: "@deepseek-ai/dsh-session", version: "1", path: "/tmp/none-dsh-session", origin: "dsh" },
+		{ packageName: "dsh-blender-plugin", version: "3.1.0", path: "/tmp/none-blender", origin: "profile" },
+	];
+	assert.deepEqual(domainWordsOf("dsh-blender-plugin"), ["blender"]);
+	assert.deepEqual(domainWordsOf("@deepseek-ai/dsh-tool-web"), [], "通用词不构成领域词根");
+	assert.equal(
+		matchInstalledPlugin("blender_inspect", ["blender_inspect"], packages)?.packageName,
+		"dsh-blender-plugin",
+		"包名没有与工具名相同的规范化键，靠词根前缀归属",
+	);
+	assert.equal(
+		matchInstalledPlugin("blender_session", ["blender_session"], packages)?.packageName,
+		"dsh-blender-plugin",
+		"`session` 后缀不得把该组抢给 dsh-session",
+	);
+});
+
+test("plugin-inventory: 包名前缀包含不得误配通用工具名", () => {
+	const packages = [
+		{ packageName: "@deepseek-ai/dsh-read-aloud", version: "1", path: "/tmp/none-read", origin: "dsh" },
+		{ packageName: "@deepseek-ai/dsh-app", version: "1", path: "/tmp/none-app", origin: "dsh" },
+		{ packageName: "@deepseek-ai/dsh-timeline", version: "1", path: "/tmp/none-timeline", origin: "dsh" },
+	];
+	assert.equal(matchInstalledPlugin("read_file", ["read_file"], packages), undefined, "read_file 不得被 dsh-read-aloud 抢走");
+	assert.equal(matchInstalledPlugin("apply_patch", ["apply_patch"], packages), undefined, "apply_patch 不得被 dsh-app 抢走");
+	assert.equal(
+		matchInstalledPlugin("timeline_pull", ["timeline_pull"], packages)?.packageName,
+		"@deepseek-ai/dsh-timeline",
+		"包名是组名前缀时仍应归属",
+	);
 });
 
 test("plugin-inventory: 来源卡片带插件信息、工具说明与排除态", () => {
