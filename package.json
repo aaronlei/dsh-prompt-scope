@@ -19,6 +19,7 @@
 		"typecheck": "tsc --noEmit",
 		"test": "node --test \"test/**/*.test.mjs\"",
 		"test:client": "tsdown && node scripts/verify-client.mjs",
+		"install-info": "node scripts/install-info.mjs",
 		"prepack": "tsdown",
 		"accept": "node scripts/acceptance/run.mjs"
 	},

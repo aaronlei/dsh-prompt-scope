@@ -89,6 +89,11 @@ dsh --profile web --dump-config   # confirm only the prompt-scope entry was adde
 
 Requires DSH `>=0.2.3-alpha.3 <0.4.0` (both the 0.2.3 and 0.3.x host lines) and Node `^22.19.0 || >=24.0.0`.
 
+This section is derived from the package manifest (`package.json`): the command and package name come
+from `name`, the version requirements from `engines.dsh` / `engines.node`. After a version bump run
+`pnpm run install-info` to check it — `test/manifest.test.mjs` fails when this section drifts from the
+manifest.
+
 ## Usage
 
 - **Sidebar entry**: click "Prompt & capability scope" in the left sidebar (after the MCP connector) to open the full management UI. The left navigation is grouped into **Content / Distribution / Maintenance** (Persona profiles / Capability plans / Scopes / Instruction sources / Skill sources / MCP / Plugin tools / Trash); the right side shows the current page. The sidebar footer keeps the metrics (configuration layers / taken over / to clean) and the data directory path (copyable). Each page has consistent primary actions, empty states and list layouts (create/edit/duplicate/delete/import/export/preview). The plugin card page only keeps a summary and a pointer to the sidebar.

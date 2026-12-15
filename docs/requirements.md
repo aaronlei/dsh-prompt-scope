@@ -595,6 +595,8 @@
 4. **测试**：`pnpm test` 单元测试（合并优先级、校验、原子写、面板草稿、技能分组、目录失效通知、
    技能来源设置、MCP 停用名单、冻结与迁移、项目 MCP、指令注入与去重）+ `pnpm run accept`
    真机验收（安装/启动/门禁/真实装配/CRUD/隔离/卸载）。验收标准与执行记录见 `docs/acceptance.md`。
+   安装信息另有契约测试：README 的安装命令与版本要求必须与 `package.json` 一致
+   （`scripts/install-info.mjs` 派生，`test/manifest.test.mjs` 校验）。
 5. **交付**：npm 包（预构建 `lib/`、`cordis.patch.yml`、`locale/`、`icon.svg`）、README、CHANGELOG。
 
 ### 复核顺序（维护者）

@@ -15,6 +15,7 @@ import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { satisfies } from "semver";
+import { installInfo } from "../scripts/install-info.mjs";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 const packageJson = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
@@ -136,6 +137,18 @@ test("manifest: 构建产物的 PLUGIN_VERSION 与 package.json 同步", () => {
 	const match = /PLUGIN_VERSION\s*=\s*"([^"]+)"/u.exec(text);
 	assert.notEqual(match, null, "lib/index.js 缺少 PLUGIN_VERSION 常量");
 	assert.equal(match[1], packageJson.version, "PLUGIN_VERSION 必须与 package.json 版本同步");
+});
+
+test("README: 安装命令与版本要求与 manifest 一致", () => {
+	// 安装事实的单一来源是 manifest：README 的安装命令、包名与版本要求照它书写，
+	// 这里防止发布时改了版本却忘了同步文档。
+	const readme = readFileSync(join(root, "README.md"), "utf8");
+	const info = installInfo(packageJson);
+	assert.ok(readme.includes(info.command), `README 的安装命令应包含：${info.command}`);
+	assert.ok(readme.includes(`\`${info.dshRange}\``), `README 应声明 engines.dsh：${info.dshRange}`);
+	if (info.nodeRange !== "") {
+	assert.ok(readme.includes(`\`${info.nodeRange}\``), `README 应声明 engines.node：${info.nodeRange}`);
+	}
 });
 
 test("client bundle: 存在且 loader id 等于包名", () => {

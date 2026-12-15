@@ -925,6 +925,9 @@ store 调用；`src/runtime/**` 通过结构化 `StoreLike` 接口读数据，�
   持有 HTTP server，也不在无 `connection` 的组合下强行降级。卸载必须无残留（监听器、路由、
   agent scope 注册、定时器）。
 - 配置用 Schemastery 导出同名 `Config`；非法配置在加载期抛错（fail loudly），不等到运行中暴露。
+- **安装信息只有一个来源**：包名、版本与兼容范围只在 `package.json` 里写一次（`engines.dsh` 是宿主
+  安装/激活校验的事实来源）；README 的安装章节照它书写，`scripts/install-info.mjs`
+  （`pnpm run install-info`）负责派生与核对，`test/manifest.test.mjs` 校验 README 未漂移。
 
 ### 9.2 配置项
 
