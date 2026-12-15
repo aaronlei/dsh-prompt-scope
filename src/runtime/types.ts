@@ -12,6 +12,7 @@ export type ScopeName = "global" | "workspace" | "session";
 
 import type { PromptPlacement } from "../placement.ts";
 import type { LayerSnapshot, ProjectMcpLayerState, ProjectMcpSettings } from "../store/types.ts";
+import type { ToolProvenanceLookup } from "./tool-provenance.ts";
 
 /** 提示词注入方式（四态；旧值 `replace` 加载时迁移为 `replace-both`；仅兼容保留）。 */
 export type PromptMode = "append" | "replace-prefix" | "replace-suffix" | "replace-both";
@@ -297,6 +298,8 @@ export interface PluginToolSourceItem {
 export interface SessionRuntimeLike {
 	context(): { tools: { getAll(): readonly ToolDefinitionLike[] } };
 	disabledPluginToolSources(): readonly string[];
+	/** 运行时捕获的工具归属；未安装捕获时缺省。 */
+	toolProvenance?(): ToolProvenanceLookup | undefined;
 }
 
 /** MCP 工具目录项。 */

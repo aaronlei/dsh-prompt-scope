@@ -15,6 +15,7 @@ import { createOpRegistry, registerRoute, type ConnectionLike } from "./http.ts"
 import { registerStoreOps } from "./ops/store-ops.ts";
 import { SessionRuntime } from "./runtime/session-runtime.ts";
 import { registerRuntimeOps } from "./runtime/ops.ts";
+import { installToolProvenanceCapture } from "./runtime/tool-provenance.ts";
 import { dataSchemaWarning, inspectDataSchema, writeDataSchema } from "./store/schema.ts";
 import { PromptScopeStore } from "./store/store.ts";
 import { ensureDataDir, resolveDataDir } from "./storage.ts";
@@ -63,12 +64,18 @@ export function apply(ctx: Context, config: PromptScopeConfig): void {
 	}
 	const store = new PromptScopeStore(dataDir, config);
 
+	// 尽早包装 tools.register：在注册发生点记录调用方插件入口，供「插件工具」页归属。
+	// 早于本插件完成的注册由已安装包静态扫描与既有启发式兜底。
+	const provenanceCapture = installToolProvenanceCapture(ctx);
+	ctx.effect(() => () => provenanceCapture.dispose(), "prompt-scope: tool provenance capture");
+
 	const runtime = new SessionRuntime({
 		ctx,
 		store,
 		config,
 		logger: ctx.logger,
 		dataDir,
+		toolProvenance: provenanceCapture.provenance,
 	});
 	runtime.start();
 	ctx.effect(() => () => runtime.dispose(), "prompt-scope: session runtime");

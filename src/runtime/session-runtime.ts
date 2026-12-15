@@ -39,6 +39,7 @@ import type {} from "@deepseek-ai/dsh-system-prompt";
 import type {} from "@deepseek-ai/dsh-tools";
 import type { Config } from "../config.ts";
 import { pluginToolGroupOf } from "../plugin-tools.ts";
+import type { RuntimeToolProvenance } from "./tool-provenance.ts";
 import {
 	isMcpServerEnabled,
 	isMcpToolEnabled,
@@ -267,6 +268,8 @@ export interface SessionRuntimeDeps {
 	logger: { warn(message: string): void };
 	/** 数据目录（pending 文件写在这里）。 */
 	dataDir: string;
+	/** 运行时捕获的工具归属（宿主工具注册时记录，入口插件安装）。 */
+	toolProvenance?: RuntimeToolProvenance;
 }
 
 /** 生效配置的来源细节（给 UI 用）。 */
@@ -885,6 +888,11 @@ export class SessionRuntime {
 	/** 插件级上下文（服务访问入口）。 */
 	context(): Context {
 		return this.deps.ctx;
+	}
+
+	/** 运行时捕获的工具归属；未安装捕获时 undefined。 */
+	toolProvenance(): RuntimeToolProvenance | undefined {
+		return this.deps.toolProvenance;
 	}
 
 	// ---------------------------------------------------------------------

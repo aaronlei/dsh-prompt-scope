@@ -2,7 +2,10 @@
  * 插件工具来源：把宿主上「非 MCP」的工具归属到具体包。
  *
  * 宿主工具注册表不记录「工具由哪个插件注册」，`ToolDefinition` 也没有 owner 字段。
- * 因此这里分三层还原来源：
+ * 因此这里还原来源，优先级从高到低：
+ *   0. 运行时捕获（`tool-provenance.ts` 包装 `ctx.tools.register()`，记录调用方
+ *      Loader 入口名）与已安装包源码里的工具声明对象扫描；
+ *      两者只覆盖能从注册点或声明点确认的归属。
  *   1. 扫描 `$DSH_HOME/profiles/<profile>/package.json` 的 `dsh.profile.bundles`，
  *      得到用户安装的插件包；
  *   2. 扫描 DSH 自身的安装目录（`@deepseek-ai/dsh/node_modules/@deepseek-ai/*`），
@@ -24,6 +27,8 @@ import { existsSync, readFileSync, readdirSync, realpathSync, statSync } from "n
 import { dirname, join } from "node:path";
 import { resolveDshHome } from "@deepseek-ai/dsh-home-paths";
 import { pluginToolGroupOf } from "../plugin-tools.ts";
+import type { ToolProvenanceLookup } from "./tool-provenance.ts";
+import { scanToolNames } from "./tool-scan.ts";
 import type { PluginToolItem, PluginToolSourceItem, SessionRuntimeLike, ToolDefinitionLike } from "./types.ts";
 
 /** 包来源：用户 profile 安装的插件，或 DSH 发行版自带。 */
@@ -51,6 +56,9 @@ const textCache = new Map<string, string>();
 /** DSH 工具目录的「工具名 → 包名」映射缓存。 */
 let catalogCache: Map<string, string> | undefined;
 
+/** 已安装包源码扫描出的「工具名 → 包名」缓存。 */
+let staticOwnersCache: { at: number; signature: string; owners: Map<string, string> } | undefined;
+
 /**
  * 列出已安装包：profile 插件 + DSH 发行版自带包。
  *
@@ -76,6 +84,7 @@ export function listInstalledPlugins(): InstalledPluginInfo[] {
 export function resetPluginInventoryCache(): void {
 	cache = undefined;
 	catalogCache = undefined;
+	staticOwnersCache = undefined;
 	textCache.clear();
 }
 
@@ -298,10 +307,45 @@ function jsFiles(dir: string, depth: number): string[] {
 	}
 	for (const entry of entries) {
 		const full = join(dir, entry.name);
-		if (entry.isFile() && entry.name.endsWith(".js")) out.push(full);
+		if (entry.isFile() && /\.(?:m?js|cjs)$/.test(entry.name)) out.push(full);
 		else if (entry.isDirectory() && depth > 0) out.push(...jsFiles(full, depth - 1));
 	}
 	return out;
+}
+
+/**
+ * 扫描 profile 插件包内的工具声明对象字面量，建立工具名到包的对应关系。
+ *
+ * 只收录在已安装包中唯一的名字：同一工具名出现在多个包里时放弃静态归属，
+ * 留给运行时捕获与现有启发式判定。DSH 自带包由工具目录负责，不参与扫描。
+ *
+ * @param packages - 已安装包（profile + DSH 内建）。
+ * @returns 工具名 → 包名。
+ */
+function staticToolOwners(packages: readonly InstalledPluginInfo[]): Map<string, string> {
+	const candidates = packages.filter((pkg) => pkg.origin === "profile");
+	const signature = candidates.map((pkg) => `${pkg.packageName}@${pkg.path}`).join("|");
+	if (staticOwnersCache !== undefined
+		&& staticOwnersCache.signature === signature
+		&& Date.now() - staticOwnersCache.at < CACHE_TTL_MS) {
+		return staticOwnersCache.owners;
+	}
+	const ownersByName = new Map<string, string | null>();
+	for (const pkg of candidates) {
+		const text = packageText(pkg.path);
+		if (text === "") continue;
+		for (const name of scanToolNames(text)) {
+			const existing = ownersByName.get(name);
+			if (existing === undefined) ownersByName.set(name, pkg.packageName);
+			else if (existing !== pkg.packageName) ownersByName.set(name, null);
+		}
+	}
+	const owners = new Map<string, string>();
+	for (const [name, owner] of ownersByName) {
+		if (owner !== null) owners.set(name, owner);
+	}
+	staticOwnersCache = { at: Date.now(), signature, owners };
+	return owners;
 }
 
 /**
@@ -395,20 +439,31 @@ function containsToken(text: string, token: string): boolean {
 /**
  * 为一个工具组匹配包。
  *
- * 顺序：DSH 工具目录精确映射 → 包名规范化匹配（精确 / 组名首段对齐）→
+ * 顺序：捕获/静态扫描的归属 → DSH 工具目录精确映射 → 包名规范化匹配（精确 / 组名首段对齐）→
  * 领域词根匹配（`blender_*` ↔ `dsh-blender-plugin`）→
  * 包内 JS 文本独立词匹配（优先工具包，兜底动态注册）。
  *
  * @param group - 工具名分组（`pluginToolGroupOf` 的结果）。
  * @param tools - 该组下的完整工具名。
  * @param packages - 已安装包（profile + DSH 内建）。
+ * @param provenance - 运行时捕获与包源码扫描得到的归属；缺省时跳过这一层。
  * @returns 匹配到的包；没有把握时返回 undefined。
  */
 export function matchInstalledPlugin(
 	group: string,
 	tools: readonly string[],
 	packages: readonly InstalledPluginInfo[],
+	provenance?: ToolProvenanceLookup,
 ): InstalledPluginInfo | undefined {
+	// 0) 运行时捕获或包源码扫描的精确归属，优先于任何名称猜测。
+	if (provenance !== undefined) {
+		for (const name of tools) {
+			const packageName = provenance.packageOf(name);
+			if (packageName === undefined) continue;
+			const hit = packages.find((pkg) => pkg.packageName === packageName);
+			if (hit !== undefined) return hit;
+		}
+	}
 	// 1) DSH 工具目录是权威映射，优先于任何猜测。
 	const catalog = dshToolCatalog();
 	if (catalog !== undefined) {
@@ -461,7 +516,7 @@ export function matchInstalledPlugin(
 
 /** 收集当前宿主可见的插件工具来源。 */
 export function pluginToolSources(
-	runtime: Pick<SessionRuntimeLike, "context" | "disabledPluginToolSources">,
+	runtime: Pick<SessionRuntimeLike, "context" | "disabledPluginToolSources" | "toolProvenance">,
 	packages: readonly InstalledPluginInfo[] = listInstalledPlugins(),
 	/**
 	 * 枚举工具定义；缺省用全局注册表。
@@ -487,10 +542,15 @@ export function pluginToolSources(
 		groups.set(group, bucket);
 	}
 	// 先按工具组归属，再按插件聚合：一个插件一张卡，卡内保留各工具小组。
+	const captured = runtime.toolProvenance?.();
+	const staticOwners = staticToolOwners(packages);
+	const provenance: ToolProvenanceLookup | undefined = captured === undefined && staticOwners.size === 0
+		? undefined
+		: { packageOf: (name) => captured?.packageOf(name) ?? staticOwners.get(name) };
 	const sources = new Map<string, { plugin?: InstalledPluginInfo; groups: PluginToolSourceItem["groups"] }>();
 	for (const [group, tools] of groups) {
 		const sorted = tools.sort((left, right) => left.name.localeCompare(right.name));
-		const plugin = matchInstalledPlugin(group, sorted.map((tool) => tool.name), packages);
+		const plugin = matchInstalledPlugin(group, sorted.map((tool) => tool.name), packages, provenance);
 		const key = plugin?.packageName ?? `runtime:${group}`;
 		const entry = sources.get(key) ?? { ...(plugin === undefined ? {} : { plugin }), groups: [] };
 		entry.groups.push({ group, excluded: excluded.has(group), tools: sorted });
