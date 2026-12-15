@@ -320,8 +320,11 @@ Agent 从注册表消失后 `ctx.agents.get` 查不到，而对象上的 `status
 
 ### 4.1.1 配置冻结与快照
 
-会话的生效配置在「用户发出第一条消息」那一刻定型，此后不再随任何输入变化。这是为了让该会话的
-系统提示词在整个生命周期内恒定，从而让前缀缓存持续命中——中途改任何能力项都会使缓存全部失效。
+会话的生效配置在「用户发出第一条消息」那一刻定型，此后不再随任何输入变化。这让本插件管理的
+提示词段、技能与 MCP 选择在整个生命周期内保持稳定，避免对话中途变更带来的额外系统更新与
+缓存重算。冻结范围仅限本插件管理的配置：DSH 每次装配都会重新解析系统提示词，宿主或其他插件
+按运行状态产生的段变化会以追加的系统更新进入会话历史，不受本冻结约束；这些追加能否复用已有
+前缀缓存取决于模型路由（支持 `in-history` 时保留，写入前导 system 字段的路由可能使整个前缀失效）。
 
 **四个状态各自回答一个问题**，互不推导：
 
@@ -335,7 +338,8 @@ Agent 从注册表消失后 `ctx.agents.get` 查不到，而对象上的 `status
 `frozen` 与 `active` / `bound` 都不同维度：会话结束、插件重启、进程重开，冻结状态都保留。
 
 **冻结判定。** `agent/pre-step` 首次携带非空 `messages` 时写入 `frozenAt`。判定放在 `next()` 之前：
-即使该消息随后被取消，也已经「开始对话」，之后改配置同样会使缓存失效。`frozenAt` 一旦写入不可撤销，
+即使该消息随后被取消，也已经「开始对话」，之后改配置同样会在新一轮装配中改变本插件负责的段。
+`frozenAt` 一旦写入不可撤销，
 连 `session.reset` 也要拒绝——否则冻结可被绕过。
 
 历史会话不会再次触发 `agent/pre-step`。接管时用 `freezeIfStarted()` 比对会话事件流里有没有
@@ -344,8 +348,8 @@ Agent 从注册表消失后 `ctx.agents.get` 查不到，而对象上的 `status
 **快照物化与定型时机。** 会话配置在**用户发出第一条消息（冻结）**那一刻定型：冻结时把当时
 实时合并的结果物化成完整配置写入 `snapshot`，此后 `effectiveWith()` 只读快照，**不再实时合并**
 工作区层与全局层；`planId` 降级为溯源信息。用「多存一份展开结果」换「既有会话永不漂移」：
-否则改一次全局方案，所有复用它的会话立即跟着变，缓存照样全废。快照存完整
-`EffectiveConfigRecord` 形状，不存与上层的差异——存差异会重新引入依赖。
+否则改一次全局方案，所有仍沿用它的会话立即跟着变，造成配置漂移与额外的系统更新/缓存重算。
+快照存完整 `EffectiveConfigRecord` 形状，不存与上层的差异——存差异会重新引入依赖。
 
 冻结前（尚未定型）每次装配都按三层实时合并：会话层只贡献 `overrides`，`planId` 为空时继承
 工作区/全局方案。这样「先打开会话、后配方案、再发消息」的会话拿到的是发消息时的配置，
@@ -361,7 +365,8 @@ Agent 从注册表消失后 `ctx.agents.get` 查不到，而对象上的 `status
 同一次操作；重算同样走三层实时合并。冻结后不再重算：配置已定型，重算等于改配置。
 
 **项目 MCP 的状态也在冻结范围内。** 项目 `.mcp.json` 的 server 一旦挂到 Agent scope，就会
-改变模型可见的工具与 `mcp:<server>` 段，和切换 MCP 名单一样会废掉前缀缓存。因此：
+改变模型可见的工具与 `mcp:<server>` 段，和切换 MCP 名单一样会在会话中途引入系统/工具 schema
+变化，可能使前缀缓存从变化点起失效。因此：
 
 - 冻结后 `session.set` / `session.reset` / `mcp.discovery.retry` 返回 `locked`，会话面板控件置灰。
 - 冻结时把当前解析出的项目 MCP 状态写回会话层：继承会话保存本会话连接状态；显式方案
@@ -473,6 +478,11 @@ persona 等），可以整体增减。本插件注册在 **agent scope**，只�
    `order` 取装配结果的真实段顺序值；宿主未回传该字段（DSH ≤ 0.2.2 的 `AssembledSection`
    没有 `order`）时省略、界面显示「—」，**不得退回数组下标**——下标是「第几段」，
    与段顺序值是两回事，混用会让同一段在档案预演（0/3050/10200）与真实装配预览里显示不同的数。
+   预览是此刻的真实装配快照：宿主或其他插件按运行状态动态生成的段（如 `plugin:ego-browser:rules`
+   在首次调用 `ego_*` 前为空串）不随本插件的会话配置固化，这些变化由 DSH 以追加的系统更新写入
+   会话历史；预览不臆造其未来内容；`source` 把
+   `plugin:<插件>:<段>` 归属为 `plugin:<插件>`，界面把当前为空的段标注为「当前为空」，会话预览
+   固定提示「配置固化不冻结运行时动态段」这一差异。
    该预览**只含 system 段**：指令文件是 `agent-instructions` 的 durable user 消息，在 DSH 里与
    系统提示词是两个独立对象（会话 JSONL 里是两条事件），因此由独立的
    「预览指令」（`preview.instructions` → `SessionRuntime.previewInstructions()`）展示：
@@ -674,7 +684,7 @@ HTTP 200 承载业务错误，400=非法请求，500=内部错误。所有 op �
 | 会话 | `session.state` | `{ sessionId }` | `{ active, bound, frozen, layers, effective?, prompt?, cwd? }`：`active`=宿主存活，`bound`=本插件已接管，`frozen`=配置已定型。`frozen` 与活性无关，会话结束后仍为 `true`。不活 → `active:false, bound:false` 且仅 `layers`；存活未接管 → 给出 `effective` 但覆盖尚未生效 |
 | | `session.set` | `{ sessionId, planId?, overrides? }` | `{ layer, effective? }`：写会话层并同步重算快照。`overrides.projectMcp` 随会话配置一起写入，保存后按已保存状态对账项目 MCP 的挂载/卸载并等对账结束。**冻结后返回 `locked`**；已接管时刷新并返回 `effective`，未接管时只落盘、等接管时生效 |
 | | `session.reset` | `{ sessionId }` | `{ ok }`：删除 session 层。**冻结后返回 `locked`**——允许重置等于允许绕过冻结；未冻结时本会话随之为工作区层 > 全局层 > 初始状态（全部技能与 MCP 启用、不追加提示词）。 |
-| | `session.prune` | `{ sessionIds: string[] }` | `{ cleaned, skipped }`：清理已删除会话留下的会话层，**软删除进回收站**。Host 先强制重算会话清单，无主才删；`running`/`exists`/`missing` 进 `skipped`。不受冻结限制（冻结保护的是活跃会话的缓存），受 `locked` 限制；清单不可用时返回 `unavailable`。 |
+| | `session.prune` | `{ sessionIds: string[] }` | `{ cleaned, skipped }`：清理已删除会话留下的会话层，**软删除进回收站**。Host 先强制重算会话清单，无主才删；`running`/`exists`/`missing` 进 `skipped`。不受冻结限制（冻结保护的是活跃会话已定型的配置），受 `locked` 限制；清单不可用时返回 `unavailable`。 |
 | | `session.agents` | — | `{ items: { sessionId, cwd, planId, bound }[] }`：列表来自宿主注册表，`bound` 标注接管 |
 | | `session.prepare` | `{ cwd, planId?, overrides? }` | `{ item: PendingSelection }`（新建会话前选择，agent 创建时按 cwd 消费一次） |
 | | `session.pending` | — | `{ items: PendingSelection[] }` |

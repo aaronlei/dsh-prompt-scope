@@ -30,6 +30,10 @@ import { estimateTokens } from "./util.ts";
 /** 段来源推断。 */
 export function sectionSource(name: string): string {
 	if (name === PROFILE_SECTION) return "prompt-scope";
+	if (name.startsWith("plugin:")) {
+		const plugin = name.slice("plugin:".length).split(":")[0];
+		return plugin === "" ? "plugin" : `plugin:${plugin}`;
+	}
 	if (name.startsWith("mcp:")) return `mcp:${name.slice(4)}`;
 	if (name.startsWith("deployment:")) return "deployment";
 	if (name.startsWith("harness:")) return "harness";

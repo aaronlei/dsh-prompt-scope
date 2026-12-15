@@ -366,7 +366,8 @@ export function registerRuntimeOps(registry: OpRegistry, deps: RuntimeOpDeps): v
 		assertWritable();
 		const sessionId = readSessionId(args);
 		// 配置在会话开始（用户发出第一条消息）后冻结，此后只能预览不能修改：
-		// 中途改任何能力项都会改变系统提示词，使该会话的全部前缀缓存失效。
+		// 中途改任何能力项都会在下一轮装配改变本插件负责的系统提示词段；DSH 以追加的
+		// 系统更新表达变化，缓存影响取决于路由，因此冻结时机取更早的一侧。
 		if (runtime.isFrozen(sessionId)) {
 			throw new OpError("locked", "本会话已开始对话，配置已锁定，不能再修改。如需不同配置，请新建会话。");
 		}
@@ -420,7 +421,7 @@ export function registerRuntimeOps(registry: OpRegistry, deps: RuntimeOpDeps): v
 	/**
 	 * 清理已删除会话留下的会话层（软删除进回收站）。
 	 *
-	 * 与 `session.reset` 的区别：这里**不受冻结限制**——冻结保护的是活跃会话的提示词缓存，
+	 * 与 `session.reset` 的区别：这里**不受冻结限制**——冻结保护的是活跃会话已定型的配置，
 	 * 而会话已经不存在；但必须在 Host 侧重算会话清单，确认目标确实无主，
 	 * 不能相信客户端传来的标记（会话可能在两次请求之间被恢复）。
 	 */

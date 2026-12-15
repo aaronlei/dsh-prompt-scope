@@ -1,5 +1,55 @@
 # Changelog
 
+## 0.3.2 — 2026-12-15
+
+### 新增：插件工具归属优先取运行时注册捕获与包源码扫描
+
+- **问题**：归属完全依赖包名/工具名词根启发式，`dsh-ego-browser` 的 `ego_*`
+  工具因 `ego` 只有 3 个字符、且包名与组名无共同规范化键，全部落到「运行时注册」。
+- **变更**：新增运行时捕获——入口包装运行中的 `tools.register`，在注册时读取调用方
+  Loader 入口名（`ctx.fiber.entry.options.name`）记录工具归属，覆盖本插件加载后的
+  注册；另对 profile 插件包源码扫描工具声明对象（`name` + `description` + 工具专有
+  字段），覆盖早于本插件加载的注册。`matchInstalledPlugin` 依次尝试运行时捕获 →
+  静态扫描 → DSH 工具目录 → 现有启发式；「运行时注册」只在都匹配不到时出现。
+  文案同步说明归属来源。
+- **限制**：运行时捕获依赖 Cordis 当前调用方上下文与 `fiber.entry` 语义；静态扫描只
+  覆盖字面量声明，动态拼装且早于本插件加载的工具仍走启发式。
+- **验证**：`pnpm typecheck`、`pnpm test`（407 项）、`pnpm build` 通过；本机真实 profile
+  扫描：11 个 profile 包中 `dsh-ego-browser` 的 38 个 `ego_*` 全部归属正确，
+  `@huai_xin/dsh-workbuddy` 的命令声明不误判为工具。
+
+### 变更：安装信息以 manifest 为唯一来源，并加防漂移校验
+
+- **背景**：README 的安装命令与版本要求此前是 `package.json` 的手写副本，改包名或版本时容易漏改，
+  而 `engines.dsh` 才是宿主做安装/激活校验的事实来源。
+- **变更**：新增 `scripts/install-info.mjs`（`pnpm run install-info`），从 `package.json` 派生安装命令、
+  DSH / Node 版本要求与 bundle patch；`test/manifest.test.mjs` 增加断言，校验 README 的安装章节
+  未与 manifest 漂移。
+- **验证**：`pnpm typecheck`、`pnpm test`（402 项）、`pnpm build`、`pnpm test:client` 通过。
+
+### 变更：预览标注运行时动态段，说明与配置固化后的差异
+
+- **问题**：预览按当前真实装配展示，而插件可在会话运行中按需注入或改变提示词段（如
+  `dsh-ego-browser` 的 `plugin:ego-browser:rules` 在首次调用 `ego_*` 前是空串，首次调用后才
+  注入规则）。会话配置固化只锁定本插件管理的选择，不冻结这类动态段，用户会误以为预览与
+  固化后的系统提示词不一致。
+- **变更**：预览的来源归类把 `plugin:<插件>:<段>` 归属为 `plugin:<插件>`（此前落到 `host`）；
+  段落清单把当前为空的段标注为「当前为空」并给出提示；会话模式预览固定说明固化范围与运行时
+  动态段的差异。层预演与档案预演不受影响。
+- **验证**：`pnpm typecheck`、`pnpm test`（409 项）、`pnpm build`、`pnpm test:client` 通过。
+
+### 文档：校准“系统提示词恒定 / 缓存失效”表述
+
+- **背景**：DSH 把系统段变化以追加的 `system` 更新写入会话历史，不改写已有消息；当前默认
+  `deepseek-flash` 路由声明 `systemPromptUpdate: 'in-history'`，已有前缀缓存仍可复用，只新增
+  变化部分的计算；不支持历史内更新的路由才可能让整个前缀失效。原 README、需求书、设计文档和
+  界面文案把对话中途变更一律说成“系统提示词恒定”“缓存全部失效”，过度绝对，也忽略了路由差异
+  与其他插件的动态段。
+- **变更**：README（中英）、需求书、设计文档、冻结/保存提示与代码注释统一收窄为“本插件管理的
+  配置在冻结后不变”；会话冻结提示不再声称“缓存全部失效”；预览提示补充“配置固化不会把系统
+  提示词快照化，DSH 以追加的系统更新表达变化”；已过时的保存 toast 文案与界面实际提示对齐。
+- **验证**：`pnpm typecheck`、`pnpm test`（409 项）、`pnpm build`、`pnpm test:client` 通过。
+
 ## 0.3.1 — 2026-12-13
 
 ### 修复：「插件工具」页把第三方插件工具误标为运行时注册

@@ -363,6 +363,8 @@ export interface PreviewResult {
 	rendered: string;
 	chars: number;
 	tokens: number;
+	/** 预览模式：session 真实装配、prompt-only 档案预演、layer 层预演。 */
+	mode?: "session" | "prompt-only" | "layer";
 	/** 预览时实际生效的合并配置（Host 返回时展示来源）。 */
 	effective?: EffectiveConfig;
 	/** 层预演的口径说明（Host 返回）：只含本插件贡献的段。 */

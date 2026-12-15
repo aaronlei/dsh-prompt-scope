@@ -2336,7 +2336,7 @@ export class SessionRuntime {
 		scoped.on("agent/pre-step", async (payload, next) => {
 			// 配置冻结的判定点：首次见到用户消息即锁定本会话配置。
 			// 放在 next() 之前——即使用户消息随后被取消，也已经「开始对话」了，
-			// 之后改配置同样会导致缓存失效，因此冻结时机取更早的一侧。
+			// 之后改配置同样会在新装配中改变本插件负责的段，因此冻结时机取更早的一侧。
 			if (payload.messages.length > 0) this.freeze(agent);
 			// 项目 MCP 自动连接在接管时启动；首轮请求前等它就绪（超时放行），
 			// 否则这一轮的工具 schema 里没有刚发现的项目 server 工具。

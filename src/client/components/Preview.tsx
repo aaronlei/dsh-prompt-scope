@@ -70,9 +70,14 @@ function SectionTable(props: { t: Translate; sections: PreviewResult["sections"]
 							<td className="dps-mono">{section.order === undefined ? "—" : String(section.order)}</td>
 							<td>
 								<span className="dps-sectionName">{section.name}</span>
+								{section.chars === 0 ? (
+									<span className="dps-faint" title={t("preview.emptyNowHint")}> · {t("preview.emptyNow")}</span>
+								) : null}
 								{section.enabled === false ? <span className="dps-faint"> · {t("preview.disabled")}</span> : null}
 							</td>
-							<td>{sourceLabel(t, section.source, section.readonly)}</td>
+							<td title={section.source.startsWith("plugin:") ? t("preview.pluginSourceHint") : undefined}>
+								{sourceLabel(t, section.source, section.readonly)}
+							</td>
 							<td className="dps-mono">{String(section.chars)}</td>
 							<td className="dps-mono">{String(section.tokens)}</td>
 						</tr>
@@ -102,7 +107,9 @@ function SectionTexts(props: { t: Translate; sections: PreviewResult["sections"]
 							<span>{props.t("preview.chars")}: {String(section.chars)}</span>
 						</span>
 					</div>
-					<pre className="dps-sectionText">{section.text}</pre>
+					{section.text === ""
+						? <div className="dps-muted">{props.t("preview.emptyNow")}</div>
+						: <pre className="dps-sectionText">{section.text}</pre>}
 				</div>
 			))}
 		</div>
@@ -166,6 +173,7 @@ export function Preview(props: PreviewProps): ReactNode {
 				{state.data === undefined ? null : (
 					<div className="dps-stack">
 						{state.data.note === undefined ? null : <div className="dps-hint">{state.data.note}</div>}
+						{state.data.mode === "session" ? <div className="dps-hint">{t("preview.sessionDynamicHint")}</div> : null}
 						{state.data.unsaved === true ? <div className="dps-hint">{t("preview.unsavedLayer")}</div> : null}
 						<div className="dps-previewMeta">
 							<span className="dps-previewStat">{t("preview.summary", { count: state.data.sections.length, tokens: state.data.tokens })}</span>
