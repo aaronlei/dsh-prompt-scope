@@ -122,3 +122,63 @@ test("草稿预览：装配抛错也要恢复段注册", async () => {
 	assert.equal(syncCalls.length, 2, "异常路径同样要执行恢复同步");
 	assert.equal(runtime.renderSegments(AGENT).suffix, undefined);
 });
+
+test("模板变量：model/provider 取会话当前模型，缺失时回退 options", () => {
+	const runtime = fakeRuntime([]);
+	const selected = {
+		...AGENT,
+		options: { provider: "fallback-provider", model: "fallback-model" },
+		model: { current: () => ({ provider: "current-provider", model: "current-model" }) },
+	};
+	const vars = runtime.templateVars(selected, "/tmp/draft-preview");
+	assert.equal(vars.model, "current-model");
+	assert.equal(vars.provider, "current-provider");
+
+	const fallback = {
+		...AGENT,
+		options: { provider: "fallback-provider", model: "fallback-model" },
+		model: { current: () => undefined },
+	};
+	const fallbackVars = runtime.templateVars(fallback, "/tmp/draft-preview");
+	assert.equal(fallbackVars.model, "fallback-model");
+	assert.equal(fallbackVars.provider, "fallback-provider");
+});
+
+test("人设开头自定义：{{model}}/{{provider}} 按当前会话模型渲染", () => {
+	const prompt = {
+		...PROMPT,
+		id: "prompt-prefix",
+		placement: {
+			prefix: { action: "custom", body: "You are a coding agent powered by the {{model}} ({{provider}}) model." },
+			profile: { enabled: false, body: "" },
+			suffix: { action: "keep", body: "" },
+		},
+	};
+	const plan = { ...PLAN, id: "plan-prefix", promptId: prompt.id };
+	const layer = { ...SESSION_LAYER, planId: plan.id };
+	const store = {
+		getLayer: (scope, key) => (scope === "session" && key === AGENT.id ? layer : undefined),
+		getPlan: (id) => (id === plan.id ? plan : undefined),
+		getPrompt: (id) => (id === prompt.id ? prompt : undefined),
+	};
+	const runtime = {
+		deps: { store, logger: { warn: () => {} } },
+		effectiveOverrides: new Map(),
+		bindings: new Map(),
+		cwdOf: (agent) => agent.session.header.cwd,
+		promptById: (id) => store.getPrompt(id),
+	};
+	for (const name of ["readLayer", "effectiveWith", "effective", "renderSegments", "templateVars"]) {
+		runtime[name] = SessionRuntime.prototype[name];
+	}
+	const agent = {
+		...AGENT,
+		options: { provider: "fallback-provider", model: "fallback-model" },
+		model: { current: () => ({ provider: "current-provider", model: "current-model" }) },
+	};
+
+	assert.equal(
+		runtime.renderSegments(agent).prefix,
+		"You are a coding agent powered by the current-model (current-provider) model.",
+	);
+});

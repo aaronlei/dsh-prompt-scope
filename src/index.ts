@@ -15,6 +15,7 @@ import { createOpRegistry, registerRoute, type ConnectionLike } from "./http.ts"
 import { registerStoreOps } from "./ops/store-ops.ts";
 import { SessionRuntime } from "./runtime/session-runtime.ts";
 import { registerRuntimeOps } from "./runtime/ops.ts";
+import { ForkSourceTracker, installForkSourceCapture } from "./runtime/fork-lineage.ts";
 import { installToolProvenanceCapture } from "./runtime/tool-provenance.ts";
 import { dataSchemaWarning, inspectDataSchema, writeDataSchema } from "./store/schema.ts";
 import { PromptScopeStore } from "./store/store.ts";
@@ -24,7 +25,7 @@ import { ensureDataDir, resolveDataDir } from "./storage.ts";
 export const name = "prompt-scope";
 
 /** 插件版本（与 package.json 同步；发布时由发版脚本校验）。 */
-export const PLUGIN_VERSION = "0.3.2";
+export const PLUGIN_VERSION = "0.3.3";
 
 /**
  * 必需服务。
@@ -68,6 +69,8 @@ export function apply(ctx: Context, config: PromptScopeConfig): void {
 	// 早于本插件完成的注册由已安装包静态扫描与既有启发式兜底。
 	const provenanceCapture = installToolProvenanceCapture(ctx);
 	ctx.effect(() => () => provenanceCapture.dispose(), "prompt-scope: tool provenance capture");
+	const forkSources = new ForkSourceTracker();
+	installForkSourceCapture(ctx, forkSources);
 
 	const runtime = new SessionRuntime({
 		ctx,
@@ -76,6 +79,7 @@ export function apply(ctx: Context, config: PromptScopeConfig): void {
 		logger: ctx.logger,
 		dataDir,
 		toolProvenance: provenanceCapture.provenance,
+		forkSources,
 	});
 	runtime.start();
 	ctx.effect(() => () => runtime.dispose(), "prompt-scope: session runtime");
