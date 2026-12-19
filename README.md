@@ -38,7 +38,7 @@
 - **未保存提醒与关闭确认** — 草稿与已保存配置有差异时底栏常驻「已修改，尚未保存」（改回原值自动消失）；遮罩/×/Esc 关闭先弹确认，取消不关闭
 - **MCP server 全选联动** — 勾选 server 即全选其下工具，取消即全不选；单独工具可再微调
 - **对话前选择** — 新建会话前选择能力方案，会话创建时按 cwd 消费一次
-- **子 agent 继承** — spawn / fork / team 子 agent 创建时复制父会话的会话层与快照，提示词、技能开关与 MCP 名单与父会话一致；子会话在冻结前可独立修改
+- **子 agent 与普通分叉继承** — spawn / fork / team 子 agent 以及顶层普通会话分叉创建时复制父会话的会话层与快照，提示词、技能开关与 MCP 名单与父会话一致；子会话在冻结前可独立修改
 - **审计与回滚** — 原子写、每文件最近 N 版备份、回收站恢复、恢复默认、显式清理数据
 - **已删除会话的配置清理** — 会话被外部删除（手动删除存档或第三方会话管理器）后，遗留的会话层在「作用域 → 会话」通过清单弹窗单独列出，侧栏「待清理」指标显示数量，可逐条或批量清理；清理进回收站，可恢复
 
@@ -210,7 +210,7 @@ DSH 的 `agent-instructions` 按下面的顺序发现指令文件；「指令来
 
 ## 系统提示词定制位
 
-一个人设档案不再只有一个"注入方式"开关，而是**三个可同时配置、各自独立的定制位**。每处有自己的正文（模板变量 `{{cwd}}` 等同样支持）。
+一个人设档案不再只有一个"注入方式"开关，而是**三个可同时配置、各自独立的定制位**。每处有自己的正文（模板变量 `{{cwd}}`、`{{model}}`、`{{provider}}` 等同样支持；`{{model}}`/`{{provider}}` 跟随会话当前模型选择）。
 
 > 本节前半（表格与三个状态）按界面口径描述；「实现机制」一节使用 DSH 内部术语。
 > 两者措辞不同是有意的：文档解释机制，界面描述结果，不确定的词以界面为准。
@@ -232,7 +232,7 @@ DSH 的 `agent-instructions` 按下面的顺序发现指令文件；「指令来
 - **技能过滤**：agent 作用域注册 skill provider：① 宿主可见技能中被本会话禁用的返回同名 mask 候选（`modelInvocable=false` / `userInvocable=false`）；② DSH 未覆盖的补充目录（cwd 逐层 `.agents/skills`、用户自定义根）作为补充候选返回，并按会话开关决定是否 mask。`dsh-tool-skill` 的目录、`skill` 工具与 `/` 菜单都以该字段为准，因此三处同时过滤，且无需改写宿主提示词。
 - **目录缓存失效**：保存/恢复会话能力或修改技能来源后，Host 清扫描缓存、让活跃会话的 skill provider 失效，并发出 `agent-preset/selected`，让 Web Client 丢弃按会话缓存的 `skills/list`，`/` 菜单无需刷新页面即可反映新名单。
 - **MCP 过滤**：`system-prompt/assemble` waterfall 将禁用 server 的 `mcp:<server>` 与 `mcp:<server>:tools` 段置空（保留段名以产生撤回写入）；agent scope `tools.restrict({ deny })` 隐藏禁用工具 schema；`tools.guard()` 兜底拒绝被禁工具的调用。面板列举与 deny 名单都按 agent 的父 scope（global + 预设层）视图计算，因此预设层注册的 MCP 也可见、可管，且不会读到本插件自己的 restrict。插件不挂载或卸载宿主已注册的 MCP server；项目 `.mcp.json` 的会话级挂载是显式例外。
-- **子 agent 继承**：在 `agent/created` 识别 `origin=subagent` 的会话（spawn / fork / team 成员），若其没有自己的 session 层，则复制直接父会话的 session 层（`planId` + `overrides`）；父层已冻结时连同快照与冻结标记一起复制。父会话若本身是子 agent，创建时已复制过上一层，因此整条链自然传递；子会话之后在冻结前保存配置会写入自己的层并独立。复制发生在 scoped 注册之前，首次装配与 MCP 工具 restrict 即可用。`session.prepare` 的待消费选择只属于顶层新会话，不会被同 cwd 的子 agent 消费。
+- **子 agent 与普通分叉继承**：在 `agent/created` 识别所有派生会话（子 agent、side、rewind，以及顶层普通 fork），若其没有自己的 session 层，则复制直接父会话的 session 层（`planId` + `overrides` + `derived`）；父层已冻结时连同快照与冻结标记一起复制。header 自带 `parentSession` 时直接使用；普通 fork 的 header 不带来源（DSH 0.3.0-rc.2 起），由插件包装运行中的 `sessionData.create`，从 `options.parentSource` 捕获「子会话 → 父会话」，供接管时一次性消费。父会话若本身也是派生会话，创建时已复制过上一层，因此整条链自然传递；子会话之后在冻结前保存配置会写入自己的层并独立。复制发生在 scoped 注册之前，首次装配与 MCP 工具 restrict 即可用。`session.prepare` 的待消费选择只属于顶层新会话，不会被同 cwd 的子 agent 消费。
 - **预览**：「预览提示词」把当前草稿随 `preview.prompt` 提交，Host 用 `withDraftConfig()` 在装配期临时按草稿装配（不写会话层），再走真实 `ctx.systemPrompt.assemble({ scope: agent, agent })`，不凭本地配置臆造；`AGENTS.md` 等 durable user 消息从会话历史补入（可关闭）。
 - **生命周期**：全部注册走 scope/effect，Agent 卸载与插件卸载时无残留。
 
