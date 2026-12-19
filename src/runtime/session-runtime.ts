@@ -79,6 +79,7 @@ import {
 	type DiscoveredSkill,
 } from "./openai-skills.ts";
 import { mergeSkillSources } from "./settings.ts";
+import { ForkSourceTracker } from "./fork-lineage.ts";
 import { resolveSessionPresence, SESSION_PRESENCE_TTL_MS, type SessionPresence } from "./session-presence.ts";
 import { toolViewOf, unionToolViews, type ToolsViewSource } from "./tool-view.ts";
 import type {
@@ -270,6 +271,8 @@ export interface SessionRuntimeDeps {
 	dataDir: string;
 	/** 运行时捕获的工具归属（宿主工具注册时记录，入口插件安装）。 */
 	toolProvenance?: RuntimeToolProvenance;
+	/** 运行时捕获的普通 fork 父会话来源（由 sessionData.create 包装记录）。 */
+	forkSources?: ForkSourceTracker;
 }
 
 /** 生效配置的来源细节（给 UI 用）。 */
@@ -469,6 +472,7 @@ const EMPTY_SNAPSHOT: LayerSnapshot = snapshotOf({
  */
 export class SessionRuntime {
 	private readonly deps: SessionRuntimeDeps;
+	private readonly forkSources: ForkSourceTracker;
 	/** 项目 `.mcp.json` 的会话级发现与挂载。 */
 	readonly projectMcp: ProjectMcpRuntime;
 	private readonly bindings = new Map<Agent, AgentBinding>();
@@ -500,6 +504,7 @@ export class SessionRuntime {
 
 	constructor(deps: SessionRuntimeDeps) {
 		this.deps = deps;
+		this.forkSources = deps.forkSources ?? new ForkSourceTracker();
 		this.projectMcp = new ProjectMcpRuntime({
 			ctx: deps.ctx,
 			store: deps.store,
@@ -1355,10 +1360,12 @@ export class SessionRuntime {
 	/** 模板变量。 */
 	templateVars(agent: Agent, cwd: string): TemplateVars {
 		const options = (agent as unknown as { options?: { provider?: string; model?: string } }).options ?? {};
+		// 会话可以选择不同于默认路由的模型（model/selection）；options 只是回退。
+		const current = typeof agent.model?.current === "function" ? agent.model.current() : undefined;
 		return {
 			cwd,
-			model: options.model ?? "",
-			provider: options.provider ?? "",
+			model: current?.model ?? options.model ?? "",
+			provider: current?.provider ?? options.provider ?? "",
 			session: String(agent.id),
 			workspace: cwd,
 			date: new Date().toISOString().slice(0, 10),
@@ -2064,16 +2071,49 @@ export class SessionRuntime {
 	}
 
 	/**
-	 * 子 agent 继承父会话的会话层。
+	 * 会话是否源自父会话、可以继承父会话层。
 	 *
-	 * DSH 的 spawn / fork 子 agent 是新 Session，本插件的 session 层按会话 id
-	 * 隔离；不复制时父会话的能力方案、技能开关、MCP 名单和提示词都不会传给子 agent。
-	 * 父会话若也是子 agent，它创建时已经复制过自己的父层，所以这里只取直接父会话
+	 * 子 agent、side、rewind 在 header 中带 `origin` + `parentSession`；普通 fork 的
+	 * header 不带来源，但带 `isSeeded`，来源由 `ForkSourceTracker` 在数据创建时补上。
+	 * 只有 fork 历史或明确派生类型才算继承，避免把仅有历史 `parentSession` 的普通会话
+	 * 误当成子会话。
+	 */
+	private isInheritedSession(agent: Agent): boolean {
+		const header = agent.session.header;
+		if (header.parentSession === undefined) return false;
+		return header.isSeeded
+			|| header.origin === "subagent"
+			|| header.origin === "side"
+			|| header.origin === "rewind";
+	}
+
+	/**
+	 * 取本次接管要继承的父会话 id。
+	 *
+	 * header 直接给出时以 header 为准（子 agent、side、rewind、历史普通 fork）；
+	 * 普通 fork 的 header 没有来源，则消费运行时捕获的 `sessionData.create.parentSource`
+	 * 记录（一次性）。普通新建会话没有可继承来源。
+	 */
+	private forkParentOf(agent: Agent): string | undefined {
+		const header = agent.session.header;
+		const key = String(agent.id);
+		if (header.parentSession !== undefined && this.isInheritedSession(agent)) {
+			this.forkSources.forget(key);
+			return String(header.parentSession);
+		}
+		if (header.isSeeded) return this.forkSources.take(key);
+		return undefined;
+	}
+
+	/**
+	 * 派生会话（子 agent、side、rewind、普通 fork）继承父会话的会话层。
+	 *
+	 * DSH 的子 agent 与普通 fork 都是新 Session，本插件的 session 层按会话 id
+	 * 隔离；不复制时父会话的能力方案、技能开关、MCP 名单和提示词都不会传给子会话。
+	 * 父会话若本身也是派生会话，它创建时已经复制过自己的父层，所以这里只取直接父会话
 	 * 的层即可覆盖整条链。子会话已有自己的层（用户改过或恢复过）时不覆盖。
 	 */
-	private inheritSessionLayer(agent: Agent): void {
-		const header = agent.session.header;
-		const parentSession = header.parentSession;
+	private inheritSessionLayer(agent: Agent, parentSession: string | undefined = agent.session.header.parentSession): void {
 		if (parentSession === undefined) return;
 		const key = String(agent.id);
 		try {
@@ -2100,6 +2140,7 @@ export class SessionRuntime {
 				planId: parentLayer.planId,
 				cwd: this.cwdOf(agent),
 				overrides: parentLayer.overrides,
+				...(parentLayer.derived !== undefined ? { derived: parentLayer.derived } : {}),
 				// 子会话跟随父会话的定型结果：父会话已冻结时复制快照与冻结标记，
 				// 否则子会话会重新实时合并，拿到与父会话不一致的配置。
 				...(parentLayer.snapshot !== undefined ? { snapshot: parentLayer.snapshot } : {}),
@@ -2145,8 +2186,9 @@ export class SessionRuntime {
 		let scope: Scope | undefined;
 		try {
 			const subagent = this.isSubagentSession(agent);
+			const inheritedParent = this.forkParentOf(agent);
 			// 继承必须在 install 之前：refresh() 首次计算 MCP restrict 时就要看到父层配置。
-			if (subagent) this.inheritSessionLayer(agent);
+			if (inheritedParent !== undefined) this.inheritSessionLayer(agent, inheritedParent);
 			scope = createScope(this.deps.ctx, agent);
 			const binding: AgentBinding = {
 				agent,

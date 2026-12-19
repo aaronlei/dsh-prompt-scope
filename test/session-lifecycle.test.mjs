@@ -14,6 +14,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { SessionRuntime } from "../src/runtime/session-runtime.ts";
+import { ForkSourceTracker } from "../src/runtime/fork-lineage.ts";
 import { mergeEffective } from "../src/runtime/merge.ts";
 
 /** 收集告警的 logger。 */
@@ -90,13 +91,14 @@ function fakeRuntime(store, warnings = []) {
 		cwdOf: (agent) => agent.session.header.cwd,
 		promptById: () => undefined,
 		projectMcp: { freezeState: () => undefined },
+		forkSources: new ForkSourceTracker(),
 	};
 	for (const name of [
 		"sessionLayerOf", "readLayer", "snapshotOf", "materialize", "refreshSnapshot", "mergedFor", "mergeLayers",
 		"ensureSessionLayer", "isFrozen", "freeze", "migrateSessionLayers", "mergedForLayer",
 		"effectiveWith", "setSessionLayerOffline", "freezeIfStarted", "hasUserMessage",
 		"sessionArchiveIndex", "archiveHasUserMessage", "withDraftConfig", "setSessionLayer",
-		"inheritSessionLayer",
+		"inheritSessionLayer", "isInheritedSession", "forkParentOf",
 	]) {
 		runtime[name] = SessionRuntime.prototype[name];
 	}
@@ -255,4 +257,62 @@ test("子会话：父会话已冻结时连同快照与冻结标记一起继承",
 	assert.deepEqual(layer.snapshot, planSnapshot, "子会话必须继承父会话的定型快照");
 	assert.equal(layer.frozenAt, frozenAt, "父会话已冻结时，子会话配置同样定型");
 	assert.equal(runtime.effectiveWith(child).config.promptId, "prompt-a", "子会话装配读父快照");
+});
+
+test("普通分叉：header 带 parentSession 且 isSeeded 时复制父会话层", () => {
+	const frozenAt = "2026-01-01T00:00:00.000Z";
+	const overrides = { skills: { mode: "only", enabled: ["skill-x"], disabled: [] } };
+	const snapshot = {
+		promptId: "prompt-a",
+		promptAppend: "",
+		skills: { mode: "only", enabled: ["skill-x"], disabled: [] },
+		mcp: { mode: "only", servers: ["server-a"], disabled: [], disabledTools: {} },
+		pluginTools: { mode: "all", groups: [], disabled: [], disabledTools: {} },
+		agentsMd: { disabled: [] },
+	};
+	const store = fakeStore([
+		{ scope: "session", key: "parent", planId: "plan-a", cwd: CWD, overrides, snapshot, frozenAt, derived: true, updatedAt: "" },
+	]);
+	const runtime = fakeRuntime(store);
+	const child = { id: "child", session: { header: { cwd: CWD, parentSession: "parent", isSeeded: true } } };
+
+	assert.equal(runtime.isInheritedSession(child), true);
+	const parent = runtime.forkParentOf(child);
+	assert.equal(parent, "parent");
+	runtime.inheritSessionLayer(child, parent);
+
+	const layer = store.getLayer("session", "child");
+	assert.equal(layer.planId, "plan-a", "普通分叉应沿用父会话的方案绑定");
+	assert.deepEqual(layer.overrides, overrides, "普通分叉应沿用父会话的覆盖项");
+	assert.deepEqual(layer.snapshot, snapshot, "普通分叉应沿用父会话的定型快照");
+	assert.equal(layer.frozenAt, frozenAt, "普通分叉应沿用父会话的冻结标记");
+	assert.equal(layer.derived, true, "普通分叉应沿用父会话的 derived 溯源");
+});
+
+test("普通分叉：header 无来源时消费捕获的父会话记录", () => {
+	const store = fakeStore([
+		{ scope: "session", key: "parent", planId: null, cwd: CWD, overrides: {}, snapshot: EMPTY_SNAPSHOT, updatedAt: "" },
+	]);
+	const runtime = fakeRuntime(store);
+	runtime.forkSources.remember("child", "parent");
+	const child = { id: "child", session: { header: { cwd: CWD, isSeeded: true } } };
+
+	assert.equal(runtime.forkParentOf(child), "parent", "应使用 sessionData.create 捕获的父会话");
+	assert.equal(runtime.forkParentOf(child), undefined, "捕获记录只消费一次");
+});
+
+test("只有 parentSession 且非派生的普通会话不算继承来源", () => {
+	const runtime = fakeRuntime(fakeStore([]));
+	const child = { id: "child", session: { header: { cwd: CWD, parentSession: "parent" } } };
+
+	assert.equal(runtime.isInheritedSession(child), false);
+	assert.equal(runtime.forkParentOf(child), undefined);
+});
+
+test("子 agent 仍按 origin=subagent 识别继承来源", () => {
+	const runtime = fakeRuntime(fakeStore([]));
+	const child = { id: "child", session: { header: { cwd: CWD, parentSession: "parent", origin: "subagent" } } };
+
+	assert.equal(runtime.isInheritedSession(child), true);
+	assert.equal(runtime.forkParentOf(child), "parent");
 });

@@ -1,6 +1,6 @@
 {
 	"name": "dsh-prompt-scope",
-	"version": "0.3.2",
+	"version": "0.3.3",
 	"description": "Session-scoped prompt, skill and MCP manager for DeepSeek Harness: choose what each conversation receives, before and during the chat.",
 	"author": {
 		"name": "aaronlei",
