@@ -493,11 +493,14 @@ persona 等），可以整体增减。本插件注册在 **agent scope**，只�
 7. **接管判定**：`isBound(agent)` = 该 Agent 在 `bindings` 中且 `ready`。所有「本插件是否已生效」
    的对外回答都来自它；所有「该会话是否在运行」的对外回答都来自 `ctx.agents`。两者不互相顶替
    （§4.1）。
-8. **子 agent 继承**（DSH spawn / fork / team 子会话）：子 agent 是新的 Session，session 层按 id
-   隔离。`agent/created` 时若 `session.header.origin === 'subagent'` 且 `parentSession` 存在，
-   且子会话尚无自己的 session 层，则把直接父会话的 session 层（`planId` + `overrides`）复制为子
-   会话层；`cwd` 记录子会话自己的目录。父会话若也是子 agent，创建时已复制过自己的父层，因此整条
-   链自然传递；子会话之后再 `session.set` 会写自己的层并独立，不再跟随父会话。
+8. **派生会话继承**（DSH spawn / fork / team 子会话、side、rewind 与顶层普通 fork）：派生会话是
+   新的 Session，session 层按 id 隔离。`agent/created` 时若 header 带有可继承来源
+   （`origin` 为 `subagent` / `side` / `rewind`，或 `isSeeded` 且有 `parentSession`），或普通 fork
+   的来源已由包装 `sessionData.create` 从 `options.parentSource` 捕获，且子会话尚无自己的 session
+   层，则把直接父会话的 session 层（`planId` + `overrides` + `derived`）复制为子会话层；`cwd`
+   记录子会话自己的目录。header 同时带来源与 `isSeeded` 时以 header 为准；仅有历史
+   `parentSession` 而无派生标记的普通会话不视为继承来源。父会话若也是派生会话，创建时已复制过
+   自己的父层，因此整条链自然传递；子会话之后再 `session.set` 会写自己的层并独立，不再跟随父会话。
    复制必须在 `install()` 之前完成，使首次 `refresh()` 计算 MCP 工具 restrict 时读取到继承后的
    `effective`。`session.prepare` 的 pending 记录只在顶层会话创建时消费，避免同 cwd 的子 agent
    误领用户为新建对话准备的选择。

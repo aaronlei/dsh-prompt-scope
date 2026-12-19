@@ -1,5 +1,32 @@
 # Changelog
 
+## 0.3.3 — 2026-12-19
+
+### 修复：顶层普通会话分叉不继承父会话能力方案
+
+- **问题**：从会话分叉出的顶层普通 fork（DSH `session.fork`）复制了历史事件，但
+  prompt-scope 的会话层按 session id 隔离；子会话没有自己的层，接管时按工作区/全局层新建，
+  父会话显式选择的方案、会话覆盖、快照与冻结状态全部丢失。原因是此前只对
+  `origin=subagent` 的派生会话做继承，而 DSH 0.3.0-rc.2 起普通 fork 的 header 不带
+  `parentSession`。
+- **修复**：`agent/created` 接管时，header 自带来源（子 agent / side / rewind / 历史普通 fork）
+  直接复制父会话层；普通 fork 的来源由插件包装运行中的 `sessionData.create`，在 fork 创建
+  子 Session 时从 `options.parentSource` 捕获，接管时一次性消费。复制内容包含 `planId`、
+  `overrides`、`snapshot`、`frozenAt` 与 `derived`，保留父会话的方案与定型结果；已有自己
+  会话层的派生会话不覆盖。新增来源捕获、TTL 清理与包装互斥/可恢复处理。
+- **边界**：来源捕获依赖插件已在宿主运行并完成包装；插件加载前已经创建的普通 fork 没有
+  header 来源，仍按工作区/全局层继承（历史子 agent / side / rewind 不受影响）。
+- **验证**：`pnpm typecheck`、`pnpm test`（419 项）、`pnpm build`、`pnpm test:client` 通过。
+
+### 修复：提示词模板变量 `{{model}}` / `{{provider}}` 取会话当前模型
+
+- **问题**：三段定制位的 `{{model}}` / `{{provider}}` 读取 `agent.options`（创建/默认路由），
+  会话内切换模型后仍显示旧模型；三段 section 设置了 `interpolate: false`，DSH 自身的
+  `{{model}}` 变量也不会补上。
+- **修复**：`templateVars()` 优先读取 `agent.model.current()` 的 provider/model，仅在没有
+  会话选择时回退 `agent.options`。
+- **验证**：`pnpm typecheck`、`pnpm test`（421 项）、`pnpm test:client` 通过。
+
 ## 0.3.2 — 2026-12-15
 
 ### 新增：插件工具归属优先取运行时注册捕获与包源码扫描
