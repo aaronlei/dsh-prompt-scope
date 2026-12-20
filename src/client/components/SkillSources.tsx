@@ -139,7 +139,6 @@ export function SkillSources(props: { t: Translate }): ReactNode {
 	const { t } = props;
 	const locked = useLocked();
 	const [draft, setDraft] = useState<SkillSourcesDraft | undefined>(undefined);
-	const [newSkillRoot, setNewSkillRoot] = useState("");
 	const [saving, setSaving] = useState(false);
 	const [actionError, setActionError] = useState<string | undefined>(undefined);
 	const [toast, showToast] = useToast();
@@ -183,20 +182,18 @@ export function SkillSources(props: { t: Translate }): ReactNode {
 	}, [state.data, draft?.disabledSkillSources, skillsBySource]);
 
 	/** 追加一个自定义技能根；校验失败时不改动草稿。 */
-	const addSkillRoot = (raw: string): void => {
+	const addSkillRoot = (raw: string): string | undefined => {
 		if (draft === undefined) return;
 		const value = raw.trim();
 		if (value === "" || !isAbsolutePath(value)) {
-			setActionError(t("path.invalid"));
-			return;
+			return t("path.invalid");
 		}
 		if (draft.skillRoots.includes(value)) {
-			setActionError(t("path.duplicate"));
-			return;
+			return t("path.duplicate");
 		}
 		setDraft({ ...draft, skillRoots: [...draft.skillRoots, value] });
-		setNewSkillRoot("");
 		setActionError(undefined);
+		return undefined;
 	};
 
 	/** 移除第 index 个自定义技能根。 */
@@ -311,7 +308,6 @@ export function SkillSources(props: { t: Translate }): ReactNode {
 						values={draft.skillRoots}
 						onAdd={addSkillRoot}
 						onRemove={removeSkillRoot}
-						input={{ value: newSkillRoot, onChange: setNewSkillRoot }}
 					/>
 
 					<div className="dps-rowWrap" style={{ justifyContent: "flex-end" }}>

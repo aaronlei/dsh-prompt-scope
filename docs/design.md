@@ -33,7 +33,7 @@
 
 ```
 浏览器 Client (src/client/**)                 Host (src/**)
-  ├─ 管理页：左侧分组导航 + 八个页面            ├─ 状态存储 (store) → $DSH_HOME/prompt-scope/
+  ├─ 管理页：左侧分组导航 + 九个页面            ├─ 状态存储 (store) → $DSH_HOME/prompt-scope/
   ├─ 会话按钮 + 右侧抽屉                        ├─ 作用域合并 → EffectiveConfig
   └─ 预览 / 确认弹窗                            ├─ scoped 运行时：agent scope 注册/过滤
         │  POST /api/prompt-scope {op,args}     │   ├─ systemPrompt.section()
@@ -173,7 +173,18 @@ interface SkillSettings {
   projectMcp: {              // 项目 .mcp.json 发现设置（默认关闭）
     enabled: boolean
   }
+  skillMarkets: SkillMarketSource[] // Skills 市场 / 技能库来源（见 §4.6）
   updatedAt: string
+}
+
+/** Skills 市场 / 技能库来源；id 由 kind + location + ref + path 计算。 */
+interface SkillMarketSource {
+  id: string                   // market-<sha1 前 12 位>
+  kind: 'skills-sh' | 'github' | 'local'
+  name: string                 // 展示名，缺省按来源推导
+  location: string             // 本地绝对路径 / GitHub owner/repo / 市场基础 URL
+  ref?: string                 // GitHub 分支 / 标签 / 提交
+  path?: string                // GitHub 仓库内限定扫描的子目录
 }
 ```
 
@@ -253,7 +264,9 @@ $DSH_HOME/prompt-scope/          # config.storageDir 可覆盖，必须绝对路
   layers/<scope>-<key>.json      # global-global.json / workspace-<hash>.json / session-<id>.json
   trash/<kind>-<id>-<ts>.json    # 软删除对象快照
   backups/<path-hash>/<ts>.json  # 每文件最近 maxBackups 份
-  settings.json                  # 来源设置（skillRoots / agentsRoots / disabledSkillSources / disabledInstructionSources / disabledPluginToolSources / projectMcp）
+  settings.json                  # 来源设置（skillRoots / agentsRoots / disabledSkillSources / disabledInstructionSources / disabledPluginToolSources / projectMcp / skillMarkets）
+  skill-installs.json            # Skills 市场安装记录（来源、条目 id、hash、时间）
+  skills/<name>/SKILL.md         # Skills 市场安装目录；补充发现来源 skill-market（rank 450）
   state.json                     # 数据 schema 版本标记（schemaVersion、updatedAt）
 ```
 
@@ -269,7 +282,7 @@ $DSH_HOME/prompt-scope/          # config.storageDir 可覆盖，必须绝对路
 
 `settings.json` 的字段都是「提供才更新」：技能来源页提交 `skillRoots` / `disabledSkillSources`，
 指令来源页提交 `agentsRoots` / `disabledInstructionSources`，插件工具页提交
-`disabledPluginToolSources`；未提交的字段沿用已有值，避免整份替换清空另一项。
+`disabledPluginToolSources`，Skills 市场页提交 `skillMarkets`；未提交的字段沿用已有值，避免整份替换清空另一项。
 
 本插件不改写宿主已注册的 MCP：这些 server 的定义、连接与 OAuth 归宿主侧的 MCP 接入方——接入方
 可能是任意插件、官方连接器，也可能是将来本插件自身的直接接入，插件不假定其中任何一种；插件只对
@@ -433,9 +446,9 @@ persona 等），可以整体增减。本插件注册在 **agent scope**，只�
    - **mask**：`list()` 调用 `skills.snapshot({ cwd, scope: scopeParentOf(agent) })` 读父 scope
      （global + 预设层）取宿主候选，对被禁用技能返回同名 candidate 但 `invocation` 置 false，
      其余不返回；
-   - **补充发现**：`src/runtime/openai-skills.ts` 扫描 cwd 向上到仓库根每层的 `.agents/skills`
-     与配置的 `extraSkillRoots`，把宿主未发现的技能作为候选返回
-     （source=`openai-project` / `openai-custom`，rank 分别为 150 / 400），`get()` 读取 SKILL.md 正文。
+   - **补充发现**：`src/runtime/openai-skills.ts` 扫描 cwd 向上到仓库根每层的 `.agents/skills`、
+     配置的 `extraSkillRoots` 与技能安装目录（`<dataDir>/skills`，见 §4.6），把宿主未发现的技能作为候选返回
+     （source=`openai-project` / `openai-custom` / `skill-market`，rank 分别为 150 / 400 / 450），`get()` 读取 SKILL.md 正文。
      被禁用的补充技能同样返回 invocation=false 的 mask 版本；与宿主同名时以宿主为准。
    效果：`dsh-tool-skill` 的目录、`skill` 工具、`/` 菜单三处同时过滤/呈现（都以 invocation 为准）。
    provider 在 `list()` 内实时读会话状态，配置变更会在下一次装配生效；目录扫描有 2s 缓存。
@@ -654,6 +667,60 @@ DSH 只读它自己的指令根（见 `docs/development-guide.md` §3.1），本
   给出 `<system-reminder>` 原文、文件清单与 token 估算；不等会话先发一轮请求。
 - **不做的事**：不改写宿主已注入的历史消息、不回溯删除会话级禁用前已下发的内容、不替换宿主扫描根。
 
+### 4.6 Skills 市场（多来源发现与安装）
+
+Skills 市场把「外部技能来源」与「本插件补充发现」解耦：只把用户选中的技能文件安装到插件自管目录，
+再由已有的补充发现机制纳入技能目录与会话开关，不注册、不卸载宿主 skill provider。
+
+**来源**（`src/skill-market-source.ts`）：
+
+- `skills-sh`：兼容 skills.sh HTTP API 的市场基础 URL。目录来自 `/api/skills/all-time/<page>`（榜单）
+  或 `/api/search?q=<query>&limit=200`（搜索，查询至少 2 个字符，一次取最多 200 条后本地分页）；安装走
+  `/api/download/<owner>/<repo>/<skillId>`（返回 `{ files: [{ path, contents }], hash? }`）。
+  同一来源类型也承载内置远程市场 `skills.sh`、`SkillsMP`（`https://skillsmp.com`）与
+  `Tessl Registry`（`https://tessl.io`）：平台由地址识别（`src/skill-market-platform.ts`），
+  `settings.get` 与市场 op 始终合并这三个默认来源，来源卡片标记「默认」且不可编辑/移除。
+  SkillsMP 搜索 `/api/v1/skills/search`（关键词必填）；Tessl 搜索
+  `https://api.tessl.io/experimental/search`（可留空）。两者条目 id 为 GitHub 技能目录 URL，
+  详情/预览/安装通过 GitHub Contents API 列出并读取该目录文件，避免拉取超大仓库树。
+- `github`：公开 GitHub 仓库，`location` 规范化为 `owner/repo`，`ref`/`path` 可由 URL 的
+  `/tree/<ref>/<path>` 或字段提供。目录通过 GitHub 仓库树（`git/trees/<ref>?recursive=1`）找
+  `SKILL.md`，逐条经 `raw.githubusercontent.com` 读取 frontmatter；每个来源缓存 5 分钟，刷新绕过缓存。
+  树被截断（`truncated: true`）时返回可读错误，要求用 `path` 收窄范围。
+- `local`：本机绝对路径目录；递归发现 `<任意子目录>/SKILL.md`（最大深度 5、最多 500 项，跳过隐藏项、
+  `node_modules` 与符号链接）与顶层平铺 `<name>.md`。目录不存在时目录查询返回可读错误。
+- 规范化与校验拒绝非 http(s) 市场地址、带凭据/片段/查询的市场地址、非 github.com 仓库、非法 ref
+  与越界子目录；本地库不强求保存时存在，目录页会展示可读错误。重复来源按 id 去重，最多 32 个。
+
+**目录与安装**（`src/runtime/skill-market.ts`，`SkillMarketService`）：
+
+- 目录条目统一为 `{ id, name, description, origin?, installs?, version?, path?, installed? }`；条目 id
+  在来源内稳定（本地为相对路径 / `.`，GitHub 为技能目录路径，skills.sh 为市场条目 id），
+  `installed` 由已安装技能名或同来源 + 条目 id 的记录标记。
+- 分页：目录查询接受 1 起的 `page` 与 `pageSize`（1..200，默认 1/10），返回 `items`、`total`、
+  `page`、`pageSize`、`hasMore`。本地与 GitHub 先过滤再切片；skills.sh 榜单把请求页换算成 0 起的
+  远端 200 条页并按需拉取（跨页时拼接），远端页按 `base + page` 缓存 5 分钟；搜索在本地对最多 200 条结果分页。
+- 安装：读取条目对应文件 → 解析根 `SKILL.md` 的 `name` / `description`（缺一即拒绝）→ 写入
+  `<数据目录>/skills/` 下的临时目录 → 若目标存在且未 `overwrite` 返回 `conflict` → 原子替换目标目录
+  → 更新 `skill-installs.json`；记录写入失败时回滚目录。安装/卸载经进程内队列串行执行，避免安装
+  记录并发读改写丢失。
+- 卸载：校验 kebab-case 技能名并确认目标位于安装目录内，删除技能目录（或同名平铺文件）并移除记录；
+  本地库与远端来源不受影响。
+- 安全：远端文件路径拒绝绝对路径、`..`、反斜杠与 NUL；单技能最多 400 个文件、单文件 2 MiB、总计
+  16 MiB；目录响应最大 8 MiB、下载响应最大 24 MiB，单次请求 20 秒超时。GitHub 文件按字节下载，
+  不做文本转码。只写文件，不执行技能内脚本。
+
+**技能发现与生效**：
+
+- `src/runtime/openai-skills.ts` 的 `resolveSkillRoots` 新增 `installedRoot`，以来源 `skill-market`
+  （rank 450，介于 `openai-custom` 400 与 `user-agents` 500 之间）加入补充发现；`SessionRuntime.customSkills`
+  传入 `<dataDir>/skills`。
+- `host-roots.ts` 的来源表新增 `skill-market` 行（`<插件数据目录>/skills`），参与「技能来源」页展示与
+  按来源排除；`disabledSkillSources` 含 `skill-market` 时安装技能与其他补充来源一样被隐藏。
+- `market.install` / `market.uninstall` 成功后调用 `resetSkillCache()` 与
+  `runtime.refreshAllSkillCatalogs()`（清扫描缓存、重算活跃会话 provider、发出客户端技能目录失效通知）；
+  安装记录与目录不对账（手工删除目录后记录保留但不影响列表）。
+
 ## 5. HTTP API
 
 机制：`ctx.connection.fetch.register({ path: '/api/prompt-scope', methods: ['POST'], requestBody: 'buffered',
@@ -692,12 +759,16 @@ HTTP 200 承载业务错误，400=非法请求，500=内部错误。所有 op �
 | | `session.prepare` | `{ cwd, planId?, overrides? }` | `{ item: PendingSelection }`（新建会话前选择，agent 创建时按 cwd 消费一次） |
 | | `session.pending` | — | `{ items: PendingSelection[] }` |
 | 设置 | `settings.get` | — | `{ deployment, settings, effective, builtinRoots, knownSources }`：部署配置、用户设置、生效值、内置根与来源候选 |
-| | `settings.save` | `{ skillRoots?, agentsRoots?, disabledSkillSources?, disabledInstructionSources?, disabledPluginToolSources?, projectMcp? }` | `{ settings, effective }`：按字段部分更新；校验绝对路径/存在的目录/来源标签后写入 `settings.json`，并热失效技能目录。`projectMcp` 只接受 `{ enabled }`，不再有 `trusted` |
+| | `settings.save` | `{ skillRoots?, agentsRoots?, disabledSkillSources?, disabledInstructionSources?, disabledPluginToolSources?, projectMcp?, skillMarkets? }` | `{ settings, effective }`：按字段部分更新；校验绝对路径/存在的目录/来源标签/市场来源后写入 `settings.json`，并热失效技能目录。`projectMcp` 只接受 `{ enabled }`，不再有 `trusted`；`skillMarkets` 整份替换并按来源身份去重 |
 | 能力 | `catalog.skills` | `{ sessionId?, cwd? }` | `{ items: SkillSummary[], sources: SkillRootInfo[], cwd? }`（`sources` 按 rank 升序，供技能分组排序与组说明；有会话时按会话 cwd，无会话时按默认 Agent 预设的 scope 读取；显式传 `cwd` 时按该目录解析项目级来源，供工作区层预演；未显式传 `cwd` 时用中性根 `$DSH_HOME`，不把 `dsh web` 的启动目录当项目根） |
 | | `catalog.agents` | `{ sessionId?, cwd?, disabled? }` | `{ items }`：指令文件清单（读取序号、真实路径、存在性、合并标记；来源被全局排除时 `sourceExcluded: true` 且 `enabled: false`）。有会话时按该会话 agent 解析；无会话但传 `cwd` 时用宿主 `discoverBaselineInstructionFiles({ cwd })` 解析，并合并本插件追加目录——供工作区层预演；`disabled` 传草稿/层合并后的禁用名单（缺省视为全启用）。两者都没有时用中性根 `$DSH_HOME` 解析，只含用户级来源与插件追加目录（全局层视图） |
 | | `catalog.mcp` | `{ sessionId?, cwd? }` | `{ servers: [{ name, enabled, connected, kind?, group?, tools: [{ name, publicName, enabled }] }] }`：按 agent 的父 scope（预设层）列工具，含本会话已禁用的工具（`enabled=false`），便于重新勾选；`kind='plugin'` 的条目是插件工具组（`group` 为组名），`enabled` 由 `pluginTools` 判定；已挂载的项目 server 恒为可用（启动/连接已由运行时裁决），不读方案/宿主名单；无会话但传 `cwd` 时同时列出项目 `.mcp.json` 的发现结果（只读、不连接），供工作区层预演 |
 | 项目 MCP | `mcp.discovery` | `{ sessionId, planId? }` / `{ cwd }` | `{ discovery }`：`enabled`（发现开关）、`mode`（`inherited` / `plan`）、文件来源与 hash、`stale`、`pending`；每个 item 带 `started`、`shouldConnect`、`connected`、`canConnect`、状态与工具数。带 `planId` 时按尚未保存的方案预览状态（`null`＝继承），不写层；`cwd` 模式是无 Agent 的只读预演，只返回发现结果，不读层状态、不连接 |
 | | `mcp.discovery.retry` | `{ sessionId, names }` | `{ discovery }`：对已保存状态要求连接、但上次挂载失败的 server 重新对账；**不写任何层**。冻结会话返回 `locked` |
+| Skills 市场 | `market.installed` | — | `{ items: InstalledSkillInfo[] }`：已安装技能、来源展示名/类型与真实路径 |
+| | `market.catalog` | `{ sourceId, query?, page?, pageSize?, refresh? }` | `{ source, items, total?, hasMore?, page, pageSize }`：一个来源的目录；`page` 为 1 起、`pageSize` 为 1..200（默认 1/10）；`query` 为空时 skills.sh 按需读取远端榜单页，`query` 至少 2 字符时搜索（一次最多 200 条再本地分页）；本地/GitHub 按名称/描述/路径过滤后分页；`refresh` 绕过 GitHub 目录与 skills.sh 榜单页缓存 |
+| | `market.install` | `{ sourceId, skillId, overwrite? }` | `{ item: InstalledSkillInfo }`：安装或覆盖；同名技能未显式 `overwrite` 时返回 `conflict`；写操作受 `locked` 限制 |
+| | `market.uninstall` | `{ name }` | `{ ok }`：删除本插件安装目录中的技能与安装记录；不存在返回 `not-found` |
 | 回收站 | `trash.list` / `trash.restore` / `trash.delete` / `trash.clear` | — / `{ ref }` / `{ ref }` / — | items / item / `{ ref }` / ok：条目种类含 `prompt` / `plan` / `layer`；`layer` 条目恢复回 `layers/`；`trash.delete` 永久删除单条快照，其余条目保留 |
 | 数据 | `data.purge` | `{ confirm: 'DELETE' }` | `{ ok }` |
 
@@ -711,10 +782,20 @@ HTTP 200 承载业务错误，400=非法请求，500=内部错误。所有 op �
    `order: 50` 排在插件(0)、自动化任务(10)、上下文洞察(20)、MCP连接器(40) 之后，「更多」之前。
 2. `main`（key `dsh-prompt-scope`）：与左侧栏 id 对应的主内容面板，展示**完整管理界面**。左侧是
    按「内容 / 分发 / 维护」分组的导航——内容（人设档案、能力方案）、分发（作用域、指令来源、
-   技能来源、MCP、插件工具）、维护（回收站）；右侧是当前页标题、说明与内容。侧栏底部常驻指标（配置层 /
+   技能来源、Skills 市场、MCP、插件工具）、维护（回收站）；右侧是当前页标题、说明与内容。侧栏底部常驻指标（配置层 /
    已接管 / 待清理）与数据目录（可复制完整路径），页头显示磁盘可写状态与刷新入口。
    指令来源（`agentsRoots`）与技能来源（补充发现的根、来源可见性）分开成页：前者决定往提示词里补
    哪些指令文件，后者决定模型能看到哪些技能；两者共用同一套「追加路径列表」区块（`PathList`）。
+   **Skills 市场页**（`SkillsMarket.tsx`）管理多个来源（通过 `settings.save` 的 `skillMarkets` 增删）：
+   每张来源卡片展示类型、名称与位置，可「浏览」「编辑」「移除」；「编辑」把该来源填入上方表单
+   （显示名称、类型、位置），保存时整份替换 `skillMarkets` 中对应条目（仅改名称保留 id，改
+   类型/位置由 Host 重新计算 id；类型与位置未变时保留原 `ref`/`path`）；浏览区按来源展示目录（本地/GitHub 关键字
+   即时过滤，skills.sh 需点搜索或回车且至少 2 字符），列表分页复用共享 `Pager.tsx`（与作用域列表同一
+   控件：页码与省略号、上一页/下一页、每页 10/20/50 条、跳页输入；`client/pager.ts` 放页码纯逻辑），
+   每个条目提供安装/重新安装/覆盖安装
+   与卸载入口；同名冲突先弹确认框再以 `overwrite: true` 重试，来源移除与卸载均二次确认。页面底部
+   单列「已安装技能」，展示来源名与真实路径，可卸载。所有来源类型、安装状态与错误均走 `market.*`
+   ops，Client 不直接读写文件系统。
    指令来源页上半部分是按宿主读取顺序排列的来源卡片列表（`instructionSourceList()`：两条用户级根、
    项目链与 `.local` 覆盖层、会话内动态补读、本插件补充目录），字段与技能来源同构——符号写法、
    真实路径或解析原因、存量探测、读取的文件名——并提供与技能来源同款的「排除此来源」勾选
@@ -784,8 +865,8 @@ HTTP 200 承载业务错误，400=非法请求，500=内部错误。所有 op �
    而不是猜路径。
 
    rank 取自 DSH 源码：`skill-filesystem` 的 100/200/300/400/500、`dsh-skill` 的 `RUNTIME_RANK`=250
-   与 `BUNDLED_SKILL_RANK`=600；本插件补充的 `openai-project`(150)、`openai-custom`(400) 插在
-   语义最接近的档位之间。项目级来源（`project-dsh` / `project-agents` / `openai-project`）随会话
+   与 `BUNDLED_SKILL_RANK`=600；本插件补充的 `openai-project`(150)、`openai-custom`(400)、
+   `skill-market`(450) 插在语义最接近的档位之间。项目级来源（`project-dsh` / `project-agents` / `openai-project`）随会话
    cwd 变化；配置页没有会话时按中性根 `$DSH_HOME` 解析。需要核查某个工作区的项目级来源时，在
    「作用域」页打开该工作区层的结构化面板按 cwd 预览（§4.4）——能力方案编辑器不提供解析目录输入。
 
@@ -894,8 +975,11 @@ UI 只用 baseline 的 `react` 与原生 HTML 元素（不引入 `@deepseek-ai/d
 | `src/runtime/**` | SessionRuntime（Agent 接管：agent scope 注册、提示词/技能/MCP/指令过滤；活性取自宿主注册表）、op 注册、技能来源表（`host-roots.ts`）与指令来源表（`instruction-roots.ts`）、指令注入与去重（`instruction-injection.ts`）、补充发现、装配预览、插件工具来源推导（`plugin-inventory.ts`）与工具视图补齐（`tool-view.ts`） |
 | `src/runtime/project-mcp.ts`、`src/runtime/project-mcp-runtime.ts` | 项目 `.mcp.json` 的纯函数解析/映射（stdio、streamable-http 静态 header、不支持项识别）与 Agent scope 级挂载（启动/连接状态、首轮等待、冻结恢复、断开/回收） |
 | `src/plugin-tools.ts` | 插件工具的命名规则：工具名 → 工具小组 → 伪 server `plugin:<组名>`（纯函数，store 校验与运行时采集共用） |
+| `src/skill-market-source.ts` | Skills 市场 / 技能库来源类型、规范化、稳定 id 与上限（store 校验与运行时共用） |
+| `src/client/pager.ts`、`src/client/components/Pager.tsx` | 列表分页纯逻辑（页码省略与边界收敛）与共享分页控件（作用域列表与 Skills 市场共用） |
 | `src/store/**`、`src/ops/**` | 数据模型与校验、文件存储、数据 schema 版本检测（`store/schema.ts`）、CRUD op |
-| `src/client/**` | Web Client 槽位与组件、locale、样式、会话草稿推导（`session-draft.ts`）、技能分组（`skill-groups.ts`）、指令分组（`instruction-groups.ts`）、插件工具分组（`plugin-groups.ts`）、作用域层结构化编辑（`ScopeManager.tsx`）与层选择纯逻辑（`layer-selection.ts`） |
+| `src/runtime/skill-market.ts`、`src/runtime/market-ops.ts` | Skills 市场服务（本地/GitHub/skills.sh 目录发现、下载、原子安装与卸载、安装记录）与 `market.*` ops |
+| `src/client/**` | Web Client 槽位与组件、locale、样式、会话草稿推导（`session-draft.ts`）、技能分组（`skill-groups.ts`）、指令分组（`instruction-groups.ts`）、插件工具分组（`plugin-groups.ts`）、作用域层结构化编辑（`ScopeManager.tsx`）、Skills 市场页（`SkillsMarket.tsx`）与层选择纯逻辑（`layer-selection.ts`） |
 | `scripts/verify-client.mjs`、`scripts/acceptance/**` | Client 产物契约校验与真机验收 |
 | `test/**` | 单元与契约测试 |
 
@@ -963,9 +1047,9 @@ store 调用；`src/runtime/**` 通过结构化 `StoreLike` 接口读数据，�
 
 用户级 `settings.json`（与 prompts/plans/layers 并列）：`skillRoots` / `agentsRoots` /
 `disabledSkillSources` / `disabledInstructionSources` / `disabledPluginToolSources` /
-`projectMcp`。**排除项覆盖部署配置，自定义根与指令目录追加**到 `config.extraSkillRoots` /
-`config.extraAgentsRoots` 之后去重。字段按「提供才更新」保存：技能来源页、指令来源页、
-插件工具页各提交自己那部分，不会清空对方。`settings.save` 写入后热失效技能目录。
+`projectMcp` / `skillMarkets`。**排除项覆盖部署配置，自定义根与指令目录追加**到
+`config.extraSkillRoots` / `config.extraAgentsRoots` 之后去重。字段按「提供才更新」保存：技能来源页、
+指令来源页、插件工具页、Skills 市场页各提交自己那部分，不会清空对方。`settings.save` 写入后热失效技能目录。
 
 ## 10. 宿主机制依据
 

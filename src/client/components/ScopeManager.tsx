@@ -42,6 +42,7 @@ import {
 	useToast,
 } from "./shared.tsx";
 import { LayerEditor, type LayerDraft } from "./LayerEditor.tsx";
+import { Pager } from "./Pager.tsx";
 
 /** 作用域下拉与列表分组的顺序：由具体到通用。 */
 const SCOPE_ORDER: ScopeKind[] = ["session", "workspace", "global"];
@@ -114,20 +115,6 @@ const GROUP_HINT_KEY: Record<ScopeKind, string> = {
 	workspace: "scope.group.workspaceHint",
 	global: "scope.group.globalHint",
 };
-
-/** 分页页码序列：首页、末页、当前页附近，省略处用 … 表示。 */
-function buildPages(current: number, total: number): (number | "…")[] {
-	const keep = new Set<number>([1, 2, 3, 4, 5, total - 1, total, current - 2, current - 1, current, current + 1, current + 2]);
-	const pages = [...keep].filter((page) => page >= 1 && page <= total).sort((left, right) => left - right);
-	const result: (number | "…")[] = [];
-	let previous = 0;
-	for (const page of pages) {
-		if (previous !== 0 && page - previous > 1) result.push("…");
-		result.push(page);
-		previous = page;
-	}
-	return result;
-}
 
 /** 空列表常量：服务缺失时保持稳定引用。 */
 const EMPTY_SESSION_LIST: SessionListState = { ids: [], byId: {} };
@@ -268,7 +255,6 @@ export function ScopeManager(props: {
 	const [scopeTab, setScopeTab] = useState<ScopeKind>("session");
 	const [page, setPage] = useState(1);
 	const [pageSize, setPageSize] = useState(10);
-	const [jump, setJump] = useState("1");
 
 	const load = useCallback(async (): Promise<{ layers: ScopeLayer[]; agents: AgentSession[]; plans: Plan[]; reconcile?: "ok" | "unknown" }> => {
 		const [overviewResult, planResult] = await Promise.all([overview(), plans.list()]);
@@ -378,6 +364,12 @@ export function ScopeManager(props: {
 	/** 修改草稿字段。 */
 	const patchDraft = (patch: Partial<LayerDraft>): void => {
 		setDraft((current) => (current === null ? current : { ...current, ...patch }));
+	};
+
+	/** 关闭编辑弹层；保存中不允许关闭。 */
+	const closeDraft = (): void => {
+		if (saving) return;
+		setDraft(null);
 	};
 
 	/** 打开全局层的创建草稿：全局层只有一个，入口是空状态里的「+」。 */
@@ -508,7 +500,6 @@ export function ScopeManager(props: {
 	const totalPages = Math.max(1, Math.ceil(activeRows.length / pageSize));
 	const currentPage = Math.min(page, totalPages);
 	const pageRows = activeRows.slice((currentPage - 1) * pageSize, currentPage * pageSize);
-	const pages = useMemo(() => buildPages(currentPage, totalPages), [currentPage, totalPages]);
 
 	const initialScopeReady = useRef(false);
 	useEffect(() => {
@@ -519,18 +510,6 @@ export function ScopeManager(props: {
 		if (first !== undefined) setScopeTab(first);
 	}, [counts, scopeTab, totalRows]);
 	useEffect(() => { setPage(1); }, [activeScope, pageSize]);
-	useEffect(() => { setJump(String(currentPage)); }, [currentPage]);
-
-	const goToPage = useCallback((target: number): void => {
-		const next = Math.min(Math.max(Math.trunc(target), 1), totalPages);
-		setPage(next);
-		setJump(String(next));
-	}, [totalPages]);
-	const commitJump = useCallback((): void => {
-		const parsed = Number(jump);
-		if (jump.trim() === "" || !Number.isFinite(parsed)) setJump(String(currentPage));
-		else goToPage(parsed);
-	}, [jump, currentPage, goToPage]);
 
 	return (
 		<TabPage>
@@ -543,27 +522,36 @@ export function ScopeManager(props: {
 				</>
 			)}
 
-			{draft === null ? null : (
-				<div className="dps-card dps-cardAccent">
-					<div className="dps-cardHead">
-						<div className="dps-cardTitleWrap">
-							<h3 className="dps-cardTitle">
-								{draft.scope === "global" && globalLayer === undefined
-									? t("scope.globalCreate")
-									: t("scope.editLayer")}
-							</h3>
-							<p className="dps-cardSub">{t(SCOPE_LABEL_KEY[draft.scope])}</p>
-						</div>
-						<div className="dps-cardActions">
-							{/* 作用域由入口决定（工作区页签建工作区层，全局「+」建全局层），
-							    表单里不再允许切换，免得「编辑全局」变成「新建工作区」。 */}
-							<Button onClick={() => setDraft(null)} disabled={saving}>{t("cancel")}</Button>
-							<Button variant="primary" onClick={() => void saveDraft(draft.overrides)} disabled={saving || locked}>
-								{saving ? t("saving") : t("save")}
-							</Button>
-						</div>
-					</div>
-					<div className="dps-cardBody">
+			{/* 作用域由入口决定（工作区页签建工作区层，全局「+」建全局层），
+			    表单里不再允许切换，免得「编辑全局」变成「新建工作区」。 */}
+			<Modal
+				open={draft !== null}
+				title={draft === null
+					? ""
+					: draft.scope === "global" && globalLayer === undefined
+						? t("scope.globalCreate")
+						: t("scope.editLayer")}
+				subtitle={draft === null ? undefined : t(SCOPE_LABEL_KEY[draft.scope])}
+				className="dps-modalWide"
+				onClose={closeDraft}
+				footer={(
+					<>
+						<Button onClick={closeDraft} disabled={saving}>{t("cancel")}</Button>
+						<Button
+							variant="primary"
+							onClick={() => {
+								if (draft !== null) void saveDraft(draft.overrides);
+							}}
+							disabled={saving || locked}
+						>
+							{saving ? t("saving") : t("save")}
+						</Button>
+					</>
+				)}
+			>
+				{draft === null ? null : (
+					<div className="dps-stack">
+						{actionError === undefined ? null : <ErrorNotice message={actionError} />}
 						<LayerEditor
 							t={t}
 							draft={draft}
@@ -575,9 +563,8 @@ export function ScopeManager(props: {
 							onOverridesChange={(overrides) => patchDraft({ overrides })}
 						/>
 					</div>
-
-				</div>
-			)}
+				)}
+			</Modal>
 
 			{state.loading ? <Loading t={t} /> : null}
 			{/* 一条层都没有时页面只剩全局层这一件事：直接在中间给「+」，
@@ -758,74 +745,15 @@ export function ScopeManager(props: {
 										);
 									})}
 								</div>
-								{/* 全局层只有一行，分页控件只会制造噪音；其它页签单页时也不必显示。 */}
-								{totalPages > 1 ? (
-									<div className="dps-scopePager">
-										<button
-											type="button"
-											className="dps-scopePagerBtn"
-											disabled={currentPage <= 1}
-											aria-label={t("scope.prevPage")}
-											title={t("scope.prevPage")}
-											onClick={() => goToPage(currentPage - 1)}
-										>
-											‹
-										</button>
-										{pages.map((item, index) => typeof item === "number" ? (
-											<button
-												key={item}
-												type="button"
-												className={item === currentPage ? "dps-scopePagerBtn dps-scopePagerBtnOn" : "dps-scopePagerBtn"}
-												aria-current={item === currentPage ? "page" : undefined}
-												onClick={() => goToPage(item)}
-											>
-												{item}
-											</button>
-										) : (
-											<span key={`gap-${index}`} className="dps-scopePagerGap">…</span>
-										))}
-										<button
-											type="button"
-											className="dps-scopePagerBtn"
-											disabled={currentPage >= totalPages}
-											aria-label={t("scope.nextPage")}
-											title={t("scope.nextPage")}
-											onClick={() => goToPage(currentPage + 1)}
-										>
-											›
-										</button>
-										<span className="dps-scopePagerSize">
-											<select
-												className="dps-select dps-scopePageSize"
-												aria-label={t("scope.rowsPerPage")}
-												value={pageSize}
-												onChange={(event) => setPageSize(Number(event.target.value))}
-											>
-												<option value={10}>10</option>
-												<option value={20}>20</option>
-												<option value={50}>50</option>
-											</select>
-											{t("scope.rowsPerPage")}
-										</span>
-										<span className="dps-scopePagerJump">
-											{t("scope.jumpTo")}
-											<input
-												className="dps-input dps-scopeJumpInput"
-												type="number"
-												min={1}
-												max={totalPages}
-												value={jump}
-												aria-label={t("scope.jumpTo")}
-												onChange={(event) => setJump(event.target.value)}
-												onBlur={commitJump}
-												onKeyDown={(event) => {
-													if (event.key === "Enter") commitJump();
-												}}
-											/>
-											{t("scope.page")}
-										</span>
-									</div>
-								) : null}
+								{/* 全局层只有一行，分页控件只会制造噪音；Pager 在单页时也不渲染。 */}
+								<Pager
+									page={currentPage}
+									totalPages={totalPages}
+									pageSize={pageSize}
+									onPageChange={setPage}
+									onPageSizeChange={setPageSize}
+									t={t}
+								/>
 							</>
 						)}
 						{activeScope === "session" && orphanRows.length > 0 ? (

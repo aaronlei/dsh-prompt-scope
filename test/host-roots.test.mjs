@@ -49,6 +49,7 @@ test("skillSourceRoots: 覆盖 DSH 侧与插件侧的全部来源", () => {
 		"bundled",
 		"openai-project",
 		"openai-custom",
+		"skill-market",
 		"runtime",
 	];
 	for (const source of expected) {
@@ -102,6 +103,9 @@ test("skillSourceRoots: rank 取值与 DSH 源码一致", () => {
 	assert.equal(table["bundled"].rank, 600);
 	// DSH 的 RUNTIME_RANK。
 	assert.equal(table.runtime.rank, 250);
+	// 本插件 Skills 市场安装目录：在自定义根之后、用户级来源之前。
+	assert.equal(table["skill-market"].rank, 450);
+	assert.match(table["skill-market"].resolvedPath, /prompt-scope\/skills$/u);
 });
 
 test("skillSourceRoots: 整张表按 rank 升序返回", () => {

@@ -5,9 +5,9 @@
 > 目标宿主：DeepSeek Harness **0.2.3-alpha.3 ~ 0.3.x**（安装版 `dsh`，web profile，Node ≥ 22）。
 > 脚本：`scripts/acceptance/run.mjs`（机制层 `scripts/acceptance/harness.mjs`）。
 
-**最近一次全量回归（2026-12-12，插件 0.3.0，dsh 0.3.0-alpha.1）：
+**最近一次全量回归（2026-12-20，插件 0.3.3+未发布，dsh 0.3.0-rc.4）：
 `node scripts/acceptance/run.mjs --fresh --with-assembly --cleanup`
-→ `PASS 46 / FAIL 0 / SKIP 0`。**
+→ `PASS 47 / FAIL 0 / SKIP 0`。**
 
 本文是**唯一验收手册**：验收标准、自动化检查项、手动步骤、历史执行记录、发布前检查与已知限制都在这里。
 历史记录来自原待办文档，保留原始数字与命令口径。
@@ -18,7 +18,7 @@
 
 | # | 验收标准 | 自动化 | 手动 | 状态（2026-12-12） |
 |---|---|---|---|---|
-| 1 | `dsh plugin --profile web add <包名>` 安装、重启，插件卡片与输入框按钮出现 | `plugin-add`、`boot`、`ping`、`client-bundle`（模块图含本插件并注入 locale） | 打开 `--serve` 打印的 URL：左侧栏「提示词与能力作用域」打开管理界面（左侧「内容 / 分发 / 维护」分组导航，八个页面），输入框工具栏按钮打开右侧会话抽屉 | 自动化 PASS；UI 视觉手动待做 |
+| 1 | `dsh plugin --profile web add <包名>` 安装、重启，插件卡片与输入框按钮出现 | `plugin-add`、`boot`、`ping`、`client-bundle`（模块图含本插件并注入 locale） | 打开 `--serve` 打印的 URL：左侧栏「提示词与能力作用域」打开管理界面（左侧「内容 / 分发 / 维护」分组导航，九个页面），输入框工具栏按钮打开右侧会话抽屉 | 自动化 PASS；UI 视觉手动待做 |
 | 2 | `--dump-config` 只多出本插件一行，无覆盖、无警告 | `dump-baseline` + `dump-delta` | — | PASS |
 | 3 | 新会话选能力方案 → 系统提示词含能力方案提示词，另一会话不含 | `real-assembly` + `assembly-check`（真实 `assemble` 两会话对比）、`real-session-api`、`layer-scope`、`preview-modes`、`pending-selection` | 真实模型请求下再核对 `system/message` 日志（§6.2） | PASS（装配级）；含模型请求的端到端手动 |
 | 4 | 会话 A 禁用技能 → `skill` 目录无 X、调用被拒；B 不受影响 | `real-assembly` + `assembly-check`（A/B `modelInvocable/userInvocable`、`catalog.skills.enabled`）、`catalog` | UI 面板勾选后跑一次真实 `skill` 调用（§6.3） | PASS（装配级）；UI 手动待做 |
@@ -39,6 +39,7 @@
 | 19 | 工作区层预览：项目链指令、项目级技能与项目 `.mcp.json` 按该 cwd 解析；提示词预览标注「只含本插件贡献的段」；方案编辑器没有解析目录输入 | `layer-preview`、`plan-editor-cleanup`、`test/layer-preview-ops.test.mjs` | 工作区层编辑面板点「预览」核对 | PASS（API 级）；UI 手动待做 |
 | 20 | 非会话层 `layer.set` 带 `promptAppend` 返回 `bad-request`；已冻结会话不随工作区层变更漂移 | `prompt-append-scope`、`workspace-layer`、`test/session-freeze.test.mjs` | — | PASS |
 | 21 | 冻结前后生命周期：第一条消息后配置只读、`locked`、快照不漂移、接管即建档、指标只显示已接管、异常下沉、入口唯一、迁移幂等 | `workspace-layer`、`project-mcp-freeze`、`overview`、`test/session-freeze.test.mjs`、`test/schema`/`data-schema` | §6.8 冻结专项手动核对 | PASS（API 级）；UI 锁定态手动待做 |
+| 22 | Skills 市场：添加多个市场/技能库来源、浏览与搜索、安装到 `skill-market` 目录、同名覆盖确认与卸载；安装后进入技能来源与会话开关 | `skill-market`（真机 API 级）、`test/skill-market.test.mjs`、`test/market-ops.test.mjs`、`test/client-contract.test.mjs` | §6.9：添加本地技能库与 GitHub 技能库，浏览安装后核对技能来源页 `skill-market` 卡片与会话开关；卸载后技能消失 | 自动化与隔离 UI 自检 PASS；远端来源 UI 手动待做 |
 
 ### 1.1 冻结专项验收（FR-15）
 
@@ -205,6 +206,7 @@ node scripts/acceptance/assembly-check.mjs   # 单独跑装配专项（18 项断
 | `project-mcp` | `settings.save` 打开项目发现开关后，在探针 workDir 写 `.mcp.json`（最小 stdio MCP server + 与宿主同名的 fake + `sse` + `${...}` 项）：`mcp.discovery` 只返回发现结果（minimal 待命、fake 冲突、sse/变量不支持、`mode=inherited`），`ping` 的 op 清单里没有 `mcp.discovery.connect` / `disconnect`（启动/连接只随 `session.set` 写入）；工作区层保存 `overrides.projectMcp` 的启动+连接状态后，继承会话自动挂上 minimal，工具 `mcp__minimal__project_mcp_echo` 进入 `catalog.mcp`；会话 `session.set` 保存断开后工具消失、工作区状态不变，再保存连接可恢复；把工作区状态改为未启动后已挂载项断开，此时保存连接也不挂载；显式方案会话按草稿方案 `mcp.discovery({planId})` 预览不写层、不改变连接，`session.set` 保存「启动并连接」后挂上、保存关闭后断开；**预览提示词**：草稿勾上但未保存时 `preview.prompt({projectMcp})` 临时连上 minimal 并返回非空 `mcp:minimal` 段与说明 `note`，会话层不变、真实连接不建立；草稿关掉已挂载项时预览排除 `mcp:minimal` 段并说明「保存后会断开」，真实连接不变；改文件后 `stale=true`、启动状态失效、工具消失；探针创建的新子代理继承父会话已挂载的 minimal。检查结束删除声明、触发器并恢复会话层、工作区层与设置 | §1-17、FR-7、FR-13 |
 | `project-mcp-freeze` | 检查方按运行时同形预写冻结会话层（`frozenAt` + `snapshot` + `overrides.projectMcp` 的启动/连接状态），探针按该 id 建 Agent 走真实接管：`mcp.discovery` 保留冻结时的启动/连接状态、`restore` 按它恢复 minimal 与工具；`mcp.discovery.retry` / `session.set` / `session.reset` 返回 `locked`；工作区取消启动后冻结会话仍保持已挂载；继承会话在工作区未启动时保存连接也不挂载；显式方案会话的合并开关由单测覆盖（`test/project-mcp-runtime.test.mjs`） | §1-17、§1-21、FR-13、FR-15 |
 | `settings-sources` | `settings.get` 结构（`hostRoots` / `knownSources` / `sourceRoots`）；保存存在的自定义根后 `catalog.skills` 发现 `openai-custom` 技能；排除该来源后目录隐藏；相对路径返回 `bad-request`；清理设置 | FR-1、FR-11 |
+| `skill-market` | 保存本地技能库来源到 `skillMarkets`；`market.catalog` 发现技能、安装后标记 `installed=true`；`catalog.skills` 以 `skill-market` 来源与数据目录 `skills/` 路径发现；无 `overwrite` 返回 `conflict`、覆盖成功；`market.installed` 列出记录；`market.uninstall` 后目录消失；越界 skillId 返回 `bad-request`；清理来源与安装记录 | FR-16、`design.md` §4.6 |
 | `client-bundle` | index HTML 模块图含本插件条目（id/url/`inject`），client bundle 可 200 服务且 loader id 等于包名 | §1-1、`design.md` §9.1 |
 | `overview` | 汇总接口返回 plugin/dataDir/locked/promptMode/agents/layers；`bound` 为数字且不超过 `agents.length`，每个 `agents[].bound` 为布尔 | §1-21、FR-8、`design.md` §4.1 |
 | `prompt-crud` | create/get/update/duplicate/delete/软删列表/`trash.list`+`trash.restore` | FR-3 |
@@ -324,6 +326,25 @@ node scripts/acceptance/run.mjs --serve
 10. 验收历史会话（插件上线前已聊过很多轮）时**不要先发消息**：打开即应为锁定态，否则说明
     `agent/pre-step` 之外的补判失效（接管时比对事件流的 `user/message`）。
 
+### 6.9 Skills 市场（#22）
+
+1. 管理页「Skills 市场」页签：添加一个**本地技能库**（绝对路径，目录内放 `<name>/SKILL.md`），
+   再添加一个 **GitHub 技能库**（如 `https://github.com/anthropics/skills`，可用 `path` 限定子目录）；
+   两个来源都出现在「市场与技能库」列表中，可分别浏览。
+2. 在来源浏览区搜索/过滤技能，点击「安装」：技能落到 `<数据目录>/skills/<name>/`，页面底部
+   「已安装技能」出现该条目；「技能来源」页应出现 `skill-market`（rank 450）来源卡片并能展开看到
+   该技能与真实路径；会话抽屉的技能分组中也出现该技能。
+   技能列表超过一页时显示与「作用域」页相同的分页控件（页码与省略号、上一页/下一页、每页
+   10/20/50 条与跳页输入）；切换每页条数回到第 1 页，Skills 市场榜单跳页后列表与页码同步更新。
+3. 再次安装同名技能（或从另一个来源安装同名技能）：Host 返回 `conflict`，界面先弹「覆盖同名技能？」
+   确认框，确认后覆盖成功；取消则保持原样。
+4. 卸载一个已安装技能：确认对话框后目录被删除并在「技能来源」/会话技能面板消失；本地技能库中的
+   原始文件不受影响。移除来源只删除配置，不删除已安装技能。
+5. 只读模式（`locked=true`）下添加/移除来源、安装/卸载按钮禁用；直接调 `market.install` /
+   `market.uninstall` 返回 `locked`，`market.catalog` / `market.installed` 仍可读取。
+6. 在「技能来源」页勾选排除 `skill-market`：安装技能从会话技能面板与模型可见技能目录中消失，
+   取消排除后恢复。网络不可用或来源地址错误时，浏览区显示可读错误而不影响其他来源与页面。
+
 ## 7. 回归记录
 
 > 数字来自原待办与验收文档，保留原始命令口径；`PASS/FAIL/SKIP` 以对应命令的输出为准。
@@ -334,6 +355,7 @@ node scripts/acceptance/run.mjs --serve
 | 2026-12-11 | 0.2.3 系列安装版 | `node scripts/acceptance/run.mjs --with-assembly --cleanup` | PASS 46 / FAIL 0 / SKIP 0 | 新增 5 个检查项（`workspace-layer` / `layer-preview` / `project-mcp-freeze` / `plan-editor-cleanup` / `prompt-append-scope`） |
 | 2026-12-12 | 0.3.0-alpha.1 | `node scripts/acceptance/run.mjs --fresh` | PASS 43 / FAIL 0 / SKIP 2 | 版本声明适配 0.3.0 后；SKIP 为未带 `--with-assembly` 与 `--cleanup` |
 | 2026-12-12 | 0.3.0-alpha.1 | `node scripts/acceptance/run.mjs --fresh --with-assembly --cleanup` | PASS 46 / FAIL 0 / SKIP 0 | 0.3.0 发布前全量回归：含 `c4ba378` 指令来源排除；装配专项与 cleanup 均执行 |
+| 2026-12-20 | 0.3.0-rc.4 | `node scripts/acceptance/run.mjs --fresh --with-assembly --cleanup` | PASS 47 / FAIL 0 / SKIP 0 | Skills 市场：新增 `skill-market` 真机检查（本地库发现/安装/覆盖/卸载/来源发现）；隔离 UI 自检另确认来源添加、浏览、安装与未保存来源恢复 |
 
 ## 8. 发布前检查
 
@@ -342,7 +364,7 @@ node scripts/acceptance/run.mjs --serve
 1. `pnpm run typecheck`、`pnpm test`、`pnpm run test:client`、`pnpm run build` 全部通过。
 2. 全量真机验收通过：`node scripts/acceptance/run.mjs --fresh --with-assembly --cleanup`
    （应无 SKIP，FAIL 0）。
-3. `pnpm pack` 后在**隔离 profile** 安装 tarball（不走 link），启动、管理页八个页面、会话抽屉、
+3. `pnpm pack` 后在**隔离 profile** 安装 tarball（不走 link），启动、管理页九个页面、会话抽屉、
    预览与开关可用；卸载后无残留、数据目录保留。这是发布前唯一未自动化覆盖的路径。
 4. `package.json` 的 `files` 白名单与 `published-paths` 检查一致：发布物无 `/root`、`/home`、`/Users`。
 5. README 的版本与兼容说明（`engines.dsh`、验收基线）同步；CHANGELOG 覆盖本轮行为变化与兼容性影响。
@@ -382,9 +404,9 @@ rm -rf /tmp/dsh-prompt-scope-accept-*                     # 失败时保留的 a
 ## 11. 技能来源与补充发现验证
 
 默认与 DSH 完全一致：DSH 能读到的技能（global、Agent 预设层的 `customSkillDirs`、内置 `bundled`）
-都能在面板列出、都能按会话开关；插件只补充 DSH 没有的两类根——cwd 向上逐层 `.agents/skills`
-（`openai-project`）与用户自定义根（`openai-custom`）。DSH 不读的 `${CODEX_HOME}/skills` 与
-`/etc/codex/skills`，插件同样不读。
+都能在面板列出、都能按会话开关；插件只补充 DSH 没有的三类根——cwd 向上逐层 `.agents/skills`
+（`openai-project`）、用户自定义根（`openai-custom`）与 Skills 市场安装目录（`skill-market`）。
+DSH 不读的 `${CODEX_HOME}/skills` 与 `/etc/codex/skills`，插件同样不读。
 
 | 层级 | 验证 |
 |---|---|

@@ -1,5 +1,44 @@
 # Changelog
 
+## 未发布
+
+### 新增：Skills 市场（多来源技能发现与安装）
+
+- **功能**：管理页新增「Skills 市场」页签，默认自带 **skills.sh、SkillsMP、Tessl Registry** 三个市场，
+  也可添加其它 skills.sh 兼容市场、GitHub 技能库或本地技能库；支持浏览/搜索、安装前预览 `SKILL.md`
+  与文件清单、安装到 `<数据目录>/skills/`、同名覆盖确认、重新安装与卸载。安装后的技能以
+  `skill-market` 来源（rank 450）进入「技能来源」页与会话技能开关，可在技能来源页按来源排除。
+- **内置默认市场与适配器**：三个默认来源始终出现在市场列表（标记「默认」、不可编辑/移除；老用户
+  已保存的其它来源保持不变，只补上缺失项）。SkillsMP 使用 `/api/v1/skills/search`（关键词必填，
+  匿名接口有限流），Tessl Registry 使用 `api.tessl.io/experimental/search`（可留空列出全部）。
+  两者的条目都解析出 GitHub 技能目录 URL，目录、详情、预览与安装通过 GitHub Contents API 读取该目录，
+  不拉取整个仓库树。
+- **安装前预览**：新增只读 `market.detail`，弹层展示来源、版本、安装状态、`SKILL.md` 原文与技能
+  包含的文件清单；市场条目的「预览」按钮由 `MarketPreview` 渲染。
+- **弹层化表单**：人设档案、能力方案、作用域层、Skills 市场来源的新建/编辑，以及指令来源与技能来源
+  的路径添加，统一改用弹层（原生 `dialog` 的 `Modal`）；人设档案弹层的名称/描述/标签布局与能力方案
+  对齐；页签描述取消 72ch 宽度限制，按容器自动换行。
+- **来源与限制**：来源列表保存在 `settings.json` 的 `skillMarkets` 字段，按 `kind + location + ref + path`
+  计算稳定 id 并去重。GitHub 使用公开未认证 API 的仓库树与 raw 文件（目录缓存 5 分钟）；skills.sh
+  支持榜单、搜索与下载，非 GitHub 仓库来源仅可浏览。下载只写文件、不执行技能内脚本，拒绝越界路径，
+  限制文件数、单文件与总大小、响应大小与超时时间；安装记录写入 `skill-installs.json`。
+- **接口**：新增 `market.installed` / `market.catalog` / `market.detail` / `market.install` /
+  `market.uninstall`；
+  写操作受 `locked` 限制，安装/卸载后清扫描缓存并刷新活跃会话技能目录。
+- **分页复用**：抽出 `client/pager.ts` 与 `components/Pager.tsx`，作用域列表与 Skills 市场共用同一套
+  分页控件（页码与省略号、上一页/下一页、每页 10/20/50 条、跳页）；`market.catalog` 增加 1 起的
+  `page` 与 `pageSize`（1..200）并返回 `total/page/pageSize/hasMore`，skills.sh 榜单按需读取远端
+  200 条页、搜索一次取最多 200 条后本地分页。
+- **来源编辑**：来源卡片新增「编辑」入口，可修改显示名称、类型与位置并回写 `skillMarkets`；只改名称
+  保留来源 id，`market.installed` 按当前来源名刷新已安装技能的展示名；修改类型/位置按新来源身份
+  重新计算 id。
+- **验证**：`pnpm run typecheck`、`pnpm test`（448 项）、`pnpm run build`、`pnpm run test:client` 通过；
+  新增 `test/skill-market.test.mjs`、`test/market-ops.test.mjs`、`test/pager.test.mjs`，覆盖默认市场合并、
+  SkillsMP/Tessl 适配器、技能预览与既有市场逻辑，并同步客户端九页签契约测试。
+  `node scripts/acceptance/run.mjs --fresh --with-assembly --cleanup` 真机验收
+  `PASS 47 / FAIL 0 / SKIP 0`（新增 `skill-market` 检查）；隔离实例 UI 自检确认添加本地库、浏览、
+  安装、已安装列表与 `skill-market` 技能目录。
+
 ## 0.3.3 — 2026-12-19
 
 ### 修复：顶层普通会话分叉不继承父会话能力方案

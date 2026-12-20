@@ -508,6 +508,74 @@ export interface ProjectMcpDiscovery {
 	error?: string;
 }
 
+/** Skills 市场 / 技能库来源类型。 */
+export type SkillMarketKind = "skills-sh" | "github" | "local";
+
+/** 一个 Skills 市场 / 技能库来源。 */
+export interface SkillMarketSource {
+	/** 由来源身份计算的稳定 id。 */
+	id: string;
+	/** 来源类型。 */
+	kind: SkillMarketKind;
+	/** 展示名称。 */
+	name: string;
+	/** 规范位置：本地绝对路径、GitHub `owner/repo` 或市场基础 URL。 */
+	location: string;
+	/** GitHub 仓库引用（分支 / 标签 / 提交）。 */
+	ref?: string;
+	/** GitHub 仓库内限定扫描的子目录。 */
+	path?: string;
+}
+
+/** 市场目录里的一个技能。 */
+export interface MarketSkillInfo {
+	/** 来源内稳定键。 */
+	id: string;
+	name: string;
+	description: string;
+	/** 展示用子来源（仓库或 skills.sh 的 source）。 */
+	origin?: string;
+	/** 市场安装数。 */
+	installs?: number;
+	version?: string;
+	path?: string;
+	/** 本插件是否已安装同名技能。 */
+	installed?: boolean;
+	/** 已安装同名技能来自的来源 id。 */
+	installedSourceId?: string;
+}
+
+/** `market.catalog` 返回。 */
+export interface MarketCatalogInfo {
+	source: SkillMarketSource;
+	items: MarketSkillInfo[];
+	total?: number;
+	hasMore?: boolean;
+	page?: number;
+	pageSize?: number;
+}
+
+/** `market.detail` 返回：单个技能的预览详情。 */
+export interface MarketSkillDetail {
+	/** SKILL.md 原文（含 frontmatter）。 */
+	skillMd: string;
+	/** 技能包含的文件相对路径。 */
+	files: string[];
+}
+
+/** 一个已通过 Skills 市场安装的技能。 */
+export interface InstalledSkillInfo {
+	name: string;
+	description: string;
+	/** 安装后的 SKILL.md 绝对路径。 */
+	path: string;
+	sourceId?: string;
+	sourceName?: string;
+	kind?: SkillMarketKind;
+	origin?: string;
+	installedAt?: string;
+}
+
 /** 用户级技能来源设置值。 */
 export interface SkillSettingsValues {
 	/** 用户追加的技能根。 */
@@ -522,6 +590,8 @@ export interface SkillSettingsValues {
 	disabledPluginToolSources: string[];
 	/** 项目 MCP 自动发现设置；旧版 Host 可能没有该字段。 */
 	projectMcp?: ProjectMcpSettingsInfo;
+	/** Skills 市场 / 技能库来源；旧版 Host 可能没有该字段。 */
+	skillMarkets?: SkillMarketSource[];
 }
 
 /** `settings.get` 返回。 */

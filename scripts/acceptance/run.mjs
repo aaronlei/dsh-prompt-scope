@@ -71,7 +71,7 @@ const SETUP_CHECK_IDS = ["preflight", "profile", "dump-baseline", "plugin-add", 
 /** 需要 `ping` 就绪的 API 检查 id。 */
 const API_CHECK_IDS = new Set([
 	"real-assembly", "real-session-api",
-	"catalog", "mcp-all-off", "plugin-tools", "project-mcp", "project-mcp-freeze", "settings-sources", "client-bundle", "overview", "prompt-crud", "plan-crud", "plan-editor-cleanup", "layer-scope", "workspace-layer", "prompt-append-scope",
+	"catalog", "mcp-all-off", "plugin-tools", "project-mcp", "project-mcp-freeze", "settings-sources", "skill-market", "client-bundle", "overview", "prompt-crud", "plan-crud", "plan-editor-cleanup", "layer-scope", "workspace-layer", "prompt-append-scope",
 	"session-isolation", "preview-guard", "preview-modes", "layer-preview", "pending-selection",
 	"request-validation", "data-purge", "data-schema",
 ]);
@@ -2122,6 +2122,114 @@ async function checkSettingsSources(ctx) {
 	);
 }
 
+/**
+ * Skills 市场：多来源设置、本地技能库发现、安装/覆盖/卸载与 skill-market 发现。
+ *
+ * 全程只使用本地临时技能库，不访问远端市场，因此验收不依赖网络。
+ */
+async function checkSkillMarket(ctx) {
+	const { state } = ctx;
+	requireHost(ctx);
+	const call = (op, args) => postOp(state.origin, state.cookie, op, args);
+	const before = expectOk(await call("settings.get", {}), "settings.get(market)");
+	const previousMarkets = Array.isArray(asRecord(before.settings ?? {}, "settings").skillMarkets)
+		? asRecord(before.settings ?? {}, "settings").skillMarkets
+		: [];
+	const root = mkdtempSync(join(tmpdir(), "pscope-market-"));
+	try {
+		const lib = join(root, "lib");
+		const skillDir = join(lib, "market-probe-skill");
+		mkdirSync(skillDir, { recursive: true });
+		writeFileSync(
+			join(skillDir, "SKILL.md"),
+			"---\nname: market-probe-skill\ndescription: Skills market acceptance probe\n---\n# Probe\n",
+			"utf8",
+		);
+		writeFileSync(join(skillDir, "extra.md"), "extra file\n", "utf8");
+
+		const saved = expectOk(
+			await call("settings.save", { skillMarkets: [{ kind: "local", location: lib, name: "验收技能库" }] }),
+			"settings.save(skillMarkets)",
+		);
+		const markets = asRecord(saved.settings, "settings.save settings").skillMarkets;
+		assert(Array.isArray(markets) && markets.length === 1, "settings.save 应保存一个 Skills 市场来源");
+		const source = asRecord(markets[0], "skillMarkets[0]");
+		assert(source.kind === "local", "本地技能库来源 kind 应为 local");
+		assert(typeof source.id === "string" && /^market-[0-9a-f]{12}$/u.test(source.id), "来源 id 应为稳定哈希");
+
+		const catalog = expectOk(await call("market.catalog", { sourceId: source.id }), "market.catalog");
+		const items = Array.isArray(catalog.items) ? catalog.items : [];
+		const item = items.map((raw) => asRecord(raw, "market item")).find((entry) => entry.name === "market-probe-skill");
+		assert(item !== undefined, "market.catalog 应发现本地技能库中的技能");
+		assert(item.installed === false, "安装前条目应标 installed=false");
+		const skillId = String(item.id);
+
+		const installed = expectOk(
+			await call("market.install", { sourceId: source.id, skillId }),
+			"market.install",
+		);
+		assert(asRecord(installed.item, "market.install item").name === "market-probe-skill", "安装返回的技能名不符");
+
+		const afterInstall = expectOk(await call("market.catalog", { sourceId: source.id }), "market.catalog(installed)");
+		assert(
+			(afterInstall.items ?? []).some((raw) => {
+				const entry = asRecord(raw, "market item(after)");
+				return entry.id === skillId && entry.installed === true;
+			}),
+			"安装后目录条目标 installed=true",
+		);
+		const catalogSkills = expectOk(await call("catalog.skills", { cwd: PROJECT_ROOT }), "catalog.skills(market)");
+		const discovered = (catalogSkills.items ?? []).map((raw) => asRecord(raw, "catalog.skills item")).find((entry) => entry.name === "market-probe-skill");
+		assert(discovered !== undefined, "安装后的技能应进入 catalog.skills");
+		assert(discovered.source === "skill-market", "安装后的技能来源应为 skill-market");
+		assert(
+			typeof discovered.path === "string" && discovered.path.endsWith("/skills/market-probe-skill/SKILL.md"),
+			`安装后的技能路径应位于插件数据目录 skills/ 下，实际：${String(discovered.path)}`,
+		);
+
+		const conflict = await call("market.install", { sourceId: source.id, skillId });
+		assert(
+			conflict.status === 200 && conflict.json?.ok === false && conflict.json.code === "conflict",
+			"同名技能未显式 overwrite 时应返回 conflict",
+		);
+		expectOk(
+			await call("market.install", { sourceId: source.id, skillId, overwrite: true }),
+			"market.install(overwrite)",
+		);
+		const installedList = expectOk(await call("market.installed", {}), "market.installed");
+		assert(
+			(installedList.items ?? []).some((raw) => asRecord(raw, "installed item").name === "market-probe-skill"),
+			"market.installed 应列出已安装技能",
+		);
+		expectOk(await call("market.uninstall", { name: "market-probe-skill" }), "market.uninstall");
+		const afterUninstall = expectOk(await call("catalog.skills", { cwd: PROJECT_ROOT }), "catalog.skills(uninstalled)");
+		assert(
+			!(afterUninstall.items ?? []).some((raw) => asRecord(raw, "catalog.skills item(after)").name === "market-probe-skill"),
+			"卸载后 catalog.skills 不应再包含该技能",
+		);
+		const bad = await call("market.install", { sourceId: source.id, skillId: "../escape" });
+		assert(
+			bad.status === 200 && bad.json?.ok === false && bad.json.code === "bad-request",
+			"越界技能 id 必须返回 bad-request",
+		);
+	}
+	finally {
+		try {
+			await call("market.uninstall", { name: "market-probe-skill" });
+		}
+		catch {
+			/* 清理失败不覆盖原始断言结果。 */
+		}
+		try {
+			await call("settings.save", { skillMarkets: previousMarkets });
+		}
+		catch {
+			/* 清理失败不覆盖原始断言结果。 */
+		}
+		rmSync(root, { recursive: true, force: true });
+	}
+}
+
 // ---------------------------------------------------------------------------
 // 检查 10d：读取范围对齐（面板 catalog.skills ⊇ 宿主 agent 视图）
 // ---------------------------------------------------------------------------
@@ -3277,6 +3385,7 @@ const CHECKS = [
 	{ id: "project-mcp", title: "项目 .mcp.json 发现/启动/连接", fn: checkProjectMcp },
 	{ id: "project-mcp-freeze", title: "项目 MCP 冻结：locked 与重新接管恢复", fn: checkProjectMcpFreeze },
 	{ id: "settings-sources", title: "技能来源设置与热生效", fn: checkSettingsSources },
+	{ id: "skill-market", title: "Skills 市场：多来源、安装/覆盖/卸载", fn: checkSkillMarket },
 	{ id: "agents-md", title: "AGENTS.md 会话级禁用", fn: checkAgentsMd },
 	{ id: "extra-roots", title: "追加指令目录", fn: checkExtraRoots },
 	{ id: "skill-alignment", title: "读取范围对齐：面板覆盖宿主技能视图", fn: checkSkillAlignment },

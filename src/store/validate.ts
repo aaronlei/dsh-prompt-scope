@@ -11,6 +11,7 @@ import { isAbsolute, resolve, sep } from "node:path";
 import type { PromptMode } from "../config.ts";
 import { placementFromLegacyMode, type PersonaAction, type PromptPlacement } from "../placement.ts";
 import { isPlainObject, workspaceKey } from "../shared.ts";
+import { SkillMarketSourceError, normalizeSkillMarketSources } from "../skill-market-source.ts";
 import type { LayerSnapshot, McpSelection, Overrides, PlanInput, PluginToolsSelection, ProjectMcpLayerState, ProjectMcpSettings, PromptInput, PromptPatch, Scope, ScopeLayerInput, SelectionMode, SkillSelection, SkillSettingsInput, TrashKind } from "./types.ts";
 
 /** 错误码：路由层据此决定 HTTP 状态与响应体。 */
@@ -735,6 +736,7 @@ export function validateSkillSettingsInput(value: unknown): Partial<SkillSetting
 			"disabledInstructionSources",
 			"disabledPluginToolSources",
 			"projectMcp",
+			"skillMarkets",
 		],
 		"技能来源设置",
 	);
@@ -808,6 +810,15 @@ export function validateSkillSettingsInput(value: unknown): Partial<SkillSetting
 		result.disabledPluginToolSources = sources;
 	}
 	if (record.projectMcp !== undefined) result.projectMcp = validateProjectMcpSettings(record.projectMcp);
+	if (record.skillMarkets !== undefined) {
+		try {
+			result.skillMarkets = normalizeSkillMarketSources(record.skillMarkets);
+		}
+		catch (error) {
+			if (error instanceof SkillMarketSourceError) throw badRequest(error.message);
+			throw error;
+		}
+	}
 	return result;
 }
 

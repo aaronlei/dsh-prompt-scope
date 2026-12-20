@@ -21,10 +21,12 @@ import {
 	Icon,
 	IconButton,
 	Loading,
+	Modal,
 	SearchField,
 	TabPage,
 	Toast,
 	Toolbar,
+	TextArea,
 	TextInput,
 	callApi,
 	downloadJson,
@@ -103,6 +105,12 @@ export function PromptLibrary(props: { t: Translate }): ReactNode {
 	const [toast, showToast] = useToast();
 	const locked = useLocked();
 	const fileInput = useRef<HTMLInputElement | null>(null);
+
+	/** 关闭编辑弹层；保存中不允许关闭。 */
+	const closeDraft = (): void => {
+		if (saving) return;
+		setDraft(null);
+	};
 
 	/** 打开新建草稿：工具栏与空状态共用一个入口。 */
 	const startCreate = (): void => {
@@ -269,58 +277,6 @@ export function PromptLibrary(props: { t: Translate }): ReactNode {
 				</>
 			)}
 
-			{draft === null ? null : (
-				<div className="dps-card dps-cardAccent">
-					<div className="dps-cardHead">
-						<div className="dps-cardTitleWrap">
-							<h3 className="dps-cardTitle">{draft.id === undefined ? t("prompt.createTitle") : t("prompt.editTitle")}</h3>
-							<p className="dps-cardSub">{t("placement.sectionHint")}</p>
-						</div>
-						<div className="dps-cardActions">
-							<Button onClick={() => setDraft(null)} disabled={saving}>{t("cancel")}</Button>
-							<Button variant="primary" onClick={() => void saveDraft()} disabled={saving || locked}>
-								{saving ? t("saving") : t("save")}
-							</Button>
-							<IconButton
-								icon="export"
-								label={t("prompt.export")}
-								onClick={exportSelected}
-								disabled={draft.name.trim() === ""}
-							/>
-						</div>
-					</div>
-					<div className="dps-cardBody dps-stack">
-						<div className="dps-fieldRow">
-							<Field label={t("prompt.name")}>
-								<TextInput
-									value={draft.name}
-									onChange={(name) => setDraft({ ...draft, name })}
-									placeholder={t("prompt.name")}
-								/>
-							</Field>
-							<Field label={t("prompt.description")}>
-								<TextInput
-									value={draft.description}
-									onChange={(description) => setDraft({ ...draft, description })}
-									placeholder={t("descriptionLabel")}
-								/>
-							</Field>
-							<Field label={t("prompt.tags")}>
-								<TextInput value={draft.tagsText} onChange={(tagsText) => setDraft({ ...draft, tagsText })} />
-							</Field>
-						</div>
-						<Field label={t("placement.title")} hint={t("placement.sectionHint")}>
-							<PlacementEditor
-								placement={draft.placement}
-								onChange={(placement) => setDraft({ ...draft, placement })}
-								t={t}
-								disabled={locked}
-							/>
-						</Field>
-					</div>
-				</div>
-			)}
-
 			{state.loading ? <Loading t={t} /> : null}
 			{!state.loading && filtered.length === 0 ? (
 				<EmptyState
@@ -392,6 +348,63 @@ export function PromptLibrary(props: { t: Translate }): ReactNode {
 					</li>
 				))}
 			</ul>
+
+			<Modal
+				open={draft !== null}
+				title={draft === null ? "" : draft.id === undefined ? t("prompt.createTitle") : t("prompt.editTitle")}
+				subtitle={t("placement.sectionHint")}
+				className="dps-modalWide"
+				onClose={closeDraft}
+				footer={(
+					<>
+						<Button
+							variant="ghost"
+							onClick={exportSelected}
+							disabled={draft === null || draft.name.trim() === ""}
+						>
+							<Icon name="export" size={14} />
+							{t("prompt.export")}
+						</Button>
+						<span className="dps-grow" />
+						<Button onClick={closeDraft} disabled={saving}>{t("cancel")}</Button>
+						<Button variant="primary" onClick={() => void saveDraft()} disabled={saving || locked}>
+							{saving ? t("saving") : t("save")}
+						</Button>
+					</>
+				)}
+			>
+				{draft === null ? null : (
+					<div className="dps-stack">
+						{actionError === undefined ? null : <ErrorNotice message={actionError} />}
+						<Field label={t("prompt.name")}>
+							<TextInput
+								value={draft.name}
+								onChange={(name) => setDraft({ ...draft, name })}
+								placeholder={t("prompt.name")}
+							/>
+						</Field>
+						<Field label={t("prompt.description")}>
+							<TextArea
+								value={draft.description}
+								onChange={(description) => setDraft({ ...draft, description })}
+								placeholder={t("descriptionLabel")}
+								rows={2}
+							/>
+						</Field>
+						<Field label={t("prompt.tags")}>
+							<TextInput value={draft.tagsText} onChange={(tagsText) => setDraft({ ...draft, tagsText })} />
+						</Field>
+						<Field label={t("placement.title")} hint={t("placement.sectionHint")}>
+							<PlacementEditor
+								placement={draft.placement}
+								onChange={(placement) => setDraft({ ...draft, placement })}
+								t={t}
+								disabled={locked}
+							/>
+						</Field>
+					</div>
+				)}
+			</Modal>
 
 			<ConfirmDialog
 				open={confirm !== undefined}

@@ -16,7 +16,7 @@ import type { Config } from "./config.ts";
 const DATA_DIR_NAME = "prompt-scope";
 
 /** 数据目录下的固定子目录。 */
-const SUB_DIRS = ["prompts", "plans", "layers", "sessions", "pending", "trash", "backups"] as const;
+const SUB_DIRS = ["prompts", "plans", "layers", "sessions", "pending", "trash", "backups", "skills"] as const;
 
 /**
  * 解析数据目录。

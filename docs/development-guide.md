@@ -191,14 +191,16 @@
 | 300 | `custom` | 预设行 `customSkillDirs`（含 `dsh-doc`） | DSH |
 | 400 | `user-dsh` | `$DSH_HOME/skills` | DSH |
 | 400 | `openai-custom` | `<本插件配置>/extraSkillRoots` + 「技能来源」页的「自定义根」 | 本插件补充 |
+| 450 | `skill-market` | `<插件数据目录>/skills`（「Skills 市场」页安装的技能） | 本插件补充 |
 | 500 | `user-agents` | `$DSH_AGENTS_HOME/skills`（默认 `~/.agents/skills`） | DSH |
 | 600 | `bundled` | 插件包内置 assets（如 `@deepseek-ai/dsh-skill-office`）+ 可选的 `$DSH_BUNDLED_SKILL_DIR` | DSH |
 
 `bundled` 来源没有单一目录：各插件包通过 `ctx.skills.registerProvider` 注册自己的内置技能
 （`office` / `official-plugins` / `personalized-pages` 等），资源在该包内。`user-dsh` 与
-`openai-custom` 同为 400，但来源标签不同、正常路径下共存；同名技能由宿主已发现者先占位，
-本插件跳过同名 custom 候选。DSH **不读** `${CODEX_HOME}/skills` 与 `/etc/codex/skills`，
-插件同样不读。
+`openai-custom` 同为 400，但来源标签不同、正常路径下共存；`skill-market` 位于 450，排在用户自定义根
+之后、`user-agents` 之前。同名技能由宿主已发现者先占位，本插件跳过同名 custom 候选（已安装的
+市场技能同样排在宿主的 `user-dsh` / `user-agents` 之后）。DSH **不读** `${CODEX_HOME}/skills`
+与 `/etc/codex/skills`，插件同样不读。
 
 同名技能按 registry 的分层与 rank 裁决（跨层近层赢；同层 rank 小者赢），来源标签以胜出者为准。
 

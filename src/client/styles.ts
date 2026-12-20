@@ -292,7 +292,7 @@ button.dps-metricMini:hover { border-color: var(--dps-brand-line); box-shadow: v
 	margin: 0; font-size: 22px; font-weight: 670; line-height: 1.25; letter-spacing: -0.01em;
 	color: var(--dps-text); text-wrap: balance;
 }
-.dps-pageDesc { margin: 0; max-width: 72ch; font-size: 13px; line-height: 1.6; color: var(--dps-text-2); }
+.dps-pageDesc { margin: 0; font-size: 13px; line-height: 1.6; color: var(--dps-text-2); }
 .dps-pageMeta { display: flex; align-items: center; gap: 8px; flex: none; padding-top: 2px; }
 .dps-pageContent { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
 
@@ -871,6 +871,9 @@ button.dps-metricMini:hover { border-color: var(--dps-brand-line); box-shadow: v
 	overflow: hidden;
 }
 .dps-modalPreview { width: min(840px, calc(100vw - 40px)); height: min(680px, calc(100vh - 40px)); }
+/* 新增 / 编辑表单弹层：比默认宽一档，高度按内容自适应（超长时 body 内滚动）。 */
+.dps-modalWide { width: min(820px, calc(100vw - 40px)); }
+.dps-modalSmall { width: min(480px, calc(100vw - 40px)); }
 .dps-modalHead {
 	display: flex; align-items: flex-start; justify-content: space-between; gap: 12px;
 	padding: 15px 18px; border-bottom: 1px solid var(--dps-border-subtle);

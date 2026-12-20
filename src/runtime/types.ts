@@ -11,6 +11,7 @@
 export type ScopeName = "global" | "workspace" | "session";
 
 import type { PromptPlacement } from "../placement.ts";
+import type { SkillMarketSource } from "../skill-market-source.ts";
 import type { LayerSnapshot, ProjectMcpLayerState, ProjectMcpSettings } from "../store/types.ts";
 import type { ToolProvenanceLookup } from "./tool-provenance.ts";
 
@@ -187,6 +188,8 @@ export interface SkillSettingsRecord {
 	disabledPluginToolSources: string[];
 	/** 项目 MCP 自动发现设置；旧文件缺失按关闭处理。 */
 	projectMcp: ProjectMcpSettings;
+	/** Skills 市场 / 技能库来源；旧文件缺失按空列表处理。 */
+	skillMarkets: SkillMarketSource[];
 	updatedAt: string;
 }
 

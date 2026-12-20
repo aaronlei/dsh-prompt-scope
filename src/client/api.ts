@@ -8,7 +8,7 @@
  * @module dsh-prompt-scope/client/api
  */
 import { API_URL } from "./consts.ts";
-import type { AgentSession, AgentsFileInfo, EffectiveConfig, InstructionPreviewResult, LayerSetInput, McpCatalogInfo, OverviewInfo, PingInfo, Plan, PlanSaveInput, PluginToolsInfo, PreparedSelection, PreviewResult, ProjectMcpDiscovery, PromptCreateInput, PromptPatch, PromptProfile, ScopeKind, ScopeLayer, SessionSetInput, SessionStateResult, SkillCatalogInfo, SkillSourcesInfo, SkillSourcesSaveInput, SkillSourcesSaveResult, TrashEntry } from "./types.ts";
+import type { AgentSession, AgentsFileInfo, EffectiveConfig, InstalledSkillInfo, InstructionPreviewResult, LayerSetInput, MarketCatalogInfo, MarketSkillDetail, McpCatalogInfo, OverviewInfo, PingInfo, Plan, PlanSaveInput, PluginToolsInfo, PreparedSelection, PreviewResult, ProjectMcpDiscovery, PromptCreateInput, PromptPatch, PromptProfile, ScopeKind, ScopeLayer, SessionSetInput, SessionStateResult, SkillCatalogInfo, SkillSourcesInfo, SkillSourcesSaveInput, SkillSourcesSaveResult, TrashEntry } from "./types.ts";
 
 /** 统一失败结构。 */
 export interface ApiFailure {
@@ -333,6 +333,47 @@ export const catalog = {
 		if (cwd !== undefined) payload.cwd = cwd;
 		if (disabled !== undefined) payload.disabled = [...disabled];
 		return postOp("catalog.agents", payload);
+	},
+};
+
+/** Skills 市场 / 技能库：来源列表走 settings（`skillMarkets`），这里负责浏览与安装。 */
+export const market = {
+	/** 已安装的技能（含来源记录）。 */
+	installed(): Promise<ApiResult<{ items: InstalledSkillInfo[] }>> {
+		return postOp("market.installed", {});
+	},
+	/** 浏览一个来源的目录；`query` 为空时返回默认目录（skills.sh 为榜单页）。 */
+	catalog(input: {
+		sourceId: string;
+		query?: string;
+		page?: number;
+		pageSize?: number;
+		refresh?: boolean;
+	}): Promise<ApiResult<MarketCatalogInfo>> {
+		const payload: Record<string, unknown> = { sourceId: input.sourceId };
+		if (input.query !== undefined && input.query !== "") payload.query = input.query;
+		if (input.page !== undefined) payload.page = input.page;
+		if (input.pageSize !== undefined) payload.pageSize = input.pageSize;
+		if (input.refresh === true) payload.refresh = true;
+		return postOp("market.catalog", payload);
+	},
+	/** 读取一个条目的预览详情：SKILL.md 原文与文件清单（不安装）。 */
+	detail(input: { sourceId: string; skillId: string }): Promise<ApiResult<MarketSkillDetail>> {
+		return postOp("market.detail", { sourceId: input.sourceId, skillId: input.skillId });
+	},
+	/** 安装一个市场条目；同名技能已存在时需要 `overwrite: true` 覆盖。 */
+	install(input: {
+		sourceId: string;
+		skillId: string;
+		overwrite?: boolean;
+	}): Promise<ApiResult<{ item: InstalledSkillInfo }>> {
+		const payload: Record<string, unknown> = { sourceId: input.sourceId, skillId: input.skillId };
+		if (input.overwrite === true) payload.overwrite = true;
+		return postOp("market.install", payload);
+	},
+	/** 卸载一个由本插件安装的技能。 */
+	uninstall(name: string): Promise<ApiResult<{ ok: boolean }>> {
+		return postOp("market.uninstall", { name });
 	},
 };
 

@@ -13,6 +13,7 @@ import type { Config } from "../config.ts";
 import { placementFromLegacyMode } from "../placement.ts";
 import { isPlainObject, nowIso } from "../shared.ts";
 import { atomicWriteJson, ensureDataDir, listJsonFiles, readJson } from "../storage.ts";
+import { isStoredSkillMarketSource } from "../skill-market-source.ts";
 import { cloneToolMap } from "./merge.ts";
 import type {
 	Plan,
@@ -184,6 +185,10 @@ function isSkillSettings(value: unknown): value is SkillSettings {
 	if (value.projectMcp !== undefined) {
 		if (!isPlainObject(value.projectMcp)) return false;
 		if (value.projectMcp.enabled !== undefined && typeof value.projectMcp.enabled !== "boolean") return false;
+	}
+	// `skillMarkets` 是后加字段：旧文件缺失合法；存在时逐项校验基本形态。
+	if (value.skillMarkets !== undefined) {
+		if (!Array.isArray(value.skillMarkets) || !value.skillMarkets.every(isStoredSkillMarketSource)) return false;
 	}
 	return isStringArray(value.skillRoots)
 		&& isStringArray(value.disabledSkillSources)
@@ -783,6 +788,7 @@ export class PromptScopeStore {
 			projectMcp: {
 				enabled: (raw as { projectMcp?: Partial<ProjectMcpSettings> }).projectMcp?.enabled ?? false,
 			},
+			skillMarkets: raw.skillMarkets ?? [],
 			updatedAt: raw.updatedAt,
 		};
 	}
@@ -806,6 +812,7 @@ export class PromptScopeStore {
 			projectMcp: {
 				enabled: clean.projectMcp?.enabled ?? previous?.projectMcp.enabled ?? false,
 			},
+			skillMarkets: clean.skillMarkets ?? previous?.skillMarkets ?? [],
 			updatedAt: nowIso(),
 		};
 		this.writeJson(this.settingsFile(), item);
@@ -818,7 +825,7 @@ export class PromptScopeStore {
 	purgeAll(): number {
 		this.assertWritable();
 		let removed = 0;
-		for (const name of [DIRS.prompts, DIRS.plans, LEGACY_PRESETS_DIR, DIRS.layers, DIRS.trash, DIRS.backups, DIRS.sessions]) {
+		for (const name of [DIRS.prompts, DIRS.plans, LEGACY_PRESETS_DIR, DIRS.layers, DIRS.trash, DIRS.backups, DIRS.sessions, "skills"]) {
 			const dir = this.dirOf(name);
 			if (!existsSync(dir)) continue;
 			for (const entry of readdirSync(dir, { withFileTypes: true })) {
@@ -826,7 +833,7 @@ export class PromptScopeStore {
 				removed += 1;
 			}
 		}
-		for (const filename of ["state.json", "settings.json"]) {
+		for (const filename of ["state.json", "settings.json", "skill-installs.json"]) {
 			const file = resolveWithin(this.dataDir, filename);
 			if (!existsSync(file)) continue;
 			unlinkSync(file);

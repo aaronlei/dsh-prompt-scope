@@ -11,6 +11,7 @@ import type { ScopeKey } from "@deepseek-ai/dsh-scope";
 import type { Config } from "../config.ts";
 import { placementPreviewSections } from "../placement.ts";
 import { OpError, type OpRegistry } from "../http.ts";
+import { mergeDefaultSkillMarkets } from "../skill-market-source.ts";
 import { hostSkillRoots, skillSourceLabels, skillSourceList, skillSourceRoots } from "./host-roots.ts";
 import { instructionSourceList } from "./instruction-roots.ts";
 import { mcpCatalog, previewPrompt, skillsCatalog } from "./inspect.ts";
@@ -475,6 +476,21 @@ export function registerRuntimeOps(registry: OpRegistry, deps: RuntimeOpDeps): v
 	registry.register("settings.get", () => {
 		const effective = runtime.skillSources();
 		const stored = store.getSkillSettings();
+		const skillMarkets = mergeDefaultSkillMarkets(stored?.skillMarkets ?? []);
+		// 默认自带 skills.sh、SkillsMP、Tessl 三个市场：即使从未保存过设置也返回它们，
+		// 老用户已保存的来源保持原样，只补上缺失的默认市场。
+		const settings = stored === null
+			? {
+				skillRoots: [],
+				agentsRoots: [],
+				disabledSkillSources: [],
+				disabledInstructionSources: [],
+				disabledPluginToolSources: [],
+				projectMcp: { enabled: false },
+				skillMarkets,
+				updatedAt: "",
+			}
+			: { ...stored, skillMarkets };
 		return {
 			deployment: {
 				extraSkillRoots: [...config.extraSkillRoots],
@@ -482,14 +498,14 @@ export function registerRuntimeOps(registry: OpRegistry, deps: RuntimeOpDeps): v
 				disabledSkillSources: [...config.disabledSkillSources],
 				disabledInstructionSources: [...config.disabledInstructionSources],
 			},
-			settings: stored,
+			settings,
 			effective,
 			// DSH 自身提供的技能根：插件不重复扫描，通过父 scope 读取。
-			hostRoots: hostSkillRoots(),
+			hostRoots: hostSkillRoots(deps.dataDir),
 			// 全部来源（含插件补充与运行时注册），按 rank 升序；面板据此一次性渲染。
-			knownSources: skillSourceLabels(),
+			knownSources: skillSourceLabels(deps.dataDir),
 			// 每个来源标签的目录说明：面板按 rank 顺序展示，行内直接带排除勾选。
-			sourceRoots: skillSourceRoots(),
+			sourceRoots: skillSourceRoots(deps.dataDir),
 			// 指令来源：DSH 默认读哪些 AGENTS.md/CLAUDE.md，加上本插件补充的目录。
 			instructionSources: instructionSourceList(),
 		};
@@ -517,7 +533,7 @@ export function registerRuntimeOps(registry: OpRegistry, deps: RuntimeOpDeps): v
 			: (readString(args, "cwd", { max: 4096, allowAbsolutePath: true }) ?? resolveDshHome());
 		const items = await skillsCatalog(runtime, agent, cwd);
 		// 技能列表按来源分组展示：组顺序与组说明都取自同一张来源表。
-		return { items, cwd, sources: skillSourceList() };
+		return { items, cwd, sources: skillSourceList(deps.dataDir) };
 	});
 
 	// op 名受 `createOpRegistry()` 的 `/^[a-z][a-z0-9]*(?:\.[a-z][a-z0-9-]*)*$/` 约束：

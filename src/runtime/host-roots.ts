@@ -23,7 +23,8 @@ import type { SkillRootInfo } from "../client/types.ts";
  * 前六个取自 DSH 源码：`skill-filesystem` 的 100/200/300/400/500 与
  * `dsh-skill` 的 BUNDLED_SKILL_RANK=600；`runtime` 是 `dsh-skill` 的
  * RUNTIME_RANK=250。`openai-project`(150) 与 `openai-custom`(400) 是本插件补充
- * 发现的来源，取值插在语义最接近的 DSH 档位之间。
+ * 发现的来源，`skill-market`(450) 是 Skills 市场安装目录；取值插在语义最接近的
+ * DSH 档位之间。
  */
 const RANK_PROJECT_DSH = 100;
 const RANK_OPENAI_PROJECT = 150;
@@ -32,6 +33,7 @@ const RANK_RUNTIME = 250;
 const RANK_CUSTOM = 300;
 const RANK_USER_DSH = 400;
 const RANK_OPENAI_CUSTOM = 400;
+const RANK_SKILL_MARKET = 450;
 const RANK_USER_AGENTS = 500;
 const RANK_BUNDLED = 600;
 
@@ -170,10 +172,11 @@ function bundledRoot(): ResolvedRoot {
  * 真实目录或无法解析的原因。项目级与运行时来源没有单一的绝对路径，因此
  * `resolved` 留空、由 `unresolved` 说明它是随会话变化的。
  */
-function sourceRoots(): SkillRootInfo[] {
+function sourceRoots(dataDir?: string): SkillRootInfo[] {
 	const dshHome = resolveDshHome();
 	const agentsHome = resolveAgentsHome();
 	const preset = resolvePresetSkillsDir();
+	const pluginDataDir = dataDir ?? join(dshHome, "prompt-scope");
 	return [
 		rootInfo(
 			PROJECT_ROOT_CANDIDATES["project-dsh"],
@@ -232,6 +235,13 @@ function sourceRoots(): SkillRootInfo[] {
 			{ path: join(agentsHome, "skills") },
 		),
 		rootInfo(
+			"<插件数据目录>/skills",
+			"skill-market",
+			RANK_SKILL_MARKET,
+			"本插件「Skills 市场」安装的技能目录；在技能来源页的「自定义根」之外单独列出，可按来源排除。",
+			{ path: join(pluginDataDir, "skills") },
+		),
+		rootInfo(
 			"$DSH_BUNDLED_SKILL_DIR 或插件包内置 assets",
 			"bundled",
 			RANK_BUNDLED,
@@ -248,16 +258,16 @@ function sourceRoots(): SkillRootInfo[] {
  *
  * @returns 来源标签列表。
  */
-export function skillSourceLabels(): string[] {
-	return sourceRoots()
+export function skillSourceLabels(dataDir?: string): string[] {
+	return sourceRoots(dataDir)
 		.sort((left, right) => left.rank - right.rank)
 		.map((root) => root.source);
 }
 
 /** 每个来源标签的目录说明，按来源名索引。 */
-export function skillSourceRoots(): Record<string, SkillRootInfo> {
+export function skillSourceRoots(dataDir?: string): Record<string, SkillRootInfo> {
 	const table: Record<string, SkillRootInfo> = {};
-	for (const root of sourceRoots()) table[root.source] = root;
+	for (const root of sourceRoots(dataDir)) table[root.source] = root;
 	return table;
 }
 
@@ -269,8 +279,8 @@ export function skillSourceRoots(): Record<string, SkillRootInfo> {
  *
  * @returns 按 rank 升序的来源行。
  */
-export function skillSourceList(): SkillRootInfo[] {
-	return sourceRoots();
+export function skillSourceList(dataDir?: string): SkillRootInfo[] {
+	return sourceRoots(dataDir);
 }
 
 /**
@@ -281,10 +291,10 @@ export function skillSourceList(): SkillRootInfo[] {
  *
  * @returns 面板展示用的来源行；顺序与 DSH 的优先级一致（先出现的优先）。
  */
-export function hostSkillRoots(): SkillRootInfo[] {
+export function hostSkillRoots(dataDir?: string): SkillRootInfo[] {
 	// 合并展示后，DSH 提供的来源就是整张表里由 DSH 自己扫描的那几项；
 	// 保持按 rank 升序，调用方（如探针）无需再排序。
-	return sourceRoots().filter((root) => DSH_OWNED_SOURCES.has(root.source));
+	return sourceRoots(dataDir).filter((root) => DSH_OWNED_SOURCES.has(root.source));
 }
 
 /**
@@ -292,7 +302,7 @@ export function hostSkillRoots(): SkillRootInfo[] {
  *
  * 六个文件系统根由 `skill-filesystem` 扫描；`runtime` 由 `dsh-skill` 的
  * 运行时注册通道产生（RUNTIME_PROVIDER / RUNTIME_RANK=250），同样属于 DSH。
- * 只有 `openai-*` 是本插件补充发现的。
+ * 只有 `openai-*` 与 `skill-market` 是本插件补充发现的。
  */
 const DSH_OWNED_SOURCES = new Set([
 	"project-dsh",

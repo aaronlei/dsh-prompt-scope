@@ -15,6 +15,7 @@ import { createOpRegistry, registerRoute, type ConnectionLike } from "./http.ts"
 import { registerStoreOps } from "./ops/store-ops.ts";
 import { SessionRuntime } from "./runtime/session-runtime.ts";
 import { registerRuntimeOps } from "./runtime/ops.ts";
+import { registerMarketOps } from "./runtime/market-ops.ts";
 import { ForkSourceTracker, installForkSourceCapture } from "./runtime/fork-lineage.ts";
 import { installToolProvenanceCapture } from "./runtime/tool-provenance.ts";
 import { dataSchemaWarning, inspectDataSchema, writeDataSchema } from "./store/schema.ts";
@@ -94,6 +95,7 @@ export function apply(ctx: Context, config: PromptScopeConfig): void {
 		onConfigChanged: () => runtime.refreshAllSkillCatalogs(),
 	});
 	registerRuntimeOps(ops, { runtime, config, store, dataDir });
+	registerMarketOps(ops, { runtime, config, store, dataDir });
 
 	ctx.inject(["connection"], (sctx) => {
 		sctx.effect(() => {

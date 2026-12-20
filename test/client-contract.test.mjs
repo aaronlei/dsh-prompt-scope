@@ -27,6 +27,9 @@ const instructionPreviewSource = readFileSync(join(root, "src", "client", "compo
 const apiSource = readFileSync(join(root, "src", "client", "api.ts"), "utf8");
 const localeSource = readFileSync(join(root, "src", "client", "locale.ts"), "utf8");
 const stylesSource = readFileSync(join(root, "src", "client", "styles.ts"), "utf8");
+const marketSource = readFileSync(join(root, "src", "client", "components", "SkillsMarket.tsx"), "utf8");
+const pagerSource = readFileSync(join(root, "src", "client", "pager.ts"), "utf8");
+const pagerComponentSource = readFileSync(join(root, "src", "client", "components", "Pager.tsx"), "utf8");
 const bundlePath = join(root, "lib", "client.js");
 
 /** 从 locale.ts 里提取某个字典对象声明的 key 集合。 */
@@ -82,18 +85,32 @@ test("client 注册: 五处槽位与注册键声明齐全", () => {
 	assert.match(clientSource, /locale:\s*NS/, "槽位未绑定 locale 命名空间");
 });
 
-test("管理页签: 统一容器与八页签介绍", () => {
+test("管理页签: 统一容器与九页签介绍", () => {
 	assert.match(sharedSource, /export function TabPage\(/, "缺少页签共用的容器组件");
 	// 介绍文案从页签下方的灰色横条移到页头描述，仍由统一的 introKey 渲染。
 	assert.match(clientSource, /t\(activeTab\.introKey\)/, "页头未统一渲染当前页签的介绍文案");
-	assert.equal((clientSource.match(/introKey:\s*"/g) ?? []).length, 8, "并非八个页签都配置了介绍文案");
-	for (const key of ["tab.intro.prompts", "tab.intro.plans", "tab.intro.scopes", "agents.hint", "sources.hint", "mcp.hint", "pluginTools.hint", "tab.intro.trash"]) {
+	assert.equal((clientSource.match(/introKey:\s*"/g) ?? []).length, 9, "并非九个页签都配置了介绍文案");
+	for (const key of ["tab.intro.prompts", "tab.intro.plans", "tab.intro.scopes", "agents.hint", "sources.hint", "market.hint", "mcp.hint", "pluginTools.hint", "tab.intro.trash"]) {
 		assert.ok(localeSource.includes(`"${key}"`), `缺少介绍文案：${key}`);
 	}
 	// 「指令来源」独立成页：注入的指令文件与技能发现是两件事，页签排在「技能来源」左侧。
 	assert.match(clientSource, /id: "agents"[\s\S]{0,200}?id: "sources"/, "指令来源页签未排在技能来源左侧");
+	// 「Skills 市场」跟在技能来源右侧，MCP 在其后。
+	assert.match(clientSource, /id: "sources"[\s\S]{0,260}?id: "market"/, "Skills 市场页签未排在技能来源右侧");
+	assert.match(clientSource, /id: "market"[\s\S]{0,260}?id: "mcp"/, "Skills 市场页签未排在 MCP 左侧");
 	// 「插件工具」独立成页，排在 MCP 右侧，不与 MCP 混在一起。
 	assert.match(clientSource, /id: "mcp"[\s\S]{0,200}?id: "tools"/, "插件工具页签未排在 MCP 右侧");
+});
+
+test("Skills 市场: 来源管理与安装/卸载入口齐全", () => {
+	assert.match(marketSource, /marketApi\.catalog\(/, "Skills 市场页未调用 market.catalog");
+	assert.match(marketSource, /marketApi\.install\(/, "Skills 市场页未调用 market.install");
+	assert.match(marketSource, /marketApi\.uninstall\(/, "Skills 市场页未调用 market.uninstall");
+	assert.match(marketSource, /settingsApi\.save\(\{ skillMarkets/, "来源列表未通过 settings.save 的 skillMarkets 保存");
+	assert.match(marketSource, /ConfirmDialog/, "覆盖安装/卸载未要求二次确认");
+	assert.match(marketSource, /<Pager/, "Skills 市场未复用共享分页控件");
+	assert.match(marketSource, /onClick=\{\(\) => startEdit\(source\)\}/, "来源卡片缺少编辑入口");
+	assert.match(marketSource, /submitSource\(/, "编辑来源未回写 skillMarkets");
 });
 
 test("指令来源: 列出宿主默认读取位置，且不提供来源级排除", () => {
@@ -127,8 +144,11 @@ test("作用域列表: 标签切换、会话标题、紧凑行与分页", () => 
 	assert.match(scopeSource, /dps-scopeTabs/, "作用域列表未使用标签切换");
 	assert.match(scopeSource, /SCOPE_ORDER\.map\(/, "未按层级生成标签");
 	assert.match(scopeSource, /dps-scopeRowLine/, "记录未使用两行紧凑布局");
-	assert.match(scopeSource, /dps-scopePager/, "缺少分页控件");
-	assert.match(scopeSource, /buildPages\(currentPage, totalPages\)/, "未生成分页页码");
+	assert.match(scopeSource, /<Pager/, "作用域列表未复用共享分页控件");
+	assert.match(pagerSource, /export function buildPages\(/, "共享分页缺少页码序列生成");
+	assert.match(pagerComponentSource, /className="dps-scopePager"/, "共享分页未沿用现有分页样式");
+	assert.match(pagerComponentSource, /onPageSizeChange/, "共享分页缺少每页条数选择");
+	assert.match(pagerComponentSource, /t\("pager\.jumpTo"\)/, "共享分页缺少跳页输入");
 	assert.match(scopeSource, /useSessionList\(sessions\)/, "未订阅宿主会话列表");
 	assert.match(scopeSource, /openSession\(key\)/, "会话层未接入打开会话回调");
 	assert.match(scopeSource, /workspaceByPath\.get\(/, "工作区层未匹配宿主工作区");

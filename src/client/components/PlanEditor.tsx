@@ -37,6 +37,7 @@ import {
 	Icon,
 	IconButton,
 	Loading,
+	Modal,
 	SearchField,
 	Select,
 	TabPage,
@@ -318,6 +319,12 @@ export function PlanEditor(props: { t: Translate }): ReactNode {
 	const [busy, setBusy] = useState(false);
 	const [toast, showToast] = useToast();
 
+	/** 关闭编辑弹层；保存中不允许关闭。 */
+	const closeDraft = (): void => {
+		if (saving) return;
+		setDraft(null);
+	};
+
 	/** 打开新建草稿：工具栏与空状态共用一个入口。 */
 	const startCreate = (): void => {
 		setActionError(undefined);
@@ -515,21 +522,24 @@ export function PlanEditor(props: { t: Translate }): ReactNode {
 				</>
 			)}
 
-			{draft === null ? null : (
-				<div className="dps-card dps-cardAccent">
-					<div className="dps-cardHead">
-						<div className="dps-cardTitleWrap">
-							<h3 className="dps-cardTitle">{draft.id === undefined ? t("plan.createTitle") : t("plan.editTitle")}</h3>
-							<p className="dps-cardSub">{t("plan.skills")} · {t("plan.mcp")}</p>
-						</div>
-						<div className="dps-cardActions">
-							<Button onClick={() => setDraft(null)} disabled={saving}>{t("cancel")}</Button>
-							<Button variant="primary" onClick={() => void saveDraft()} disabled={saving || locked}>
-								{saving ? t("saving") : t("save")}
-							</Button>
-						</div>
-					</div>
-					<div className="dps-cardBody dps-stack">
+			<Modal
+				open={draft !== null}
+				title={draft === null ? "" : draft.id === undefined ? t("plan.createTitle") : t("plan.editTitle")}
+				subtitle={`${t("plan.skills")} · ${t("plan.mcp")}`}
+				className="dps-modalWide"
+				onClose={closeDraft}
+				footer={(
+					<>
+						<Button onClick={closeDraft} disabled={saving}>{t("cancel")}</Button>
+						<Button variant="primary" onClick={() => void saveDraft()} disabled={saving || locked}>
+							{saving ? t("saving") : t("save")}
+						</Button>
+					</>
+				)}
+			>
+				{draft === null ? null : (
+					<div className="dps-stack">
+						{actionError === undefined ? null : <ErrorNotice message={actionError} />}
 						<div className="dps-fieldRow">
 							<Field label={t("plan.name")}>
 								<TextInput value={draft.name} onChange={(name) => setDraft({ ...draft, name })} />
@@ -701,8 +711,8 @@ export function PlanEditor(props: { t: Translate }): ReactNode {
 							</div>
 						)}
 					</div>
-				</div>
-			)}
+				)}
+			</Modal>
 
 			{state.loading ? <Loading t={t} /> : null}
 			{!state.loading && filtered.length === 0 ? (

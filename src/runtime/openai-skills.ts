@@ -16,7 +16,7 @@ import { dirname, join, resolve } from "node:path";
 import type { SkillCandidate } from "@deepseek-ai/dsh-skill";
 
 /** 本模块产出的来源标签（作为技能 source 展示）。 */
-export type OpenAiSkillSource = "openai-project" | "openai-custom";
+export type OpenAiSkillSource = "openai-project" | "openai-custom" | "skill-market";
 
 /** 一个候选技能目录。 */
 export interface SkillRoot {
@@ -34,6 +34,12 @@ export interface SkillRootOptions {
 	cwd: string;
 	/** 额外目录（绝对路径，来源按自定义处理）。 */
 	extraRoots: readonly string[];
+	/**
+	 * 本插件「Skills 市场」安装的技能目录（绝对路径）；缺省时不扫描。
+	 *
+	 * 来源标记为 `skill-market`，与用户自定义根分开，便于单独排除或展示。
+	 */
+	installedRoot?: string;
 }
 
 /** 解析得到的自定义技能。 */
@@ -125,6 +131,9 @@ export function projectSkillRoots(cwd: string): SkillRoot[] {
 export function resolveSkillRoots(options: SkillRootOptions): SkillRoot[] {
 	const roots = [...projectSkillRoots(options.cwd)];
 	for (const extra of options.extraRoots) roots.push({ path: resolve(extra), source: "openai-custom", rank: 400 });
+	if (options.installedRoot !== undefined && options.installedRoot.trim() !== "") {
+		roots.push({ path: resolve(options.installedRoot), source: "skill-market", rank: 450 });
+	}
 	const seen = new Set<string>();
 	return roots.filter((root) => {
 		if (seen.has(root.path)) return false;

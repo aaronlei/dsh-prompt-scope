@@ -1979,6 +1979,7 @@ export class SessionRuntime {
 			const skills = discoverOpenAiSkills({
 				cwd,
 				extraRoots: sources.extraRoots,
+				installedRoot: join(this.deps.dataDir, "skills"),
 			});
 			if (sources.disabledSkillSources.length === 0) return skills;
 			return skills.filter((skill) => !sources.disabledSkillSources.includes(skill.source));

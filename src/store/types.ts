@@ -8,6 +8,7 @@
  */
 import type { PromptMode } from "../config.ts";
 import type { PromptPlacement } from "../placement.ts";
+import type { SkillMarketSource } from "../skill-market-source.ts";
 
 /** 作用域层级；优先级 session > workspace > global。 */
 export type Scope = "global" | "workspace" | "session";
@@ -292,6 +293,8 @@ export interface SkillSettings {
 	disabledPluginToolSources: string[];
 	/** 项目 MCP 自动发现设置；旧文件缺失按关闭处理。 */
 	projectMcp: ProjectMcpSettings;
+	/** 用户添加的 Skills 市场 / 技能库来源；旧文件缺失按空列表处理。 */
+	skillMarkets: SkillMarketSource[];
 	updatedAt: string;
 }
 
@@ -304,6 +307,8 @@ export interface SkillSettingsInput {
 	disabledPluginToolSources: string[];
 	/** 项目 MCP 自动发现设置（部分更新）。 */
 	projectMcp?: Partial<ProjectMcpSettings>;
+	/** Skills 市场 / 技能库来源（整份替换）。 */
+	skillMarkets?: SkillMarketSource[];
 }
 
 /** 回收站对象种类；`layer` 是已删除会话留下的作用域层。 */

@@ -151,11 +151,13 @@
     卡内按工具小组），可整插件或按工具组**全局排除**；能力方案与会话面板按同一份归属表启停这些工具组。
 13. **会话配置冻结与生命周期收敛**：冻结判定、快照物化、接管即建档、指标口径、会话层入口唯一化、
     历史数据迁移（FR-15）。
+14. **Skills 市场**：管理多个 Skills 市场 / 技能库来源（skills.sh 兼容市场、GitHub 技能库、本地技能库），
+    浏览/搜索技能并安装到本插件自管目录，安装后的技能进入技能来源与会话开关（FR-16）。
 
 ### 3.2 不做
 
-- 不替换宿主技能发现根（只做过滤，并按 OpenAI Agent Skills 约定补充 cwd 逐层 `.agents/skills` 与
-  用户自定义根）。
+- 不替换宿主技能发现根（只做过滤，并按 OpenAI Agent Skills 约定补充 cwd 逐层 `.agents/skills`、
+  用户自定义根与 Skills 市场安装目录 `skill-market`）。
 - 不替代或修改官方 Agent 预设；不动态装载/卸载 MCP client、skill provider 或插件行来新增能力。
 - 不修改 DSH 源码、不打包 MCP server 本体。
 - 不做多 agent 编排、记忆、会话归档。
@@ -171,8 +173,9 @@
 ### FR-1 会话级 Skill 开关
 
 - 列出与 DSH 可见范围一致的技能：global 层、Agent 预设层（含 `customSkillDirs`，如 `dsh-doc`）与内置
-  `bundled` 技能，以及按 OpenAI Agent Skills 约定补充发现的 cwd 逐层 `.agents/skills` 与用户自定义根
-  （来源标记 `openai-project` / `openai-custom`）。技能按来源分组展示，组头可一键全选/取消（FR-4）。
+  `bundled` 技能，以及按 OpenAI Agent Skills 约定补充发现的 cwd 逐层 `.agents/skills`、用户自定义根与
+  Skills 市场安装目录（来源标记 `openai-project` / `openai-custom` / `skill-market`）。技能按来源分组展示，
+  组头可一键全选/取消（FR-4）。
 - 选择模型显式二选一：`all`（全部启用，新技能默认开，名单恒空，只写 `disabled`）与 `only`
   （只启用 `enabled` 名单，空名单=全部停用）；`disabled` 恒优先。旧数据缺 `mode` 时按
   「`enabled` 非空=only」推断，不自动改写磁盘。
@@ -564,6 +567,46 @@
      两处都没有 `session` 作用域选项或「已知会话」选择器。
   8. 插件启动时对历史会话层完成一次性物化；重复启动不重复处理；方案缺失时记录告警且不影响加载。
 
+### FR-16 Skills 市场（多来源技能发现与安装）
+
+- **多来源管理**：管理页「Skills 市场」页签可以添加多个来源，来源列表保存到 `$DSH_HOME/prompt-scope/settings.json`
+  的 `skillMarkets` 字段（按字段部分更新，不清空其他页签设置）。每个来源包含 `kind`、`name`、`location`
+  以及可选的 `ref` / `path`；`id` 由 `kind + location + ref + path` 计算，重复来源去重，最多 32 个。
+  来源卡片支持编辑显示名称、类型与位置（只改名称时 id 不变，已安装技能的来源展示名同步刷新；
+  改类型/位置后按新身份重新计算 id）。
+  支持三类来源：
+  - `skills-sh`：兼容 skills.sh HTTP API 的市场地址（如 `https://skills.sh`）；榜单、搜索与按条目下载。
+    其中 **skills.sh、SkillsMP、Tessl Registry** 作为插件默认自带的三个市场：`settings.get` 与市场 op
+    始终把它们与用户来源合并展示（默认来源标记「默认」、不可编辑移除），老用户只补缺失项。
+    SkillsMP 走 `/api/v1/skills/search`（关键词必填，匿名有次数限制）；Tessl Registry 走公开的
+    `https://api.tessl.io/experimental/search`（可留空列出全部）。两者条目都指向 GitHub 技能目录，
+    目录/详情/安装通过 GitHub Contents API 读取该目录，不拉取整个仓库树；
+  - `github`：公开 GitHub 仓库技能库（`owner/repo` 或 `https://github.com/owner/repo`，可用
+    `/tree/<ref>/<path>` 限定分支与子目录）；
+  - `local`：本机绝对路径技能库，递归发现 `<任意子目录>/SKILL.md` 与顶层平铺 `<name>.md`。
+- **发现与浏览**：对选中的来源展示技能名称、描述、来源仓库/市场子来源与安装状态；本地与 GitHub 目录
+  支持按名称/描述/路径过滤，skills.sh 支持关键字搜索（至少 2 个字符）与榜单分页。远端失败以可读错误
+  展示，不阻塞其他来源。技能列表复用「作用域」页的分页控件（页码与省略号、上一页/下一页、每页
+  10/20/50 条与跳页输入）；skills.sh 榜单按需读取远端 200 条页拼出请求页。GitHub 目录与 skills.sh
+  榜单远端页按来源/页缓存 5 分钟，手动刷新绕过缓存。
+- **安装**：技能统一安装到 `<数据目录>/skills/<技能名>/`（技能名取 `SKILL.md` frontmatter 的 `name`），
+  来源、条目 id、内容 hash（可得时）与时间记录在 `<数据目录>/skill-installs.json`。安装先写临时目录
+  再原子替换；同名技能已存在时返回 `conflict`，用户确认后以 `overwrite: true` 覆盖；同一来源可重新安装。
+- **卸载**：删除本插件安装目录中的副本并移除安装记录；不修改本地技能库的原始文件或远端来源。
+- **生效范围**：安装目录由插件补充发现以 `skill-market`（rank 450）来源扫描，进入「技能来源」页与
+  所有会话/能力方案的技能开关；可在「技能来源」页按来源排除。安装/卸载后清扫描缓存并刷新活跃会话，
+  使 `/` 菜单无需刷新页面即可看到变化。
+- **安全与边界**：市场/库内容是第三方指令文本；插件只下载并写入文件，不执行技能内脚本。远端文件路径
+  拒绝绝对路径、`..` 与符号链接；单技能限制文件数、单文件字节与总字节，响应限制大小与超时。写操作
+  （包括经 `settings.save` 修改来源）受 `locked` 限制。网络请求只发往用户添加并浏览/安装的来源。
+- **当前限制**：GitHub 仅支持公开仓库的未认证 API（有速率限制；仓库树被截断时需在来源 `path` 指定
+  子目录）；不支持私有仓库、非 GitHub 的 Git 主机与需要认证的市场；skills.sh 中非 GitHub 仓库来源的
+  条目前仅可浏览、不支持下载安装。SkillsMP/Tessl 依赖第三方公开接口（Tessl 的搜索接口标记为
+  `experimental`），接口变更或限流会导致目录/预览失败；Skills Directory、LobeHub Skills 暂未适配。
+- **验收**：本地库与假 fetch 的 GitHub/skills.sh 目录发现、安装/覆盖/卸载、路径穿越拒绝、安装记录
+  与 `skill-market` 发现均有单测（`test/skill-market.test.mjs`、`test/market-ops.test.mjs`）；管理页可
+  添加多个来源、浏览、安装与卸载，安装后的技能出现在技能来源与会话开关中。
+
 ---
 
 ## 5. 技术约束（产品级，实现契约见 `docs/design.md`）
@@ -574,13 +617,14 @@
 - **提示词只作用于绑定的会话**：多会话隔离，不污染其他会话；不改写历史消息。机制见
   `design.md` §4.2。
 - **不动态增删宿主能力**：不装载/卸载 MCP client、skill provider 或插件行；只做会话级过滤与
-  提示词叠加。项目 `.mcp.json` 的 Agent scope 挂载是唯一显式例外（FR-13）。
+  提示词叠加。项目 `.mcp.json` 的 Agent scope 挂载是唯一显式例外（FR-13）；Skills 市场只向本插件
+  自管的补充发现目录写入技能文件，不注册/卸载宿主 provider。
 - **状态判定单一真相**：活性只问宿主 Agent 注册表，接管只问本插件绑定表，冻结只看会话层
   `frozenAt`，三者不互相顶替。机制见 `design.md` §4.1、§4.1.1。
 - **数据一致性**：所有写入原子替换（临时文件 + rename）、写前备份、损坏回退并告警；多会话并发写
   按 sessionId 分文件，避免跨会话锁竞争。机制见 `design.md` §3。
-- **Client**：管理页左侧按「内容 / 分发 / 维护」分组、八个页面（人设档案 / 能力方案 / 作用域 /
-  指令来源 / 技能来源 / MCP / 插件工具 / 回收站）；会话侧为入口按钮 + 右侧抽屉；预览与二次确认
+- **Client**：管理页左侧按「内容 / 分发 / 维护」分组、九个页面（人设档案 / 能力方案 / 作用域 /
+  指令来源 / 技能来源 / Skills 市场 / MCP / 插件工具 / 回收站）；会话侧为入口按钮 + 右侧抽屉；预览与二次确认
   用原生 `<dialog>`；全部文案走 locale 中英文；不引入 baseline 之外的 UI 包。布局与插槽见
   `design.md` §6。
 - **验收口径**：可自动化的以 `pnpm run accept` 为准，人工视检项见 `docs/acceptance.md` §6。
@@ -591,7 +635,7 @@
 
 - 启动开销：插件加载 < 200ms，不阻塞主流程；预览渲染 < 100ms（不排队等模型）。
 - 内存：会话配置缓存有上限（默认 200 会话 LRU）。
-- 无遥测、无外部网络请求（导入导出纯本地）。
+- 无遥测；除用户显式添加并浏览/安装 Skills 市场或技能库外，不发起外部网络请求（导入导出纯本地）。
 - 兼容：DSH `>=0.2.3-alpha.3 <0.4.0`；升级前用 `engines.dsh` 与运行时版本检查。
 
 ---
@@ -599,11 +643,11 @@
 ## 7. 交付物与验证方式
 
 1. **行为契约**：本文；实现结论写入 `docs/design.md`，以安装版实机验证为准。
-2. **Host**：状态存储、作用域合并、提示词三段注册、技能 mask/补充发现、MCP 静态过滤、
-   项目 `.mcp.json` 会话级挂载、指令注入/排除、管理路由。
-3. **Client**：管理页八个页面、会话抽屉与保存前预览弹窗、中英文 locale、会话前选择。
+2. **Host**：状态存储、作用域合并、提示词三段注册、技能 mask/补充发现、Skills 市场发现与安装、
+   MCP 静态过滤、项目 `.mcp.json` 会话级挂载、指令注入/排除、管理路由。
+3. **Client**：管理页九个页面、会话抽屉与保存前预览弹窗、中英文 locale、会话前选择。
 4. **测试**：`pnpm test` 单元测试（合并优先级、校验、原子写、面板草稿、技能分组、目录失效通知、
-   技能来源设置、MCP 停用名单、冻结与迁移、项目 MCP、指令注入与去重）+ `pnpm run accept`
+   技能来源设置、Skills 市场、MCP 停用名单、冻结与迁移、项目 MCP、指令注入与去重）+ `pnpm run accept`
    真机验收（安装/启动/门禁/真实装配/CRUD/隔离/卸载）。验收标准与执行记录见 `docs/acceptance.md`。
    安装信息另有契约测试：README 的安装命令与版本要求必须与 `package.json` 一致
    （`scripts/install-info.mjs` 派生，`test/manifest.test.mjs` 校验）。

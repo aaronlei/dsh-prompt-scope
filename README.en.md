@@ -27,6 +27,7 @@
 - **Read-only MCP catalog** — The MCP page lists the servers and tools already connected to the host for inspection; the plugin does not add servers, mount connections or manage OAuth.
 - **Instruction sources** — Lists the instruction locations DSH reads by default (`$DSH_HOME`, `~/.agents`, repository root up to cwd with `.local` overrides, session-nested directories) and lets you add extra instruction roots (top-level `AGENTS.md` / `CLAUDE.md`, not recursive). Separate page from skill sources.
 - **Skill sources** — Add custom skill roots and exclude sources; the default set matches DSH (no extra Codex directories). Sources are listed by rank, each card can expand to the skills actually discovered there with real paths, and sources that currently have skills are highlighted. Saving invalidates the catalog.
+- **Skills market** — Ships with three built-in markets: **skills.sh, SkillsMP and Tessl Registry**; you can also add other skills.sh-compatible markets, GitHub skill libraries or local skill libraries. Browse/search, preview `SKILL.md` and install skills into the plugin-owned directory (`storageDir/skills/`, default `$DSH_HOME/prompt-scope/skills/`). Installed skills appear under the `skill-market` source in Skill sources and session skill toggles; overwrite confirmation, uninstall and install records are included. Only files are downloaded; scripts inside skills are never executed.
 - **Session-level AGENTS.md disable** — Lists every instruction file the host reads (user-global + project chain) and lets you disable any of them per session.
 - **Plugin tools** — Lists plugin-owned tools by providing plugin (one card per plugin, groups inside), with whole-plugin or whole-group **global exclusion**; the session panel and plans toggle the same groups, and global exclusion wins.
 - **Persona profiles** — Full CRUD, duplicate, soft delete to trash, JSON import/export, template variables such as `{{cwd}}`, and **three independent slots that can be active at the same time** (see "System-prompt slots").
@@ -96,7 +97,7 @@ manifest.
 
 ## Usage
 
-- **Sidebar entry**: click "Prompt & capability scope" in the left sidebar (after the MCP connector) to open the full management UI. The left navigation is grouped into **Content / Distribution / Maintenance** (Persona profiles / Capability plans / Scopes / Instruction sources / Skill sources / MCP / Plugin tools / Trash); the right side shows the current page. The sidebar footer keeps the metrics (configuration layers / taken over / to clean) and the data directory path (copyable). Each page has consistent primary actions, empty states and list layouts (create/edit/duplicate/delete/import/export/preview). The plugin card page only keeps a summary and a pointer to the sidebar.
+- **Sidebar entry**: click "Prompt & capability scope" in the left sidebar (after the MCP connector) to open the full management UI. The left navigation is grouped into **Content / Distribution / Maintenance** (Persona profiles / Capability plans / Scopes / Instruction sources / Skill sources / Skills market / MCP / Plugin tools / Trash); the right side shows the current page. The sidebar footer keeps the metrics (configuration layers / taken over / to clean) and the data directory path (copyable). Each page has consistent primary actions, empty states and list layouts (create/edit/duplicate/delete/import/export/preview; Skills market manages multiple market/library sources and installs or uninstalls skills). The plugin card page only keeps a summary and a pointer to the sidebar.
 - **Scopes page**: switch between Sessions / Workspaces / Global tabs. Session layers show the session title, takeover status, cwd, plan and last configuration update; clicking the title opens that session. A layer that failed to persist is shown as a dashed row with an "unsaved configuration" badge. Workspace and global layers edit inline: opening the structured panel shows the three blocks (instructions / skills / MCP × inherit/override) with layer preview and a "unfrozen sessions will be affected" notice. **Orphaned session layers** of deleted sessions are listed via the "Deleted sessions (N)" picker and can be cleaned individually or in bulk (into trash). Lists support pagination (10/20/50 per page, jump to page).
 - **Composer button**: opens the right-hand session drawer. It lets you switch the plan/prompt, select skills (grouped by source, group-level select/clear), switch the MCP mode (all / only selected) and select servers and tools (selecting a server selects all its tools), toggle plugin tools per plugin (one card per plugin, groups switchable; plugin tool groups have their own mode and do not affect real servers; groups unavailable to this session are marked "not provided in this session" and read-only), "Preview prompt" (previews the draft before saving) and Restore defaults. Switching plans previews the configuration immediately; unsaved changes keep a reminder in the footer and closing asks for confirmation. After saving the UI notes "Saved: this session has not started yet, so the configuration will be fixed when the first message is sent". "Restore defaults" forgets settings stored for this session only (including unsaved edits) and returns to the workspace/global settings or the initial state (all skills and MCP enabled, no appended prompt).
 - **Before the conversation starts**: the drawer's "pre-conversation selection" writes a pending plan; the next new session created in that workspace consumes it.
@@ -114,6 +115,7 @@ manifest.
 | Bundled `bundled` (e.g. `office`) | DSH bundled skill packages (plugin assets + optional `$DSH_BUNDLED_SKILL_DIR`) | Same |
 | `.agents/skills` from cwd upwards | **Plugin addition** | DSH only scans the nearest project root; the plugin adds upper layers |
 | User-defined roots (multiple) | **Plugin addition** | Explicitly added; additive only |
+| Plugin Skills market install directory (`<data dir>/skills`) | **Plugin addition** | Installed on the Skills market page; source `skill-market` (rank 450), excludable or uninstallable |
 
 DSH **does not read** `${CODEX_HOME}/skills` or `/etc/codex/skills`; the plugin does not either.
 
@@ -123,7 +125,54 @@ DSH **does not read** `${CODEX_HOME}/skills` or `/etc/codex/skills`; the plugin 
 - Skill layout: `<name>/SKILL.md` (YAML frontmatter with `name` + `description`, body is the instruction) or flat `<name>.md`; optional `disable-model-invocation` / `user-invocable` control model and `/` menu visibility.
 - Reading uses `scopeParentOf(agent)`: it covers the global and preset layers while avoiding the plugin's own mask provider (which would recurse).
 - Duplicate skill names are resolved by the registry's layering (nearer layer wins; same-layer lower rank wins); the plugin does not override host labels.
-- Plugin-discovered sources are tagged `openai-project` / `openai-custom`, alongside the host's `project-*` / `user-*` / `bundled`.
+- Plugin-discovered sources are tagged `openai-project` / `openai-custom` / `skill-market`, alongside the host's `project-*` / `user-*` / `bundled`.
+
+## Skills market
+
+The **Skills market** page in the management UI supports adding **multiple** sources. The source list is
+stored in the `skillMarkets` field of `settings.json`; each record gets a stable id from
+`kind + location + ref + path`, and adding the same source twice is deduplicated.
+
+| Type | Location form | Discovery | Installation |
+|---|---|---|---|
+| Skills market (`skills-sh`) | Built in: `https://skills.sh`, `https://skillsmp.com`, `https://tessl.io`; other skills.sh-compatible API URLs also work | skills.sh: leaderboard `/api/skills/all-time/<page>` and search `/api/search?q=...`; SkillsMP: `/api/v1/skills/search` (keyword required); Tessl: `api.tessl.io/experimental/search` (empty query lists all) | skills.sh downloads from `/api/download/<owner>/<repo>/<skillId>`; SkillsMP / Tessl entries point to a GitHub skill directory and are read through the Contents API |
+| GitHub skill library (`github`) | `owner/repo` or `https://github.com/owner/repo`, optionally `/tree/<ref>/<path>` to pin a branch and subdirectory | recursive GitHub repository tree for `SKILL.md`, then read frontmatter | download every file under the skill directory |
+| Local skill library (`local`) | absolute local directory | recursively discovers `<any subdir>/SKILL.md` and top-level flat `<name>.md` | copy the skill directory (flat files become directories) |
+
+- **Install target**: files are written to `<data dir>/skills/<skill name>/` (name from the `SKILL.md`
+  frontmatter), with source, item id and update time recorded in `<data dir>/skill-installs.json`.
+  Installation writes to a temporary directory and atomically replaces the target, rolling back the
+  previous copy on failure.
+- **Editing sources**: each source card has an Edit action for the display name, type and location.
+  Renaming keeps the source id and refreshes the source name shown for installed skills; changing the
+  type or location produces a new source identity and id.
+- **Built-in markets**: `skills.sh`, `SkillsMP` and `Tessl Registry` always appear in the source list with a
+  Default badge and cannot be edited or removed. Other saved sources are preserved and missing built-in
+  markets are appended. SkillsMP requires a keyword; Tessl lists all skills for an empty query. Detail,
+  preview and installation for both read the item's GitHub skill directory through the Contents API
+  instead of downloading the whole repository tree.
+- **Discovery and toggles**: the install directory is scanned by `openai-skills` as the `skill-market`
+  source (rank 450), so installed skills appear on the Skill sources page and in session skill toggles.
+  The source can be excluded on the Skill sources page; after install or uninstall the host clears
+  the scan cache and refreshes live sessions, so the `/` menu updates without a page refresh.
+- **Pagination**: the skill list shares the same pager as the Scopes page — page numbers with
+  ellipses, previous/next, 10/20/50 rows per page and a jump input. The skills.sh leaderboard
+  fetches the needed remote 200-row pages to fill the requested page; search fetches up to 200
+  results once and paginates locally.
+- **Conflicts and uninstall**: installing an existing skill name returns `conflict` and the UI asks
+  for confirmation before retrying with `overwrite: true`. Reinstalling replaces the copy installed
+  from the same source. Uninstalling removes only the copy under the plugin install directory; the
+  original files in a local library and the remote source are untouched.
+- **Security**: market/library content is third-party instruction text. Installation only writes
+  files and never runs scripts; paths reject absolute paths, `..` and symlinks; skills have file-count,
+  per-file and total-size limits; responses have size and timeout limits. GitHub uses the public
+  unauthenticated API (rate-limited); when the repository tree is truncated, set the source `path`
+  to narrow the scan. Entries from non-GitHub origins on skills.sh can be browsed but not downloaded.
+- **Third-party API boundaries**: SkillsMP uses its public search API (anonymous daily/per-minute limits);
+  Tessl Registry uses its public `experimental` search endpoint, which may change. Both read skill files
+  from public GitHub repositories; private repositories are not supported yet.
+- **Network boundary**: requests go only to the sources the user explicitly added and browses or
+  installs from; no plugin data is sent elsewhere and there is no telemetry.
 
 ## Instruction sources
 
@@ -149,11 +198,11 @@ These numbers are **instruction read order** (1, 2, 3…), not skill source `ran
 ## Data and security
 
 - Data directory: `$DSH_HOME/prompt-scope/` (default `~/.dsh/prompt-scope/`), overridable with `storageDir` (absolute path required; a relative path fails at load time).
-  - `prompts/<id>.json`, `plans/<id>.json`, `layers/<scope>-<key>.json`, `settings.json`, `state.json`, `trash/`, `backups/`.
+  - `prompts/<id>.json`, `plans/<id>.json`, `layers/<scope>-<key>.json`, `settings.json`, `state.json`, `skill-installs.json`, `skills/<skill name>/SKILL.md`, `trash/`, `backups/`.
 - All writes use `temp file + rename` atomic replacement, keeping the latest `maxBackups` versions.
 - Old-data compatibility: on startup `presets/` is migrated to `plans/`, layer field `presetId` to `planId`, and trash `preset-*` references to `plan-*`; the migration is idempotent, failed files are kept with a warning, and it is not affected by the `locked` read-only switch.
 - `overrides.promptAppend` is writable only on session layers: workspace/global writes are rejected (`bad-request`) and the field is ignored when merging; leftover values in old layer files are treated as invalid data and not migrated.
-- The plugin does not modify `~/.agents/AGENTS.md` or the profile `cordis.patch.yml`, and sends nothing to third parties.
+- The plugin does not modify `~/.agents/AGENTS.md` or the profile `cordis.patch.yml`, and sends no plugin data to third parties; requests go only to Skills markets / GitHub skill libraries the user added when browsing or installing, with no telemetry.
 - The management route `/api/prompt-scope` is registered on the host's shared `/api` channel: Host/Origin checks + browser cookie authentication + owner principal only.
 - Path arguments are slug-validated and checked against traversal; no telemetry.
 
@@ -180,6 +229,9 @@ The Skill sources page writes `skillRoots` / `disabledSkillSources` into
 after `extraSkillRoots` / `extraAgentsRoots` (deduplicated). Saving validates absolute paths,
 directory existence and source labels, and invalidates the catalog. Each page saves only its own
 fields, so neither clears the other.
+The Skills market page writes its source list into the same `settings.json` under `skillMarkets`
+(partial field update, so other pages' fields are preserved); records are normalized and
+deduplicated, and a local library directory is not required to exist at save time.
 
 ## System-prompt slots
 
@@ -242,6 +294,13 @@ The docs above are currently written in Chinese.
 - "Preview prompt" requires a live session already taken over by the plugin (real assembly needs an active Agent and the plugin's contribution); a non-running session can preview a single persona profile, or project a workspace/global layer under Scopes (plugin-contributed sections only, not a real assembly).
 - Pre-conversation selection is based on an in-memory pending record (first new session in the same cwd wins); creating several sessions concurrently in one workspace may mismatch — create one new session per workspace at a time.
 - `exposeTools` (`pscope_*` model tools) is reserved and not implemented yet.
+- The Skills market currently supports skills.sh-compatible markets (built in: skills.sh, SkillsMP and
+  Tessl Registry), public GitHub repositories and local directories; Skills Directory, LobeHub Skills and
+  other platforms are not adapted yet, and private repositories, non-GitHub Git hosts and authenticated
+  markets are not supported yet. GitHub and SkillsMP use unauthenticated APIs, so frequent refreshes may
+  hit rate limits.
+- Market and library content is third-party prompt text; installing only places files in the plugin
+  directory. Add only trusted sources and control visibility through per-session toggles.
 - Configuration changes apply from the next request before the session is frozen; after freezing they are read-only. History messages are never rewritten or replayed.
 
 ## License

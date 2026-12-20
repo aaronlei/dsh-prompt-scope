@@ -108,7 +108,6 @@ export function AgentsSources(props: { t: Translate }): ReactNode {
 	const { t } = props;
 	const locked = useLocked();
 	const [draft, setDraft] = useState<AgentsSourcesDraft | undefined>(undefined);
-	const [newRoot, setNewRoot] = useState("");
 	const [saving, setSaving] = useState(false);
 	const [actionError, setActionError] = useState<string | undefined>(undefined);
 	const [toast, showToast] = useToast();
@@ -127,20 +126,18 @@ export function AgentsSources(props: { t: Translate }): ReactNode {
 	}, [state.data]);
 
 	/** 追加一项；校验失败时不改动草稿。 */
-	const addRoot = (raw: string): void => {
+	const addRoot = (raw: string): string | undefined => {
 		if (draft === undefined) return;
 		const value = raw.trim();
 		if (value === "" || !isAbsolutePath(value)) {
-			setActionError(t("path.invalid"));
-			return;
+			return t("path.invalid");
 		}
 		if (draft.agentsRoots.includes(value)) {
-			setActionError(t("path.duplicate"));
-			return;
+			return t("path.duplicate");
 		}
 		setDraft({ ...draft, agentsRoots: [...draft.agentsRoots, value] });
-		setNewRoot("");
 		setActionError(undefined);
+		return undefined;
 	};
 
 	/** 移除第 index 项。 */
@@ -228,7 +225,6 @@ export function AgentsSources(props: { t: Translate }): ReactNode {
 						values={draft.agentsRoots}
 						onAdd={addRoot}
 						onRemove={removeRoot}
-						input={{ value: newRoot, onChange: setNewRoot }}
 					/>
 
 					<div className="dps-rowWrap" style={{ justifyContent: "flex-end" }}>

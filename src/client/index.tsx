@@ -30,6 +30,7 @@ import { AgentsSources } from "./components/AgentsSources.tsx";
 import { McpSources } from "./components/McpSources.tsx";
 import { PluginTools } from "./components/PluginTools.tsx";
 import { SkillSources } from "./components/SkillSources.tsx";
+import { SkillsMarket } from "./components/SkillsMarket.tsx";
 import { TrashView } from "./components/TrashView.tsx";
 import { SessionOverlay, SessionTrigger } from "./components/SessionPanel.tsx";
 import {
@@ -50,7 +51,7 @@ import type { IconName } from "./components/shared.tsx";
 const inject = ["slots", "locale", "sessions", "workspaces", "uiWorkspace"];
 
 /** 管理界面页签。 */
-type ManagementTab = "prompts" | "plans" | "scopes" | "agents" | "sources" | "mcp" | "tools" | "trash";
+type ManagementTab = "prompts" | "plans" | "scopes" | "agents" | "sources" | "market" | "mcp" | "tools" | "trash";
 
 /** 单个页签的展示信息。 */
 interface TabEntry {
@@ -78,6 +79,7 @@ const NAV_GROUPS: readonly { labelKey: string; tabs: readonly TabEntry[] }[] = [
 			{ id: "scopes", labelKey: "tab.scopes", introKey: "tab.intro.scopes", icon: "scope" },
 			{ id: "agents", labelKey: "tab.agents", introKey: "agents.hint", icon: "instruction" },
 			{ id: "sources", labelKey: "tab.sources", introKey: "sources.hint", icon: "skill" },
+			{ id: "market", labelKey: "tab.market", introKey: "market.hint", icon: "skill" },
 			{ id: "mcp", labelKey: "tab.mcp", introKey: "mcp.hint", icon: "mcp" },
 			{ id: "tools", labelKey: "tab.tools", introKey: "pluginTools.intro", icon: "sparkle" },
 		],
@@ -363,6 +365,7 @@ function ManagementView(props: {
 					) : null}
 					{tab === "agents" ? <AgentsSources t={t} /> : null}
 					{tab === "sources" ? <SkillSources t={t} /> : null}
+					{tab === "market" ? <SkillsMarket t={t} /> : null}
 					{tab === "mcp" ? <McpSources t={t} /> : null}
 					{tab === "tools" ? <PluginTools t={t} /> : null}
 					{tab === "trash" ? <TrashView t={t} /> : null}
