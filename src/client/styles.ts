@@ -395,6 +395,8 @@ button.dps-metricMini:hover { border-color: var(--dps-brand-line); box-shadow: v
 .dps-checkInline { display: flex; align-items: center; gap: 6px; min-width: 0; flex-wrap: nowrap; }
 .dps-checkInline > .dps-mono { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 .dps-checkInline > .dps-badge { flex: none; }
+/* 「全部启用」模式下被排除的条目：灰色删除线。用次级文字色保证可读，不新增元素、不改变布局。 */
+.dps-excluded { color: var(--dps-text-2); text-decoration: line-through; }
 
 /* 工具栏与搜索 */
 .dps-toolbar {

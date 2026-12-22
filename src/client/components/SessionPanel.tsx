@@ -739,6 +739,7 @@ function SessionPanelBody(props: { t: Translate; sessionId: string; onClose: () 
 										<SkillGroups
 											t={t}
 											disabled={configLocked}
+											excludeMode={draft.skillMode === "all"}
 											groups={skillGroups}
 											checkedOf={(name) => draft.skillEnabled[name] !== false}
 											onToggle={(name, checked) => setDraft({
@@ -943,6 +944,7 @@ function SessionPanelBody(props: { t: Translate; sessionId: string; onClose: () 
 															t={t}
 															server={server}
 															checked={draft.serverEnabled[server.name] !== false}
+															excludeMode={draft.mcpMode === "all"}
 															checkedTool={(tool) => draft.toolEnabled[server.name]?.[tool.name] !== false}
 															disabled={configLocked}
 															onToggle={(checked) => setDraft(toggleServer(draft, server, checked))}
@@ -1002,6 +1004,7 @@ function SessionPanelBody(props: { t: Translate; sessionId: string; onClose: () 
 													t={t}
 													groups={pluginGroups}
 													dimMissing
+													excludeMode={draft.pluginMode === "all"}
 													disabled={configLocked}
 													checkedOf={(server) => draft.pluginEnabled[pluginGroupOf(server)] !== false}
 													onToggleServer={requestPluginGroupToggle}

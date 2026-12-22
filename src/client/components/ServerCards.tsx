@@ -83,6 +83,8 @@ function ToolBlock(props: {
 	onToggleTool: (tool: McpToolInfo, checked: boolean) => void;
 	/** 组头与工具是否整体禁用（配置锁定）。 */
 	disabled?: boolean;
+	/** `all` 模式下未勾选表示明确排除：server 名用灰色删除线标示。 */
+	excluded?: boolean;
 	/** 组头名字右侧的徽章。 */
 	badge?: ReactNode;
 }): ReactNode {
@@ -94,7 +96,12 @@ function ToolBlock(props: {
 				disabled={props.disabled === true}
 				label={(
 					<span className="dps-checkInline">
-						<span className="dps-label dps-mono" title={server.name}>{server.name}</span>
+						<span
+							className={props.excluded === true ? "dps-label dps-mono dps-excluded" : "dps-label dps-mono"}
+							title={server.name}
+						>
+							{server.name}
+						</span>
 						{props.badge}
 					</span>
 				)}
@@ -126,6 +133,8 @@ export function McpServerCard(props: {
 	checkedTool: (tool: McpToolInfo) => boolean;
 	onToggle: (checked: boolean) => void;
 	onToggleTool: (tool: McpToolInfo, checked: boolean) => void;
+	/** `all` 模式下未勾选表示明确排除：停用的 server 名用灰色删除线标示。 */
+	excludeMode?: boolean;
 	disabled?: boolean;
 }): ReactNode {
 	const { t, server } = props;
@@ -138,6 +147,7 @@ export function McpServerCard(props: {
 					checked={props.checked}
 					checkedTool={props.checkedTool}
 					disabled={props.disabled}
+					excluded={props.excludeMode === true && !props.checked}
 					badge={server.kind === "plugin" ? <Badge tone="brand">{t("mcp.pluginTools")}</Badge> : null}
 					onToggle={props.onToggle}
 					onToggleTool={props.onToggleTool}
@@ -159,12 +169,15 @@ function PluginGroupBlock(props: {
 	tools: readonly PluginToolInfo[];
 	checked: boolean;
 	onToggle: (checked: boolean) => void;
+	/** `all` 模式下未勾选表示明确排除：停用的小组名用灰色删除线标示。 */
+	excludeMode?: boolean;
 	disabled?: boolean;
 	/** 当前视图不提供该小组（会话所选预设没带）：置灰只读，并标出原因。 */
 	missing?: boolean;
 }): ReactNode {
 	const { t, server } = props;
 	const locked = props.disabled === true || props.missing === true;
+	const excluded = props.excludeMode === true && !props.checked && props.missing !== true;
 	return (
 		<div className="dps-toolGroup">
 			<div className="dps-toolGroupHead">
@@ -173,7 +186,12 @@ function PluginGroupBlock(props: {
 					disabled={locked}
 					label={(
 						<span className="dps-checkInline">
-							<span className="dps-mono dps-toolGroupName" title={pluginGroupOf(server)}>{pluginGroupOf(server)}</span>
+							<span
+								className={excluded ? "dps-mono dps-toolGroupName dps-excluded" : "dps-mono dps-toolGroupName"}
+								title={pluginGroupOf(server)}
+							>
+								{pluginGroupOf(server)}
+							</span>
 							{props.missing === true ? <Badge title={t("session.pluginMissingHint")}>{t("session.pluginMissing")}</Badge> : null}
 						</span>
 					)}
@@ -239,6 +257,8 @@ function PluginSourceCard(props: {
 	checkedOf: (server: McpServerInfo) => boolean;
 	onToggleServer: (server: McpServerInfo, checked: boolean) => void;
 	onToggleSource: (group: PluginSourceGroup, checked: boolean) => void;
+	/** `all` 模式下未勾选表示明确排除：给停用的小组标出「已排除」。 */
+	excludeMode?: boolean;
 	disabled?: boolean;
 	dimMissing?: boolean;
 }): ReactNode {
@@ -267,6 +287,7 @@ function PluginSourceCard(props: {
 							tools={entry.tools}
 							checked={props.checkedOf(entry.server)}
 							onToggle={(checked) => props.onToggleServer(entry.server, checked)}
+							excludeMode={props.excludeMode}
 							disabled={props.disabled}
 							missing={props.dimMissing === true && !entry.inView}
 						/>
@@ -284,6 +305,8 @@ export function PluginSourceCards(props: {
 	checkedOf: (server: McpServerInfo) => boolean;
 	onToggleServer: (server: McpServerInfo, checked: boolean) => void;
 	onToggleSource: (group: PluginSourceGroup, checked: boolean) => void;
+	/** `all` 模式下未勾选表示明确排除：给停用的小组标出「已排除」。 */
+	excludeMode?: boolean;
 	disabled?: boolean;
 	/** 把当前视图不提供的小组置灰只读（会话面板用；配置页按全集勾选，不置灰）。 */
 	dimMissing?: boolean;
@@ -298,6 +321,7 @@ export function PluginSourceCards(props: {
 					checkedOf={props.checkedOf}
 					onToggleServer={props.onToggleServer}
 					onToggleSource={props.onToggleSource}
+					excludeMode={props.excludeMode}
 					disabled={props.disabled}
 					dimMissing={props.dimMissing}
 				/>

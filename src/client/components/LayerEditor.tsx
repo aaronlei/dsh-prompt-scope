@@ -397,6 +397,9 @@ export function LayerEditor(props: {
 	};
 
 	/** 当前显示值：覆盖态读本地编辑态，跟随态直接读合并结果（只读展示）。 */
+	/** 当前展示的模式：覆盖态看本层选择，跟随态看合并结果。 */
+	const shownSkillMode: SelectionMode = block.skills ? skillMode : (effective?.skills.mode ?? "all");
+	const shownMcpMode: SelectionMode = block.mcp ? mcpMode : (effective?.mcp.mode ?? "all");
 	const skillOn = (name: string): boolean => (block.skills
 		? skillChecks[name] === true
 		: (effective === undefined ? true : isSkillOn(effective.skills, name)));
@@ -549,7 +552,7 @@ export function LayerEditor(props: {
 				{blockHead(t("scope.sectionSkills"), "skills")}
 				<Field label={t("scope.skillMode")}>
 					<Select
-						value={block.skills ? skillMode : (effective?.skills.mode ?? "all")}
+						value={shownSkillMode}
 						disabled={!block.skills}
 						onChange={(mode) => setSkillMode(mode === "only" ? "only" : "all")}
 					>
@@ -568,6 +571,7 @@ export function LayerEditor(props: {
 						setSkillChecks(next);
 					}}
 					disabled={!block.skills}
+					excludeMode={shownSkillMode === "all"}
 					showHints
 					empty={<div className="dps-muted">{t("empty")}</div>}
 				/>
@@ -578,7 +582,7 @@ export function LayerEditor(props: {
 				{blockHead(t("scope.sectionMcp"), "mcp")}
 				<Field label={t("scope.mcpMode")}>
 					<Select
-						value={block.mcp ? mcpMode : (effective?.mcp.mode ?? "all")}
+						value={shownMcpMode}
 						disabled={!block.mcp}
 						onChange={(mode) => setMcpMode(mode === "only" ? "only" : "all")}
 					>
@@ -594,6 +598,7 @@ export function LayerEditor(props: {
 							t={t}
 							server={server}
 							checked={serverOn(server.name)}
+							excludeMode={shownMcpMode === "all"}
 							checkedTool={(tool) => toolOn(server.name, tool.name)}
 							disabled={!block.mcp}
 							onToggle={(checked) => setServerChecks((current) => ({ ...current, [server.name]: checked }))}

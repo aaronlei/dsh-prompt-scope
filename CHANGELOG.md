@@ -2,6 +2,20 @@
 
 ## 未发布
 
+### 修复：能力方案中技能「全部启用」下可逐项排除
+
+- **问题**：能力方案编辑器在技能「全部启用」下锁定组头与组内勾选，而 MCP server、插件工具组、
+  会话面板与作用域层在「全部启用」下都允许取消勾选并写入停用名单。锁定与 FR-1
+  「`all` 只写 `disabled`」及上述界面不一致，且保存时会把方案已有的 `skills.disabled` 静默清空。
+- **改动**：技能在「全部启用」下与 MCP/插件一致——未勾选项写入 `disabled`，重新勾选移除排除；
+  「仅启用勾选」写 `enabled` 白名单；目录外既有停用项保留，技能目录为空时原样保留原名单
+  （与 MCP/插件工具组的处理一致）。技能名单推导抽到 `client/plan-selection.ts` 便于单测。
+- **排除表达**：`SkillGroups`、`McpServerCard`、`PluginSourceCards` 在「全部启用」模式下把未勾选项
+  的名字显示为灰色删除线（不新增元素、不改变布局，勾选/取消时不会跳动），能力方案、会话面板与
+  作用域层共用；模式说明补充「可取消勾选单独排除」，能力方案技能区新增与 MCP 一致的提示。
+- **验证**：`pnpm typecheck`、`pnpm test`（456 项，新增 `test/plan-selection.test.mjs`）、
+  `pnpm test:client` 通过。
+
 ### 新增：Skills 市场（多来源技能发现与安装）
 
 - **功能**：管理页新增「Skills 市场」页签，默认自带 **skills.sh、SkillsMP、Tessl Registry** 三个市场，

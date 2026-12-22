@@ -30,6 +30,8 @@ export function SkillGroups(props: {
 	onToggleGroup: (group: SkillGroup, checked: boolean) => void;
 	/** 组头与组内复选框是否整体禁用。 */
 	disabled?: boolean;
+	/** `all` 模式下未勾选表示明确排除：未勾选的技能用灰色删除线标示。 */
+	excludeMode?: boolean;
 	/** 是否展示组说明：配置页展示来源说明，会话面板不展示。 */
 	showHints?: boolean;
 	/** 没有任何技能时的占位内容。 */
@@ -76,7 +78,13 @@ export function SkillGroups(props: {
 									key={skill.name}
 									checked={checkedOf(skill.name)}
 									disabled={props.disabled === true}
-									label={<span className="dps-mono">{skill.name}</span>}
+									label={(
+										<span className={props.excludeMode === true && !checkedOf(skill.name)
+											? "dps-mono dps-excluded"
+											: "dps-mono"}>
+											{skill.name}
+										</span>
+									)}
 									onChange={(next) => props.onToggle(skill.name, next)}
 								/>
 							))}

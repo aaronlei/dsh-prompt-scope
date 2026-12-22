@@ -1,9 +1,9 @@
 /**
  * 能力方案管理（设置页「能力方案」页签）。
  *
- * 一套能力方案 = 人设档案 + 技能名单 + MCP server/工具名单（需求 FR-4）。editor 内的
- * 技能是"默认 / 启用（白名单）/ 禁用（黑名单）"三态，MCP 是 server 勾选 + 工具勾选；
- * 保存只发 `plan.save`，不在本地拼装生效结果。
+ * 一套能力方案 = 人设档案 + 技能名单 + MCP server/工具名单（需求 FR-4）。技能、真实
+ * MCP server 与插件工具组各自二选一：`all` 全部启用（取消勾选即写入停用名单）或
+ * `only` 只启用勾选项；MCP 另有工具勾选。保存只发 `plan.save`，不在本地拼装生效结果。
  *
  * @module dsh-prompt-scope/client/components/PlanEditor
  */
@@ -16,6 +16,7 @@ import type {
 	PlanMcp,
 	PlanPluginTools,
 	PlanSaveInput,
+	PlanSkills,
 	PluginToolSourceInfo,
 	PromptProfile,
 	SelectionMode,
@@ -23,6 +24,7 @@ import type {
 	SkillSummary,
 	Translate,
 } from "../types.ts";
+import { cloneSkills, skillDraftOf, skillSelectionOf } from "../plan-selection.ts";
 import { groupSkills, type SkillGroup } from "../skill-groups.ts";
 import { groupPluginServers, pluginGroupOf, pluginTotals, sourceTitle, type PluginSourceGroup } from "../plugin-groups.ts";
 import { DshDisableConfirm, McpServerCard, PluginSourceCards, type DshDisablePending } from "./ServerCards.tsx";
@@ -59,8 +61,8 @@ import {
 /**
  * 技能名单的编辑模式。
  *
- * 与 `disabled` 恒优先的运行时语义对齐：同一时刻只有一种名单生效，
- * 因此编辑器不提供"混着勾"的入口——`all` 全部启用，`only` 只启用勾选项。
+ * 与 `disabled` 恒优先的运行时语义对齐：同一时刻只有一种名单生效——`all` 全部启用，
+ * 取消勾选项写入 `disabled`；`only` 只启用勾选项。
  */
 type SkillMode = SelectionMode;
 
@@ -74,8 +76,10 @@ interface PlanDraft {
 	/** 空串表示不绑定提示词（提交为 null）。 */
 	promptId: string;
 	skillMode: SkillMode;
-	/** `only` 模式下被勾选的技能名；`all` 模式忽略。 */
+	/** 勾选态：`all` 模式下 false = 已排除；`only` 模式下 true = 在白名单内。 */
 	skillPicked: Record<string, boolean>;
+	/** 原样保留的技能名单；目录不可用时保存不丢已有配置。 */
+	rawSkills: PlanSkills;
 	/** 真实 MCP server 的启用模式。 */
 	mcpMode: SelectionMode;
 	/** 真实 MCP server 勾选态：true = 启用。 */
@@ -104,28 +108,6 @@ interface PlanData {
 	pluginSources: PluginToolSourceInfo[];
 	skillsError?: string;
 	mcpError?: string;
-}
-
-/**
- * 由能力方案推导技能编辑模式与勾选态。
- *
- * 新数据以 `mode` 为准；旧数据没有 `mode`，按 `enabled` 是否非空兜底（非空=白名单）。
- * `disabled` 恒优先，因此 `only` 模式下仍把被禁项显示为未勾选。
- */
-function skillDraftOf(plan: Plan | undefined, skills: SkillSummary[]): { skillMode: SkillMode; skillPicked: Record<string, boolean> } {
-	const enabled = plan?.skills.enabled ?? [];
-	const disabled = new Set(plan?.skills.disabled ?? []);
-	// 旧版 Host 的方案没有显式 mode：按 enabled 是否非空兜底，保持旧语义。
-	const skillMode: SkillMode = plan?.skills.mode ?? (enabled.length > 0 ? "only" : "all");
-	const enabledSet = new Set(enabled);
-	const skillPicked: Record<string, boolean> = {};
-	for (const skill of skills) {
-		// `all` 模式下勾选态无意义，全部按未勾选展示，避免暗示"勾了才保留"。
-		skillPicked[skill.name] = skillMode === "only"
-			? enabledSet.has(skill.name) && !disabled.has(skill.name)
-			: false;
-	}
-	return { skillMode, skillPicked };
 }
 
 /** 由能力方案与 MCP 目录推导真实 server 勾选态（`disabled` 恒优先，`only` 模式看名单）。 */
@@ -177,6 +159,7 @@ function emptyDraft(): PlanDraft {
 		promptId: "",
 		skillMode: "all",
 		skillPicked: {},
+		rawSkills: { mode: "all", enabled: [], disabled: [] },
 		mcpMode: "all",
 		serverChecks: {},
 		toolChecks: {},
@@ -196,6 +179,7 @@ function draftOf(plan: Plan, skills: SkillSummary[], servers: McpServerInfo[]): 
 		tagsText: tagsToText(plan.tags ?? []),
 		promptId: plan.promptId ?? "",
 		...skillDraftOf(plan, skills),
+		rawSkills: cloneSkills(plan.skills),
 		mcpMode: plan.mcp.mode,
 		serverChecks: serverChecksOf(plan, servers),
 		toolChecks: toolChecksOf(plan, servers),
@@ -226,25 +210,21 @@ function clonePluginTools(source: PlanPluginTools): PlanPluginTools {
 	};
 }
 
-/** 草稿的公共保存字段（除 MCP 名单外）：正常保存与「只更新技能名单」共用。 */
-function planInputBase(draft: PlanDraft, enabled: string[], disabled: string[]): Omit<PlanSaveInput, "mcp" | "pluginTools"> {
+/** 草稿的公共保存字段（除 MCP 名单外）。 */
+function planInputBase(draft: PlanDraft, skills: PlanSkills): Omit<PlanSaveInput, "mcp" | "pluginTools"> {
 	return {
 		...(draft.id === undefined ? {} : { id: draft.id }),
 		name: draft.name.trim(),
 		description: draft.description,
 		tags: parseTags(draft.tagsText),
 		promptId: draft.promptId === "" ? null : draft.promptId,
-		skills: { mode: draft.skillMode, enabled, disabled },
+		skills,
 	};
 }
 
 /** 从草稿计算 `plan.save` 的入参。 */
 function saveInputOf(draft: PlanDraft, skills: SkillSummary[], servers: McpServerInfo[]): PlanSaveInput {
-	// 技能两种模式各自只写一个名单：`all` 全空（=不限），`only` 写白名单。
-	const enabled = draft.skillMode === "only"
-		? skills.filter((skill) => draft.skillPicked[skill.name] === true).map((skill) => skill.name)
-		: [];
-	const disabled: string[] = [];
+	const skillsSelection = skillSelectionOf(draft, skills);
 
 	const realServers = servers.filter((server) => server.kind !== "plugin");
 	const pluginServers = servers.filter((server) => server.kind === "plugin");
@@ -260,7 +240,7 @@ function saveInputOf(draft: PlanDraft, skills: SkillSummary[], servers: McpServe
 	// 目录不可用时保留原配置，避免误清空。
 	const mcp = realServers.length === 0 ? cloneMcp(draft.rawMcp) : mcpOf(draft, realServers, disabledTools);
 	const pluginTools = pluginServers.length === 0 ? clonePluginTools(draft.rawPluginTools) : pluginToolsOf(draft, pluginServers);
-	return { ...planInputBase(draft, enabled, disabled), mcp, pluginTools };
+	return { ...planInputBase(draft, skillsSelection), mcp, pluginTools };
 }
 
 /**
@@ -569,6 +549,7 @@ export function PlanEditor(props: { t: Translate }): ReactNode {
 								<span className="dps-sectionIcon"><Icon name="skill" size={14} /></span>
 								{t("plan.skills")}
 							</h4>
+							<div className="dps-hint">{t("plan.skillsHint")}</div>
 							<Field label={t("plan.skillMode")} hint={t("plan.skillModeHint")}>
 								<Select
 									value={draft.skillMode}
@@ -581,7 +562,7 @@ export function PlanEditor(props: { t: Translate }): ReactNode {
 											.filter((skill) => draft.skillPicked[skill.name] === true).length;
 										setPendingModeOnly({
 											item: t("plan.skills"),
-											empty: checkedCount === 0,
+											empty: (data?.skills ?? []).length > 0 && checkedCount === 0,
 											apply: () => applyModeOnly("skill"),
 										});
 									}}
@@ -603,7 +584,7 @@ export function PlanEditor(props: { t: Translate }): ReactNode {
 									...draft,
 									skillPicked: pickGroup(draft.skillPicked, group, checked),
 								})}
-								disabled={draft.skillMode !== "only"}
+								excludeMode={draft.skillMode === "all"}
 								showHints
 								empty={<div className="dps-muted">{t("empty")}</div>}
 							/>
@@ -645,6 +626,7 @@ export function PlanEditor(props: { t: Translate }): ReactNode {
 										t={t}
 										server={server}
 										checked={draft.serverChecks[server.name] !== false}
+										excludeMode={draft.mcpMode === "all"}
 										checkedTool={(tool) => draft.toolChecks[server.name]?.[tool.name] !== false}
 										onToggle={(checked) => setDraft({
 											...draft,
@@ -704,6 +686,7 @@ export function PlanEditor(props: { t: Translate }): ReactNode {
 										t={t}
 										groups={pluginGroups}
 										checkedOf={(server) => draft.pluginChecks[pluginGroupOf(server)] !== false}
+										excludeMode={draft.pluginMode === "all"}
 										onToggleServer={requestPluginGroupToggle}
 										onToggleSource={requestPluginSourceToggle}
 									/>
