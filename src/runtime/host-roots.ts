@@ -225,7 +225,7 @@ function sourceRoots(dataDir?: string): SkillRootInfo[] {
 			"openai-custom",
 			RANK_OPENAI_CUSTOM,
 			"本插件配置文件里的 extraSkillRoots，加上设置页「自定义根」追加的目录。",
-			{ reason: "由插件配置与用户设置决定，见上方「自定义根」列表" },
+			{ reason: "由插件配置与用户设置决定，见下方「自定义根」列表" },
 		),
 		rootInfo(
 			"~/.agents/skills",
