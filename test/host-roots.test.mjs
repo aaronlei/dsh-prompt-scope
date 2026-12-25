@@ -6,17 +6,38 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { hostSkillRoots, skillSourceList, skillSourceLabels, skillSourceRoots } from "../src/runtime/host-roots.ts";
+import { en, zh } from "../src/client/locale.ts";
+
+/** 断言一条文案引用在中英字典里都存在且占位符齐全。 */
+function assertLocalizedText(value, label) {
+	assert.ok(value !== undefined, `${label} 缺少文案`);
+	if (typeof value === "string") {
+		assert.ok(value.trim() !== "", `${label} 不能为空`);
+		return value;
+	}
+	assert.equal(typeof value.key, "string", `${label}.key 必须是字符串`);
+	for (const [lang, dict] of [["zh", zh], ["en", en]]) {
+		const template = dict[value.key];
+		assert.equal(typeof template, "string", `${label}.key=${value.key} 在 ${lang} 字典中缺失`);
+		const params = value.params ?? {};
+		for (const [, name] of template.matchAll(/\{(\w+)\}/g)) {
+			assert.ok(name in params, `${label}.key=${value.key} 的 ${lang} 文案缺少参数 ${name}`);
+		}
+	}
+	return zh[value.key];
+}
 
 /** 断言一行来源说明字段完整：要么有真实目录，要么说明为什么没有。 */
 function assertRootShape(root, label) {
-	assert.equal(typeof root.path, "string", `${label}.path 必须是字符串`);
-	assert.ok(root.path.trim() !== "", `${label}.path 不能为空`);
+	assert.ok(assertLocalizedText(root.path, `${label}.path`).trim() !== "", `${label}.path 不能为空`);
 	assert.equal(root.source, label, `${label}.source 应等于标签名`);
 	assert.equal(typeof root.rank, "number", `${label}.rank 必须是数字`);
-	assert.equal(typeof root.note, "string", `${label}.note 必须是字符串`);
-	assert.ok(root.note.trim() !== "", `${label} 缺少说明`);
+	assert.ok(assertLocalizedText(root.note, `${label}.note`).trim() !== "", `${label} 缺少说明`);
 	const hasReal = typeof root.resolvedPath === "string" && root.resolvedPath.startsWith("/");
-	const hasReason = typeof root.unresolved === "string" && root.unresolved.trim() !== "";
+	let hasReason = false;
+	if (root.unresolved !== undefined) {
+		hasReason = assertLocalizedText(root.unresolved, `${label}.unresolved`).trim() !== "";
+	}
 	assert.ok(hasReal || hasReason, `${label} 既没有真实目录也没有说明原因`);
 	if (hasReal) assert.equal(typeof root.exists, "boolean", `${label} 的真实目录要标注是否存在`);
 }
@@ -62,22 +83,22 @@ test("skillSourceRoots: 项目级来源给出候选写法并说明随会话解�
 	const table = skillSourceRoots();
 	for (const source of ["project-dsh", "project-agents", "openai-project"]) {
 		const root = table[source];
-		assert.ok(root.path.includes("/"), `${source} 的候选写法应含路径分隔符`);
+		assert.ok(assertLocalizedText(root.path, `${source}.path`).includes("/"), `${source} 的候选写法应含路径分隔符`);
 		assert.equal(root.resolvedPath, undefined, `${source} 不应给出固定的绝对路径`);
-		assert.match(root.unresolved, /cwd/, `${source} 应说明随会话 cwd 解析`);
+		assert.match(assertLocalizedText(root.unresolved, `${source}.unresolved`), /cwd/, `${source} 应说明随会话 cwd 解析`);
 	}
 });
 
 test("skillSourceRoots: bundled 说明插件包内置技能，不谎称只有一个目录", () => {
 	const root = skillSourceRoots().bundled;
-	assert.match(root.note, /插件包/, "bundled 应说明内置技能来自插件包");
-	assert.match(root.path, /DSH_BUNDLED_SKILL_DIR/, "bundled 仍应保留环境变量写法");
+	assert.match(assertLocalizedText(root.note, "bundled.note"), /插件包/, "bundled 应说明内置技能来自插件包");
+	assert.match(assertLocalizedText(root.path, "bundled.path"), /DSH_BUNDLED_SKILL_DIR/, "bundled 仍应保留环境变量写法");
 });
 
 test("skillSourceRoots: runtime 明确说明没有磁盘目录", () => {
 	const root = skillSourceRoots().runtime;
 	assert.equal(root.resolvedPath, undefined, "runtime 不应有真实目录");
-	assert.match(root.unresolved, /目录/, "runtime 应说明没有对应目录");
+	assert.match(assertLocalizedText(root.unresolved, "runtime.unresolved"), /目录/, "runtime 应说明没有对应目录");
 });
 
 test("hostSkillRoots: 只含 DSH 提供的来源，按 rank 升序", () => {
@@ -144,7 +165,7 @@ test("skillSourceRoots: 不依赖 $DSH_INSTALL_DIR 也能解析出 custom", () =
 		assert.equal(
 			typeof root.resolvedPath,
 			"string",
-			`无 $DSH_INSTALL_DIR 时应仍能解析出 custom，实际：${String(root.unresolved)}`,
+			`无 $DSH_INSTALL_DIR 时应仍能解析出 custom，实际：${JSON.stringify(root.unresolved)}`,
 		);
 	}
 	finally {
@@ -163,5 +184,16 @@ test("skillSourceRoots: 找不到预设包时给出原因而不是抛错", () =>
 	finally {
 		if (original === undefined) delete process.env.DSH_INSTALL_DIR;
 		else process.env.DSH_INSTALL_DIR = original;
+	}
+});
+
+test("skillSourceRoots: 全部来源文案都有中英双语，英文不含中文", () => {
+	for (const root of skillSourceList()) {
+		for (const value of [root.path, root.note, root.unresolved]) {
+			if (value === undefined) continue;
+			assert.equal(typeof value, "object", `${root.source} 应下发文案引用`);
+			assertLocalizedText(value, root.source);
+			assert.doesNotMatch(en[value.key], /[\u4e00-\u9fff]/, `英文文案 ${value.key} 不应含中文`);
+		}
 	}
 });

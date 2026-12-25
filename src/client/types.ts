@@ -411,16 +411,27 @@ export interface OverviewInfo {
 	reconcile?: "ok" | "unknown";
 }
 
+/** Host 下发的文案引用：由客户端按当前语言从 locale 字典求值。 */
+export interface TextRef {
+	/** locale 字典 key。 */
+	key: string;
+	/** 模板参数，对应字典中的 `{name}` 占位符。 */
+	params?: Record<string, string | number>;
+}
+
+/** 可本地化文案：文案引用，或兼容旧 Host / 第三方来源的纯文本。 */
+export type LocalizedText = TextRef | string;
+
 /**
  * 一个由 DSH 提供的技能根。
  *
  * `path` 是来源的**符号写法**（用户实际配置/环境变量的形态），`resolvedPath`
  * 是它在当前进程下对应的真实目录；解析不出来时 `resolvedPath` 缺省，
- * 由 `note` 说明原因。
+ * 由 `unresolved` 说明原因。
  */
 export interface SkillRootInfo {
 	/** 符号路径，如 `$DSH_HOME/skills`。 */
-	path: string;
+	path: LocalizedText;
 	/** 来源标签。 */
 	source: string;
 	/** 优先级：数值小的先匹配，同名技能由它决定胜出者。 */
@@ -430,9 +441,9 @@ export interface SkillRootInfo {
 	/** 真实目录当前是否存在。 */
 	exists?: boolean;
 	/** 这一行在 DSH 侧的定义与生效方式，面向用户的说明。 */
-	note: string;
+	note: LocalizedText;
 	/** 无法解析真实路径时的原因。 */
-	unresolved?: string;
+	unresolved?: LocalizedText;
 }
 
 /**
@@ -452,19 +463,19 @@ export interface InstructionSourceInfo {
 	 */
 	step: number;
 	/** 符号写法，如 `$DSH_HOME/AGENTS.md`。 */
-	path: string;
+	path: LocalizedText;
 	/** 该来源读取的候选文件名。 */
 	files: string[];
 	/** 由谁读取：DSH 自己扫描 / 本插件补充。 */
 	owner: "host" | "plugin";
 	/** 这一行的定义与生效方式，面向用户的说明。 */
-	note: string;
+	note: LocalizedText;
 	/** 解析出的真实文件路径；无法解析时缺省。 */
 	resolvedPath?: string;
 	/** 真实路径当前是否存在。 */
 	exists?: boolean;
 	/** 无法解析真实路径时的原因。 */
-	unresolved?: string;
+	unresolved?: LocalizedText;
 }
 
 /** 项目 `.mcp.json` 自动发现设置。 */

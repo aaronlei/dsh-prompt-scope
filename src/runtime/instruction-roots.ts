@@ -25,7 +25,12 @@
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { resolveAgentsHome, resolveDshHome } from "@deepseek-ai/dsh-home-paths";
-import type { InstructionSourceInfo } from "../client/types.ts";
+import type { InstructionSourceInfo, LocalizedText, TextRef } from "../client/types.ts";
+
+/** 构造一条 Host 文案引用，交给客户端按当前语言从 locale 字典求值。 */
+function text(key: string): TextRef {
+	return { key };
+}
 
 /**
  * 读取序号（1 起的连续整数，与 `docs/development-guide.md` §3.1 的「读取序号」一致）。
@@ -51,7 +56,7 @@ const PROJECT_FILE_NAMES = [...HOST_FILE_NAMES, ...HOST_LOCAL_FILE_NAMES];
 const PLUGIN_FILE_NAMES = HOST_FILE_NAMES;
 
 /** 项目级与动态来源都无法在服务端给出固定绝对路径，统一的解释。 */
-const PROJECT_UNRESOLVED = "随会话 cwd 变化：运行时从仓库根（含 .git 的目录）逐层解析到 cwd 才有绝对路径";
+const PROJECT_UNRESOLVED = text("instruction.unresolved.project");
 
 /** 探测路径是否存在；权限类错误按不存在处理，不阻断页面。 */
 function pathExists(path: string): boolean {
@@ -67,14 +72,14 @@ function pathExists(path: string): boolean {
 function sourceInfo(spec: {
 	source: string;
 	step: number;
-	path: string;
+	path: LocalizedText;
 	files: readonly string[];
 	owner: "host" | "plugin";
-	note: string;
+	note: LocalizedText;
 	/** 真实文件路径；缺省表示无法解析。 */
 	resolvedPath?: string;
 	/** 无法解析真实路径时的原因。 */
-	unresolved?: string;
+	unresolved?: LocalizedText;
 }): InstructionSourceInfo {
 	const base = {
 		source: spec.source,
@@ -84,7 +89,7 @@ function sourceInfo(spec: {
 		owner: spec.owner,
 		note: spec.note,
 	};
-	if (spec.resolvedPath === undefined) return { ...base, unresolved: spec.unresolved ?? "当前环境没有对应的路径" };
+	if (spec.resolvedPath === undefined) return { ...base, unresolved: spec.unresolved ?? text("instruction.unresolved.noPath") };
 	return { ...base, resolvedPath: spec.resolvedPath, exists: pathExists(spec.resolvedPath) };
 }
 
@@ -100,47 +105,47 @@ export function instructionSourceList(): InstructionSourceInfo[] {
 		sourceInfo({
 			source: "user-dsh",
 			step: STEP_USER_DSH,
-			path: "$DSH_HOME/AGENTS.md",
+			path: text("instruction.userDsh.path"),
 			files: ["AGENTS.md"],
 			owner: "host",
-			note: "用户级：harness home 下的单个 AGENTS.md，对所有会话生效。$DSH_HOME 未设置时就是 ~/.dsh。",
+			note: text("instruction.userDsh.note"),
 			resolvedPath: join(dshHome, "AGENTS.md"),
 		}),
 		sourceInfo({
 			source: "user-agents",
 			step: STEP_USER_AGENTS,
-			path: "~/.agents/AGENTS.md",
+			path: text("instruction.userAgents.path"),
 			files: ["AGENTS.md"],
 			owner: "host",
-			note: "跨工具共享的用户级指令文件（$DSH_AGENTS_HOME，默认 ~/.agents）。与上一条的内容相同则只下发一次；改环境变量会整体改到别处。",
+			note: text("instruction.userAgents.note"),
 			resolvedPath: join(agentsHome, "AGENTS.md"),
 		}),
 		sourceInfo({
 			source: "project",
 			step: STEP_PROJECT,
-			path: "<仓库根>…<cwd>",
+			path: text("instruction.project.path"),
 			files: PROJECT_FILE_NAMES,
 			owner: "host",
-			note: "项目级：从会话 cwd 向上找到含 .git 的目录作为仓库根，再逐层向下到 cwd；每层先读 AGENTS.md / CLAUDE.md，再读 AGENTS.local.md / CLAUDE.local.md 覆盖层。越靠近 cwd 越具体，内容冲突时后者优先。",
+			note: text("instruction.project.note"),
 			unresolved: PROJECT_UNRESOLVED,
 		}),
 		sourceInfo({
 			source: "session-nested",
 			step: STEP_SESSION_NESTED,
-			path: "<cwd 下的子目录>",
+			path: text("instruction.sessionNested.path"),
 			files: PROJECT_FILE_NAMES,
 			owner: "host",
-			note: "会话内动态：模型经 fs 工具读写某个子目录时，补读该目录的同组候选文件（提示词里以 Additional instructions 出现），不限于启动时的仓库根→cwd 链。",
-			unresolved: "只在会话内按工具实际触达的目录解析",
+			note: text("instruction.sessionNested.note"),
+			unresolved: text("instruction.unresolved.sessionNested"),
 		}),
 		sourceInfo({
 			source: "plugin-extra",
 			step: STEP_PLUGIN_EXTRA,
-			path: "<本插件配置>/extraAgentsRoots",
+			path: text("instruction.pluginExtra.path"),
 			files: PLUGIN_FILE_NAMES,
 			owner: "plugin",
-			note: "本插件补充的指令目录：每个目录顶层的这两个文件，不递归；已出现在 DSH 清单里的文件跳过。DSH 自己不会读这些位置。",
-			unresolved: "由插件配置与用户设置决定，见下方「指令文件目录」列表",
+			note: text("instruction.pluginExtra.note"),
+			unresolved: text("instruction.unresolved.pluginExtra"),
 		}),
 	];
 }

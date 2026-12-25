@@ -6,6 +6,18 @@
  *
  * @module dsh-prompt-scope/client/locale
  */
+import type { LocalizedText, Translate } from "./types.ts";
+
+/**
+ * 把 Host 下发的文案引用按当前语言求值。
+ *
+ * 纯文本原样返回，兼容旧版 Host 与第三方插件注册的直接文本。
+ */
+export function localizeText(t: Translate, text: LocalizedText | undefined): string | undefined {
+	if (text === undefined) return undefined;
+	if (typeof text === "string") return text;
+	return t(text.key, text.params);
+}
 
 /** 中文文案。 */
 export const zh: Record<string, string> = {
@@ -416,6 +428,49 @@ export const zh: Record<string, string> = {
 	"sources.skillsEmpty": "该来源当前没有发现技能。",
 	"sources.exclude": "排除此来源",
 	"sources.saved": "技能来源已保存，新的目录从下一次读取起生效。",
+	// 技能来源表（Host 下发的文案引用，按当前语言求值）
+	"root.projectDsh.path": "<仓库根>/.dsh/skills",
+	"root.projectDsh.note": "项目级：DSH 从会话 cwd 向上找到含 .git 的目录作为仓库根，再扫它下面的 .dsh/skills。",
+	"root.openaiProject.path": "<cwd 各层>/.agents/skills",
+	"root.openaiProject.note": "项目级：本插件补充扫描 cwd 到仓库根之间每层的 .agents/skills（DSH 只扫仓库根一层）。",
+	"root.projectAgents.path": "<仓库根>/.agents/skills",
+	"root.projectAgents.note": "项目级：DSH 扫仓库根下的 .agents/skills（只扫仓库根这一层，不逐层）。",
+	"root.runtime.path": "（无磁盘目录）",
+	"root.runtime.note": "运行时注册的进程内技能：其他插件通过 ctx.skills.register() 注册，不对应磁盘目录。",
+	"root.custom.path": "<Agent 预设>/customSkillDirs",
+	"root.custom.note": "当前生效预设的 customSkillDirs 配置项。web profile 的 standard/ptc/cordis 预设指向该预设包内的 skills 目录。",
+	"root.userDsh.path": "$DSH_HOME/skills",
+	"root.userDsh.note": "DSH 自己的用户级技能目录。$DSH_HOME 未设置时就是 ~/.dsh。",
+	"root.openaiCustom.path": "<本插件配置>/extraSkillRoots",
+	"root.openaiCustom.note": "本插件配置文件里的 extraSkillRoots，加上设置页「自定义根」追加的目录。",
+	"root.userAgents.path": "~/.agents/skills",
+	"root.userAgents.note": "跨工具共享的用户级技能目录。DSH 的 user-agents 来源，改 $DSH_AGENTS_HOME 会整体改到别处。",
+	"root.skillMarket.path": "<插件数据目录>/skills",
+	"root.skillMarket.note": "本插件「Skills 市场」安装的技能目录；在技能来源页的「自定义根」之外单独列出，可按来源排除。",
+	"root.bundled.path": "$DSH_BUNDLED_SKILL_DIR 或插件包内置 assets",
+	"root.bundled.note": "DSH 发行版与插件包内置的技能（如 @deepseek-ai/dsh-skill-office 的 assets）。优先级最低，同名技能会被其他来源覆盖；没有单一目录，技能真实路径见该来源的可展开技能清单。",
+	"root.unresolved.sessionRepo": "随会话 cwd 变化，运行时解析出仓库根后才有绝对路径",
+	"root.unresolved.sessionEachLevel": "随会话 cwd 变化，每层目录在运行时逐层解析",
+	"root.unresolved.noDirectory": "进程内注册的技能没有对应目录",
+	"root.unresolved.presetNotFound": "无法定位 {package}（已尝试：{tried}）",
+	"root.unresolved.customRoots": "由插件配置与用户设置决定，见下方「自定义根」列表",
+	"root.unresolved.bundled": "$DSH_BUNDLED_SKILL_DIR 未设置；内置技能由各插件包自带，真实路径见下方该来源的技能清单",
+	"root.unresolved.noDirectoryGeneric": "当前环境没有对应的目录",
+	// 指令来源表（Host 下发的文案引用）
+	"instruction.userDsh.path": "$DSH_HOME/AGENTS.md",
+	"instruction.userDsh.note": "用户级：harness home 下的单个 AGENTS.md，对所有会话生效。$DSH_HOME 未设置时就是 ~/.dsh。",
+	"instruction.userAgents.path": "~/.agents/AGENTS.md",
+	"instruction.userAgents.note": "跨工具共享的用户级指令文件（$DSH_AGENTS_HOME，默认 ~/.agents）。与上一条的内容相同则只下发一次；改环境变量会整体改到别处。",
+	"instruction.project.path": "<仓库根>…<cwd>",
+	"instruction.project.note": "项目级：从会话 cwd 向上找到含 .git 的目录作为仓库根，再逐层向下到 cwd；每层先读 AGENTS.md / CLAUDE.md，再读 AGENTS.local.md / CLAUDE.local.md 覆盖层。越靠近 cwd 越具体，内容冲突时后者优先。",
+	"instruction.sessionNested.path": "<cwd 下的子目录>",
+	"instruction.sessionNested.note": "会话内动态：模型经 fs 工具读写某个子目录时，补读该目录的同组候选文件（提示词里以 Additional instructions 出现），不限于启动时的仓库根→cwd 链。",
+	"instruction.pluginExtra.path": "<本插件配置>/extraAgentsRoots",
+	"instruction.pluginExtra.note": "本插件补充的指令目录：每个目录顶层的这两个文件，不递归；已出现在 DSH 清单里的文件跳过。DSH 自己不会读这些位置。",
+	"instruction.unresolved.project": "随会话 cwd 变化：运行时从仓库根（含 .git 的目录）逐层解析到 cwd 才有绝对路径",
+	"instruction.unresolved.sessionNested": "只在会话内按工具实际触达的目录解析",
+	"instruction.unresolved.pluginExtra": "由插件配置与用户设置决定，见下方「指令文件目录」列表",
+	"instruction.unresolved.noPath": "当前环境没有对应的路径",
 	// Skills 市场
 	"tab.market": "Skills 市场",
 	"market.hint": "添加多个 Skills 市场或技能库，浏览并安装技能到本机；安装后的技能会出现在「技能来源」与会话技能开关中。",
@@ -1071,6 +1126,49 @@ export const en: Record<string, string> = {
 	"sources.skillsEmpty": "No skills discovered from this source yet.",
 	"sources.exclude": "Exclude this source",
 	"sources.saved": "Skill sources saved; the new directories apply on the next read.",
+	// Skill source table (text references sent by the host)
+	"root.projectDsh.path": "<repo root>/.dsh/skills",
+	"root.projectDsh.note": "Project level: DSH walks up from the session's cwd to the first directory containing .git as the repository root, then scans .dsh/skills beneath it.",
+	"root.openaiProject.path": "<each cwd level>/.agents/skills",
+	"root.openaiProject.note": "Project level: this plugin additionally scans .agents/skills at each level from cwd up to the repository root (DSH only scans the repository root level).",
+	"root.projectAgents.path": "<repo root>/.agents/skills",
+	"root.projectAgents.note": "Project level: DSH scans .agents/skills under the repository root (only that level, not every level).",
+	"root.runtime.path": "(no disk directory)",
+	"root.runtime.note": "In-process skills registered at runtime: registered by other plugins via ctx.skills.register(), with no corresponding disk directory.",
+	"root.custom.path": "<agent preset>/customSkillDirs",
+	"root.custom.note": "The customSkillDirs setting of the active agent preset. The standard/ptc/cordis presets of the web profile point to the skills directory inside the preset package.",
+	"root.userDsh.path": "$DSH_HOME/skills",
+	"root.userDsh.note": "DSH's own user-level skills directory. Defaults to ~/.dsh when $DSH_HOME is unset.",
+	"root.openaiCustom.path": "<this plugin's config>/extraSkillRoots",
+	"root.openaiCustom.note": "The extraSkillRoots in this plugin's config file, plus directories added under \"Custom roots\" on the settings page.",
+	"root.userAgents.path": "~/.agents/skills",
+	"root.userAgents.note": "User-level skills directory shared across tools. This is DSH's user-agents source; changing $DSH_AGENTS_HOME moves it entirely.",
+	"root.skillMarket.path": "<plugin data dir>/skills",
+	"root.skillMarket.note": "Directory where skills installed from this plugin's \"Skills market\" live; listed separately from \"Custom roots\" on the Skill sources page and excludable by source.",
+	"root.bundled.path": "$DSH_BUNDLED_SKILL_DIR or built-in package assets",
+	"root.bundled.note": "Skills bundled with the DSH distribution and plugin packages (e.g. assets of @deepseek-ai/dsh-skill-office). Lowest priority; same-named skills are overridden by other sources. There is no single directory; see this source's expandable skills list for real paths.",
+	"root.unresolved.sessionRepo": "Varies with the session's cwd; an absolute path is only available once the repository root is resolved at runtime",
+	"root.unresolved.sessionEachLevel": "Varies with the session's cwd; each level is resolved at runtime",
+	"root.unresolved.noDirectory": "In-process registered skills have no corresponding directory",
+	"root.unresolved.presetNotFound": "Cannot locate {package} (tried: {tried})",
+	"root.unresolved.customRoots": "Determined by the plugin config and user settings; see the \"Custom roots\" list below",
+	"root.unresolved.bundled": "$DSH_BUNDLED_SKILL_DIR is unset; bundled skills ship with individual plugin packages. See this source's skills list below for their real paths",
+	"root.unresolved.noDirectoryGeneric": "No matching directory in this environment",
+	// Instruction source table (text references sent by the host)
+	"instruction.userDsh.path": "$DSH_HOME/AGENTS.md",
+	"instruction.userDsh.note": "User level: a single AGENTS.md under the harness home, applied to all sessions. Defaults to ~/.dsh when $DSH_HOME is unset.",
+	"instruction.userAgents.path": "~/.agents/AGENTS.md",
+	"instruction.userAgents.note": "User-level instruction file shared across tools ($DSH_AGENTS_HOME, default ~/.agents). If its content matches the previous source, it is delivered only once; changing the environment variable moves it entirely.",
+	"instruction.project.path": "<repo root>…<cwd>",
+	"instruction.project.note": "Project level: walks up from the session's cwd to the first directory containing .git as the repository root, then steps down level by level to cwd; at each level it reads AGENTS.md / CLAUDE.md first, followed by the AGENTS.local.md / CLAUDE.local.md overrides. Closer levels are more specific and win on conflicts.",
+	"instruction.sessionNested.path": "<subdirectory under cwd>",
+	"instruction.sessionNested.note": "Dynamic in-session: when the model reads or writes a subdirectory via fs tools, the same candidate files in that directory are loaded on demand (surfaced as Additional instructions in the prompt), not limited to the initial repo-root → cwd chain.",
+	"instruction.pluginExtra.path": "<this plugin's config>/extraAgentsRoots",
+	"instruction.pluginExtra.note": "Supplementary instruction directories added by this plugin: only these two files at the top level of each directory, non-recursive; files already in DSH's list are skipped. DSH itself does not read these locations.",
+	"instruction.unresolved.project": "Varies with the session's cwd; an absolute path is only available once the runtime resolves level by level from the repository root (the directory containing .git) to cwd",
+	"instruction.unresolved.sessionNested": "Resolved only within a session, for directories actually touched by tools",
+	"instruction.unresolved.pluginExtra": "Determined by the plugin config and user settings; see the \"Instruction directories\" list below",
+	"instruction.unresolved.noPath": "No matching path in this environment",
 	// Skills market
 	"tab.market": "Skills market",
 	"market.hint": "Add multiple Skills markets or skill libraries, browse and install skills locally; installed skills appear in Skill sources and session skill switches.",

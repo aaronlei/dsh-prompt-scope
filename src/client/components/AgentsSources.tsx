@@ -17,6 +17,7 @@
 import { useCallback, useEffect, useState } from "react";
 import type { ReactNode } from "react";
 import { settings as settingsApi } from "../api.ts";
+import { localizeText } from "../locale.ts";
 import type { InstructionSourceInfo, SkillSettingsValues, SkillSourcesInfo, Translate } from "../types.ts";
 import { PathListSection } from "./PathList.tsx";
 import {
@@ -86,18 +87,18 @@ function InstructionSourceRow(props: {
 					/>
 				</div>
 				<div className="dps-rowWrap">
-					<span className="dps-mono dps-faint">{source.path}</span>
+					<span className="dps-mono dps-faint">{localizeText(t, source.path)}</span>
 					<Icon name="chevron" size={11} className="dps-chevronForward" />
 					{source.resolvedPath === undefined ? (
 						<span className="dps-faint">
-							{t("agents.unresolved")}：{source.unresolved ?? t("agents.unresolvedUnknown")}
+							{t("agents.unresolved")}：{localizeText(t, source.unresolved) ?? t("agents.unresolvedUnknown")}
 						</span>
 					) : (
 						<span className="dps-mono">{source.resolvedPath}</span>
 					)}
 				</div>
 				<div className="dps-hint">{t("agents.files", { files: source.files.join(" · ") })}</div>
-				<div className="dps-hint">{source.note}</div>
+				<div className="dps-hint">{localizeText(t, source.note)}</div>
 			</div>
 		</div>
 	);

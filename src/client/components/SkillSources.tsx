@@ -10,6 +10,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import type { ReactNode } from "react";
 import { catalog, settings as settingsApi } from "../api.ts";
+import { localizeText } from "../locale.ts";
 import { UNKNOWN_SOURCE_RANK } from "../skill-groups.ts";
 import type { SkillRootInfo, SkillSettingsValues, SkillSourcesInfo, SkillSummary, Translate } from "../types.ts";
 import { PathListSection } from "./PathList.tsx";
@@ -84,21 +85,21 @@ function SourceRow(props: {
 					{extra}
 				</div>
 				<div className="dps-rowWrap">
-					<span className="dps-mono dps-faint">{root.path}</span>
+					<span className="dps-mono dps-faint">{localizeText(t, root.path)}</span>
 					<Icon name="chevron" size={11} className="dps-chevronForward" />
 					{root.resolvedPath === undefined ? (
 						skills.length > 0 ? (
 							<span className="dps-faint">{t("sources.noSingleDir", { count: skills.length })}</span>
 						) : (
 							<span className="dps-faint">
-								{t("sources.unresolved")}：{root.unresolved ?? t("sources.unresolvedUnknown")}
+								{t("sources.unresolved")}：{localizeText(t, root.unresolved) ?? t("sources.unresolvedUnknown")}
 							</span>
 						)
 					) : (
 						<span className="dps-mono">{root.resolvedPath}</span>
 					)}
 				</div>
-				<div className="dps-hint">{root.note}</div>
+				<div className="dps-hint">{localizeText(t, root.note)}</div>
 				<Disclosure
 					label={t("sources.skillsTitle", { count: skills.length })}
 					title={t("sources.skillsTitle", { count: skills.length })}

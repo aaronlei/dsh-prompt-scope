@@ -363,7 +363,7 @@ function SessionPanelBody(props: { t: Translate; sessionId: string; onClose: () 
 		? undefined
 		: data?.prompts.find((prompt) => prompt.id === previewPlan.promptId)?.name ?? previewPlan.promptId;
 	// 技能按来源分组：组头可一键全选/取消，会话面板不展示组说明。
-	const skillGroups = groupSkills(data?.skills ?? [], data?.sources ?? []);
+	const skillGroups = groupSkills(data?.skills ?? [], data?.sources ?? [], t);
 	/** `only` 模式下当前勾选的技能数：用于提示「空名单=全部停用」。 */
 	const skillCheckedCount = data?.skills.filter((skill) => draft?.skillEnabled[skill.name] !== false).length ?? 0;
 	// 真实 MCP server 与插件伪 server 分开渲染：后者按「插件工具」页的来源归属成卡。

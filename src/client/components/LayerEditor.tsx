@@ -178,8 +178,8 @@ export function LayerEditor(props: {
 
 	const effective = merged.data?.effective;
 	const skillGroups = useMemo(
-		() => groupSkills(data.data?.skills ?? [], data.data?.sources ?? []),
-		[data.data],
+		() => groupSkills(data.data?.skills ?? [], data.data?.sources ?? [], t),
+		[data.data, t],
 	);
 	const instructionGroups = useMemo(
 		() => groupInstructionFiles(data.data?.agents ?? []),

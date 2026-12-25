@@ -10,7 +10,8 @@
  *
  * @module dsh-prompt-scope/client/skill-groups
  */
-import type { SkillRootInfo, SkillSummary } from "./types.ts";
+import { localizeText } from "./locale.ts";
+import type { SkillRootInfo, SkillSummary, Translate } from "./types.ts";
 
 /** 没有来源标签的分组键。 */
 export const UNSOURCED_SKILL_GROUP = "";
@@ -46,17 +47,21 @@ function rankOf(source: string, ranks: ReadonlyMap<string, number>): number {
  *
  * @param skills - 技能目录（Host 已按名字排序，组内顺序保持不变）。
  * @param sources - Host 返回的来源表（rank + note）；可缺省。
+ * @param t - 本地化函数；传入后按当前语言求值 Host 的文案引用。
  * @returns 分组列表，组顺序按 rank 升序，未知来源按标签名排在最后。
  */
 export function groupSkills(
 	skills: readonly SkillSummary[],
 	sources: readonly SkillRootInfo[] = [],
+	t?: Translate,
 ): SkillGroup[] {
 	const ranks = new Map<string, number>();
 	const hints = new Map<string, string>();
 	for (const source of sources) {
 		if (!ranks.has(source.source)) ranks.set(source.source, source.rank);
-		if (!hints.has(source.source) && source.note.trim() !== "") hints.set(source.source, source.note);
+		if (hints.has(source.source)) continue;
+		const note = t === undefined ? source.note : localizeText(t, source.note);
+		if (typeof note === "string" && note.trim() !== "") hints.set(source.source, note);
 	}
 
 	const buckets = new Map<string, SkillSummary[]>();

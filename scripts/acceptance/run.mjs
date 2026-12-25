@@ -1956,15 +1956,20 @@ async function checkSettingsSources(ctx) {
 	assert(Array.isArray(effective.extraRoots), "settings.get effective.extraRoots 必须是数组");
 	assert(Array.isArray(before.hostRoots), "settings.get hostRoots 必须是数组（DSH 提供的技能根）");
 	assert(Array.isArray(before.knownSources), "settings.get knownSources 必须是数组");
+	// Host 下发的文案引用：{key, params?}，纯文本兼容旧版 Host / 第三方来源。
+	const isLocalizedText = (value) => {
+		if (typeof value === "string") return value.trim() !== "";
+		return value !== null && typeof value === "object" && typeof value.key === "string" && value.key !== "";
+	};
 	// 「排除来源」列出的每个标签都要能说明自己对应哪个目录（与 hostRoots 同一套字段）。
 	const sourceRoots = asRecord(before.sourceRoots, "settings.get sourceRoots");
 	for (const label of before.knownSources) {
 		assert(typeof label === "string" && label !== "", "knownSources 元素必须是非空字符串");
 		const info = asRecord(sourceRoots[label], `sourceRoots.${String(label)}`);
-		assert(typeof info.path === "string" && info.path.trim() !== "", `来源 ${String(label)} 缺少候选路径写法`);
-		assert(typeof info.note === "string" && info.note.trim() !== "", `来源 ${String(label)} 缺少说明文案`);
+		assert(isLocalizedText(info.path), `来源 ${String(label)} 缺少候选路径写法`);
+		assert(isLocalizedText(info.note), `来源 ${String(label)} 缺少说明文案`);
 		const hasReal = typeof info.resolvedPath === "string" && info.resolvedPath.startsWith("/");
-		const hasReason = typeof info.unresolved === "string" && info.unresolved.trim() !== "";
+		const hasReason = info.unresolved !== undefined && isLocalizedText(info.unresolved);
 		assert(hasReal || hasReason, `来源 ${String(label)} 既没有真实目录也没有说明原因`);
 	}
 	// 每个来源都要能被解释：要么给出真实目录，要么说明解析不出来的原因。
@@ -1972,17 +1977,17 @@ async function checkSettingsSources(ctx) {
 	assert(hostRoots.length > 0, "hostRoots 不应为空");
 	for (const entry of hostRoots) {
 		const root = asRecord(entry, "hostRoots 条目");
-		assert(typeof root.path === "string" && root.path !== "", "hostRoots 条目的 path 必须是非空字符串（符号写法）");
+		assert(isLocalizedText(root.path), "hostRoots 条目的 path 必须是文案引用或符号写法");
 		assert(typeof root.source === "string" && root.source !== "", "hostRoots 条目的 source 必须是非空字符串");
-		assert(typeof root.note === "string" && root.note !== "", `hostRoots 条目 ${String(root.path)} 缺少说明文案`);
+		assert(isLocalizedText(root.note), `hostRoots 条目 ${JSON.stringify(root.path)} 缺少说明文案`);
 		const hasReal = typeof root.resolvedPath === "string" && root.resolvedPath.startsWith("/");
-		const hasReason = typeof root.unresolved === "string" && root.unresolved !== "";
+		const hasReason = root.unresolved !== undefined && isLocalizedText(root.unresolved);
 		assert(
 			hasReal || hasReason,
-			`hostRoots 条目 ${String(root.path)} 既没有真实目录也没有说明原因`,
+			`hostRoots 条目 ${JSON.stringify(root.path)} 既没有真实目录也没有说明原因`,
 		);
 		if (hasReal) {
-			assert(typeof root.exists === "boolean", `hostRoots 条目 ${String(root.path)} 的真实目录要标注是否存在`);
+			assert(typeof root.exists === "boolean", `hostRoots 条目 ${JSON.stringify(root.path)} 的真实目录要标注是否存在`);
 		}
 	}
 	// 当前环境设置了 $DSH_HOME，因此这一行必须解析出真实目录。
@@ -2011,9 +2016,9 @@ async function checkSettingsSources(ctx) {
 			Array.isArray(source.files) && source.files.length > 0,
 			`instructionSources 条目 ${String(source.source)} 应说明读取哪些文件名`,
 		);
-		assert(typeof source.note === "string" && source.note !== "", `instructionSources 条目 ${String(source.source)} 缺少说明文案`);
+		assert(isLocalizedText(source.note), `instructionSources 条目 ${String(source.source)} 缺少说明文案`);
 		const hasReal = typeof source.resolvedPath === "string" && source.resolvedPath.startsWith("/");
-		const hasReason = typeof source.unresolved === "string" && source.unresolved !== "";
+		const hasReason = source.unresolved !== undefined && isLocalizedText(source.unresolved);
 		assert(hasReal || hasReason, `instructionSources 条目 ${String(source.source)} 既没有真实路径也没有说明原因`);
 		if (hasReal) {
 			assert(typeof source.exists === "boolean", `instructionSources 条目 ${String(source.source)} 的真实路径要标注是否存在`);

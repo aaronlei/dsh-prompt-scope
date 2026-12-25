@@ -421,8 +421,8 @@ export function PlanEditor(props: { t: Translate }): ReactNode {
 	};
 	// 技能按来源分组：组头可一键全选/取消，组说明来自来源表的 note。
 	const skillGroups = useMemo(
-		() => groupSkills(data?.skills ?? [], data?.sources ?? []),
-		[data?.skills, data?.sources],
+		() => groupSkills(data?.skills ?? [], data?.sources ?? [], t),
+		[data?.skills, data?.sources, t],
 	);
 
 	/** 保存草稿（新建或更新）。 */

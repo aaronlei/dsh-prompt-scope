@@ -14,6 +14,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { instructionSourceList } from "../src/runtime/instruction-roots.ts";
+import { en, zh } from "../src/client/locale.ts";
 
 /** 临时设置环境变量并还原。 */
 function withEnv(values, fn) {
@@ -33,20 +34,40 @@ function withEnv(values, fn) {
 	}
 }
 
+/** 断言一条文案引用在中英字典里都存在且占位符齐全；返回中文文案。 */
+function assertLocalizedText(value, label) {
+	assert.ok(value !== undefined, `${label} 缺少文案`);
+	if (typeof value === "string") {
+		assert.ok(value.trim() !== "", `${label} 不能为空`);
+		return value;
+	}
+	assert.equal(typeof value.key, "string", `${label}.key 必须是字符串`);
+	for (const [lang, dict] of [["zh", zh], ["en", en]]) {
+		const template = dict[value.key];
+		assert.equal(typeof template, "string", `${label}.key=${value.key} 在 ${lang} 字典中缺失`);
+		const params = value.params ?? {};
+		for (const [, name] of template.matchAll(/\{(\w+)\}/g)) {
+			assert.ok(name in params, `${label}.key=${value.key} 的 ${lang} 文案缺少参数 ${name}`);
+		}
+	}
+	return zh[value.key];
+}
+
 /** 断言一行来源字段完整：要么有真实路径，要么说明为什么没有。 */
 function assertSourceShape(source) {
 	assert.equal(typeof source.source, "string", "source.source 必须是字符串");
 	assert.ok(source.source.trim() !== "", "source.source 不能为空");
 	assert.equal(typeof source.step, "number", `${source.source}.step 必须是数字`);
 	assert.ok(Number.isInteger(source.step) && source.step >= 1, `${source.source}.step 必须是 1 起的整数`);
-	assert.equal(typeof source.path, "string", `${source.source}.path 必须是字符串`);
-	assert.ok(source.path.trim() !== "", `${source.source}.path 不能为空`);
-	assert.equal(typeof source.note, "string", `${source.source}.note 必须是字符串`);
-	assert.ok(source.note.trim() !== "", `${source.source} 缺少说明`);
+	assert.ok(assertLocalizedText(source.path, `${source.source}.path`).trim() !== "", `${source.source}.path 不能为空`);
+	assert.ok(assertLocalizedText(source.note, `${source.source}.note`).trim() !== "", `${source.source} 缺少说明`);
 	assert.ok(Array.isArray(source.files) && source.files.length > 0, `${source.source} 应说明读取哪些文件名`);
 	assert.ok(["host", "plugin"].includes(source.owner), `${source.source}.owner 只能是 host 或 plugin`);
 	const hasReal = typeof source.resolvedPath === "string" && source.resolvedPath.startsWith("/");
-	const hasReason = typeof source.unresolved === "string" && source.unresolved.trim() !== "";
+	let hasReason = false;
+	if (source.unresolved !== undefined) {
+		hasReason = assertLocalizedText(source.unresolved, `${source.source}.unresolved`).trim() !== "";
+	}
 	assert.ok(hasReal || hasReason, `${source.source} 既没有真实路径也没有说明原因`);
 	if (hasReal) assert.equal(typeof source.exists, "boolean", `${source.source} 的真实路径要标注是否存在`);
 }
@@ -99,9 +120,9 @@ test("instructionSourceList: 文件名候选与宿主默认一致", () => {
 test("instructionSourceList: 项目级与会话内来源不给固定绝对路径", () => {
 	const table = Object.fromEntries(instructionSourceList().map((source) => [source.source, source]));
 	assert.equal(table.project.resolvedPath, undefined, "project 不应给出固定绝对路径");
-	assert.match(table.project.unresolved, /cwd/, "project 应说明随会话 cwd 解析");
+	assert.match(assertLocalizedText(table.project.unresolved, "project.unresolved"), /cwd/, "project 应说明随会话 cwd 解析");
 	assert.equal(table["session-nested"].resolvedPath, undefined, "动态来源不应给出固定绝对路径");
-	assert.match(table["session-nested"].unresolved, /会话/, "动态来源应说明只在会话内解析");
+	assert.match(assertLocalizedText(table["session-nested"].unresolved, "session-nested.unresolved"), /会话/, "动态来源应说明只在会话内解析");
 });
 
 test("instructionSourceList: 用户级两条根按 $DSH_HOME / $DSH_AGENTS_HOME 解析", () => {
@@ -115,6 +136,17 @@ test("instructionSourceList: 用户级两条根按 $DSH_HOME / $DSH_AGENTS_HOME 
 test("instructionSourceList: 插件补充目录说明由配置与用户设置决定", () => {
 	const plugin = instructionSourceList().find((source) => source.source === "plugin-extra");
 	assert.ok(plugin !== undefined, "缺少 plugin-extra 一行");
-	assert.match(plugin.path, /extraAgentsRoots/, "符号写法应指向 extraAgentsRoots");
-	assert.match(plugin.unresolved, /指令文件目录/, "应引导到下方的追加目录列表");
+	assert.match(assertLocalizedText(plugin.path, "plugin-extra.path"), /extraAgentsRoots/, "符号写法应指向 extraAgentsRoots");
+	assert.match(assertLocalizedText(plugin.unresolved, "plugin-extra.unresolved"), /指令文件目录/, "应引导到下方的追加目录列表");
+});
+
+test("instructionSourceList: 全部来源文案都有中英双语，英文不含中文", () => {
+	for (const source of instructionSourceList()) {
+		for (const value of [source.path, source.note, source.unresolved]) {
+			if (value === undefined) continue;
+			assert.equal(typeof value, "object", `${source.source} 应下发文案引用`);
+			assertLocalizedText(value, source.source);
+			assert.doesNotMatch(en[value.key], /[\u4e00-\u9fff]/, `英文文案 ${value.key} 不应含中文`);
+		}
+	}
 });
