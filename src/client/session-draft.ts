@@ -52,6 +52,8 @@ export interface PanelData {
 export interface PanelDraft {
 	/** 会话绑定能力方案；空串＝不绑定。 */
 	planId: string;
+	/** 会话独立选择的人设档案；空串＝不指定、跟随上层。 */
+	promptId: string;
 	promptAppend: string;
 	/** 技能启用模式：all=全部启用，only=只启用勾选项。 */
 	skillMode: SelectionMode;
@@ -150,8 +152,9 @@ function pluginGroupChecked(pluginTools: PlanPluginTools, group: string): boolea
 /**
  * 草稿相对已保存配置是否有未保存改动。
  *
- * 除 dirty 字段外，`planId` 与初始值不同也算改动（切换能力方案走 previewDraft，
- * 不设置 dirty）。`prepareCwd` 属于会话前选择，不是能力方案配置，不计入。
+ * 除 dirty 字段外，`planId` / `promptId` 与初始值不同也算改动（切换能力方案走
+ * previewDraft，不设置 dirty；人设档案独立选择）。`prepareCwd` 属于会话前选择，
+ * 不是会话配置，不计入。
  */
 export function isDraftDirty(draft: PanelDraft | undefined, data: PanelData | undefined): boolean {
 	if (draft === undefined || data === undefined) return false;
@@ -159,6 +162,8 @@ export function isDraftDirty(draft: PanelDraft | undefined, data: PanelData | un
 	// 否则草稿从 "" 起算会被误判成「切换了方案」。
 	const savedPlanId = sessionLayerOf(data.state)?.planId ?? "";
 	if (draft.planId !== savedPlanId) return true;
+	const savedPromptId = sessionLayerOf(data.state)?.promptId ?? "";
+	if (draft.promptId !== savedPromptId) return true;
 	const saved = draftOf(data, draft.prepareCwd);
 	return draft.promptAppend !== saved.promptAppend
 		|| draft.skillMode !== saved.skillMode
@@ -214,6 +219,31 @@ export function inheritedPlanOf(data: PanelData): InheritedPlan | undefined {
 	return undefined;
 }
 
+/** 会话未独立指定人设档案时实际继承的来源。 */
+export interface InheritedPrompt {
+	/** 提供人设档案的层：工作区优先于全局。 */
+	scope: "workspace" | "global";
+	promptId: string;
+}
+
+/**
+ * 解析会话实际继承的人设档案来源。
+ *
+ * 与能力方案同一优先级：workspace > global；某层 promptId 为空视为未指定，继续向上。
+ */
+export function inheritedPromptOf(data: PanelData): InheritedPrompt | undefined {
+	const layers = data.state.layers;
+	const workspacePromptId = layers?.workspace?.promptId;
+	if (workspacePromptId !== null && workspacePromptId !== undefined) {
+		return { scope: "workspace", promptId: workspacePromptId };
+	}
+	const globalPromptId = layers?.global?.promptId;
+	if (globalPromptId !== null && globalPromptId !== undefined) {
+		return { scope: "global", promptId: globalPromptId };
+	}
+	return undefined;
+}
+
 /** 由生效配置与目录推导草稿。 */
 export function draftOf(data: PanelData, previousCwd: string): PanelDraft {
 	const effective: EffectiveConfig | undefined = data.state.effective;
@@ -257,6 +287,8 @@ export function draftOf(data: PanelData, previousCwd: string): PanelDraft {
 		// 只记录「本会话显式绑定」的方案：没有会话层或会话层未绑定时一律留空，
 		// 由界面按上层方案显示「继承」标识；保存时以生效配置为基线，不会清空继承内容。
 		planId: sessionLayer?.planId ?? "",
+		// 同理：只记录本会话显式指定的人设档案，空串由界面显示继承来源。
+		promptId: sessionLayer?.promptId ?? "",
 		// 追加文本是三层合并后的结果（不只看会话层），否则工作区/全局层的追加文本
 		// 在面板里会显示为空，用户无法看到当前实际生效的文案。
 		promptAppend: effective?.promptAppend ?? "",
@@ -374,7 +406,6 @@ const LAYER_MERGE_ORDER = ["global", "workspace", "session"] as const;
 /** 把一层 overrides 累加到目标（字段级；mcp 的工具映射按 server 合并）。 */
 function applyOverrides(target: Overrides, next: Overrides | undefined): void {
 	if (next === undefined) return;
-	if (next.promptId !== undefined) target.promptId = next.promptId;
 	if (next.promptAppend !== undefined) target.promptAppend = next.promptAppend;
 	if (next.skills !== undefined) {
 		target.skills = { ...target.skills, ...next.skills };

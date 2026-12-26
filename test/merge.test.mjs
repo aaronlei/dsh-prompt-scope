@@ -15,8 +15,15 @@ import {
 import { isAllowed, workspaceKey } from "../src/shared.ts";
 
 /** 构造一层记录。 */
-function layer(scope, key, planId, overrides = {}) {
-	return { scope, key, planId, overrides, updatedAt: "2026-01-01T00:00:00.000Z" };
+function layer(scope, key, planId, overrides = {}, promptId = undefined) {
+	return {
+		scope,
+		key,
+		planId,
+		...(promptId !== undefined ? { promptId } : {}),
+		overrides,
+		updatedAt: "2026-01-01T00:00:00.000Z",
+	};
 }
 
 /** 构造真实 MCP 选择。 */
@@ -98,8 +105,11 @@ test("merge: session > workspace > global 的 planId 优先级", () => {
 
 test("merge: 缺 session 层时回退到 workspace 能力方案", () => {
 	const result = merge(
-		[layer("global", "global", "plan-global"), layer("workspace", "0123456789abcdef", "plan-workspace")],
-		{ plans: [plan("plan-global"), plan("plan-workspace", { promptId: "prompt-w" })] },
+		[
+			layer("global", "global", "plan-global"),
+			layer("workspace", "0123456789abcdef", "plan-workspace", {}, "prompt-w"),
+		],
+		{ plans: [plan("plan-global"), plan("plan-workspace")] },
 	);
 	assert.equal(result.sources.planId, "plan-workspace");
 	assert.equal(result.promptId, "prompt-w");
@@ -108,8 +118,11 @@ test("merge: 缺 session 层时回退到 workspace 能力方案", () => {
 
 test("merge: 最具体层 planId=null 表示未绑定方案，继续继承上层", () => {
 	const result = merge(
-		[layer("session", "s1", null), layer("workspace", "0123456789abcdef", "plan-workspace")],
-		{ plans: [plan("plan-workspace", { promptId: "prompt-w" })] },
+		[
+			layer("session", "s1", null),
+			layer("workspace", "0123456789abcdef", "plan-workspace", {}, "prompt-w"),
+		],
+		{ plans: [plan("plan-workspace")] },
 	);
 	assert.equal(result.sources.planId, "plan-workspace", "null 不阻断继承，来源指向实际方案");
 	assert.equal(result.promptId, "prompt-w");
@@ -124,17 +137,15 @@ test("merge: 各层都未绑定方案时结果为空配置", () => {
 	assert.equal(result.promptId, null);
 });
 
-test("merge: overrides 逐字段覆盖能力方案，null 显式清空", () => {
+test("merge: overrides 逐字段覆盖能力方案，人设档案按层独立继承", () => {
 	const base = plan("p1", {
-		promptId: "prompt-base",
 		skills: { mode: "only", enabled: ["base-skill"], disabled: ["skip"] },
 		mcp: mcp({ mode: "only", servers: ["github"], disabledTools: { github: ["create_issue"] } }),
 	});
 	const result = merge(
 		[
-			layer("global", "global", "p1"),
+			layer("global", "global", "p1", {}, "prompt-base"),
 			layer("session", "s1", "p1", {
-				promptId: null,
 				promptAppend: "临时补充",
 				skills: { disabled: ["extra"] },
 				mcp: { mode: "only", servers: ["filesystem"] },
@@ -142,13 +153,47 @@ test("merge: overrides 逐字段覆盖能力方案，null 显式清空", () => {
 		],
 		{ plans: [base] },
 	);
-	assert.equal(result.promptId, null);
+	assert.equal(result.promptId, "prompt-base", "会话层未指定人设档案时继承全局层");
 	assert.equal(result.promptAppend, "临时补充");
 	// session 覆盖了 skills.disabled，enabled 继续继承能力方案。
 	assert.deepEqual(result.skills, { mode: "only", enabled: ["base-skill"], disabled: ["extra"] });
 	// 数组整体替换；disabledTools 未覆盖时继承能力方案。
 	assert.deepEqual(result.mcp.servers, ["filesystem"]);
 	assert.deepEqual(result.mcp.disabledTools, { github: ["create_issue"] });
+});
+
+test("merge: 人设档案独立于能力方案来源层，会话选方案不影响继承", () => {
+	const result = merge(
+		[
+			layer("global", "global", "plan-global", {}, "prompt-g"),
+			layer("workspace", "0123456789abcdef", "plan-workspace", {}, "prompt-w"),
+			layer("session", "s1", "plan-session"),
+		],
+		{
+			plans: [
+				plan("plan-global"),
+				plan("plan-workspace"),
+				plan("plan-session", { promptId: "prompt-plan" }),
+			],
+		},
+	);
+	assert.equal(result.sources.planId, "plan-session");
+	assert.equal(result.promptId, "prompt-w", "会话显式选方案时，人设档案仍按三层继承工作区层");
+});
+
+test("merge: 更细层的人设档案覆盖上层，null 与缺省继续继承", () => {
+	const result = merge([
+		layer("global", "global", null, {}, "prompt-g"),
+		layer("workspace", "0123456789abcdef", null, {}, null),
+		layer("session", "s1", null),
+	]);
+	assert.equal(result.promptId, "prompt-g", "更细层未指定（null/缺省）时继续向更宽层取");
+
+	const overridden = merge([
+		layer("global", "global", null, {}, "prompt-g"),
+		layer("session", "s1", null, {}, "prompt-s"),
+	]);
+	assert.equal(overridden.promptId, "prompt-s", "会话层可直接覆盖人设档案");
 });
 
 test("merge: 覆盖从粗到细累计，mcp 工具映射按 server 合并", () => {

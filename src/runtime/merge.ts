@@ -94,12 +94,20 @@ export function mergeEffective(input: MergeInput): EffectiveConfigRecord {
 		// `promptAppend` 只属于会话层：更宽层上的旧数据按非法字段忽略，不参与合并。
 		applyOverrides(overrides, layer.overrides, layer.scope === "session");
 	}
+	// 人设档案与能力方案解耦：独立按 session > workspace > global 合并。本层 promptId
+	// 为 null/缺省表示不指定、继续向更宽层取；都不指定时才是「不追加」。它不受
+	// 「方案与覆盖同源」约束——会话选了能力方案，也不会丢掉工作区/全局层绑定的人设档案。
+	let promptId: string | null = null;
+	for (const layer of layers) {
+		const candidate = layer.promptId;
+		if (candidate !== undefined && candidate !== null) promptId = candidate;
+	}
 	const baseSkills = plan?.skills ?? EMPTY_SKILLS;
 	const baseMcp = plan?.mcp ?? EMPTY_MCP;
 	const basePluginTools = plan?.pluginTools ?? EMPTY_PLUGIN_TOOLS;
 	const baseAgentsMd = plan?.agentsMd ?? EMPTY_AGENTS_MD;
 	return {
-		promptId: overrides.promptId !== undefined ? overrides.promptId : (plan?.promptId ?? null),
+		promptId,
 		promptAppend: overrides.promptAppend ?? "",
 		skills: mergeSkills(baseSkills, overrides.skills),
 		mcp: mergeMcp(baseMcp, overrides.mcp),
@@ -123,7 +131,6 @@ export function mergeEffective(input: MergeInput): EffectiveConfigRecord {
  */
 function applyOverrides(target: OverridesRecord, next: OverridesRecord | undefined, allowPromptAppend: boolean): void {
 	if (next === undefined) return;
-	if (next.promptId !== undefined) target.promptId = next.promptId;
 	if (allowPromptAppend && next.promptAppend !== undefined) target.promptAppend = next.promptAppend;
 	if (next.skills !== undefined) target.skills = { ...target.skills, ...next.skills };
 	if (next.agentsMd !== undefined) {

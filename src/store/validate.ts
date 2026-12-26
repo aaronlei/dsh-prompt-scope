@@ -442,11 +442,10 @@ export function validateToolMap(value: unknown, label: string): Record<string, s
 export function validateOverrides(value: unknown): Overrides {
 	if (value === undefined || value === null) return {};
 	const record = assertRecord(value, "overrides");
+	// `promptId` 是旧版的人设档案覆盖字段：人设档案已改为层顶层 promptId，
+	// 旧客户端或旧层仍可能携带，读取时忽略（启动迁移会把旧值下放到层）。
 	assertKnownKeys(record, ["promptId", "promptAppend", "skills", "mcp", "projectMcp", "pluginTools", "agentsMd"], "overrides");
 	const result: Overrides = {};
-	if (record.promptId !== undefined) {
-		result.promptId = record.promptId === null ? null : assertSlug(record.promptId, "overrides.promptId");
-	}
 	if (record.promptAppend !== undefined) {
 		result.promptAppend = record.promptAppend === null
 			? null
@@ -516,8 +515,8 @@ export function validateLayerSetInput(value: unknown, options?: { allowSession?:
 	assertKnownKeys(
 		record,
 		internal
-			? ["scope", "key", "planId", "overrides", "cwd", "snapshot", "derived", "frozenAt"]
-			: ["scope", "key", "planId", "overrides", "cwd"],
+			? ["scope", "key", "planId", "promptId", "overrides", "cwd", "snapshot", "derived", "frozenAt"]
+			: ["scope", "key", "planId", "promptId", "overrides", "cwd"],
 		"layer",
 	);
 	const scope = validateScope(record.scope);
@@ -532,6 +531,10 @@ export function validateLayerSetInput(value: unknown, options?: { allowSession?:
 			: assertText(record.cwd, "cwd", { max: 4096, min: 1 }));
 	if (record.planId === undefined) throw badRequest("layer.planId 必须显式提供（可为 null）");
 	const planId = record.planId === null ? null : assertSlug(record.planId, "layer.planId");
+	// 人设档案与能力方案一样直接绑定在层上；未提供按 null（不指定、跟随更宽层）处理。
+	const promptId = record.promptId === undefined || record.promptId === null
+		? null
+		: assertSlug(record.promptId, "layer.promptId");
 	// 快照与冻结只属于会话层，其他作用域携带一律忽略，避免把派生数据写进全局/工作区层。
 	const sessionOnly = scope === "session";
 	const snapshot = internal && sessionOnly && record.snapshot !== undefined
@@ -553,6 +556,7 @@ export function validateLayerSetInput(value: unknown, options?: { allowSession?:
 		scope,
 		key: normalized.key,
 		planId,
+		promptId,
 		...(cwd !== undefined ? { cwd } : {}),
 		overrides,
 		...(snapshot !== undefined ? { snapshot } : {}),

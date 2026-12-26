@@ -198,7 +198,6 @@ export interface Plan {
 	description: string;
 	/** 标签；旧版 Host 的方案可能没有该字段。 */
 	tags?: string[];
-	promptId: string | null;
 	skills: PlanSkills;
 	mcp: PlanMcp;
 	pluginTools: PlanPluginTools;
@@ -242,6 +241,8 @@ export interface ScopeLayer {
 	scope: ScopeKind;
 	key: string;
 	planId: string | null;
+	/** 本层绑定的人设档案；null/缺省＝不指定，跟随更宽层（全局层 null 即不追加）。 */
+	promptId?: string | null;
 	/** workspace 层记录的原始 cwd。 */
 	cwd?: string;
 	overrides: Overrides;
@@ -706,6 +707,8 @@ export interface PreparedSelection {
 	token: string;
 	cwd: string;
 	planId?: string | null;
+	/** 预选的人设档案；null/缺省＝不指定、跟随上层。 */
+	promptId?: string | null;
 	overrides?: Overrides;
 	createdAt?: string;
 }
@@ -794,7 +797,6 @@ export interface PlanSaveInput {
 	name: string;
 	description: string;
 	tags: string[];
-	promptId: string | null;
 	skills: PlanSkills;
 	mcp: PlanMcp;
 	pluginTools: PlanPluginTools;
@@ -805,6 +807,8 @@ export interface LayerSetInput {
 	scope: ScopeKind;
 	key?: string;
 	planId: string | null;
+	/** 本层绑定的人设档案；null＝不指定（跟随更宽层，全局层即不追加）。 */
+	promptId?: string | null;
 	overrides?: Overrides;
 	cwd?: string;
 }
@@ -813,5 +817,7 @@ export interface LayerSetInput {
 export interface SessionSetInput {
 	sessionId: string;
 	planId?: string | null;
+	/** 本会话独立选择的人设档案；null/省略＝不指定、跟随上层。 */
+	promptId?: string | null;
 	overrides?: Overrides;
 }

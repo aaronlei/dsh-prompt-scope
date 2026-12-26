@@ -114,7 +114,10 @@ export interface Plan {
 	description: string;
 	/** 标签，最多 10 个，每个 1..32；后加字段，旧数据缺失按空列表处理。 */
 	tags?: string[];
-	/** null = 不添加提示词。 */
+	/**
+	 * 旧数据兼容字段：仅用于读取旧文件与启动迁移，运行时不读取、界面不显示。
+	 * 新保存恒写 null；人设档案改由作用域层 `promptId` 绑定。
+	 */
 	promptId: string | null;
 	skills: SkillSelection;
 	mcp: McpSelection;
@@ -129,7 +132,6 @@ export interface Plan {
 
 /** 逐字段覆盖：undefined=不覆盖（继承能力方案/上一层），null=显式清空。 */
 export interface Overrides {
-	promptId?: string | null;
 	/** 临时追加文本，追加在最终提示词末尾。 */
 	promptAppend?: string | null;
 	skills?: {
@@ -185,6 +187,12 @@ export interface ScopeLayer {
 	key: string;
 	/** null = 该层显式不使用能力方案；未提供的字段向更宽层继承。 */
 	planId: string | null;
+	/**
+	 * 本层绑定的人设档案；null = 该层不指定，跟随更宽层（全局层 null 即不追加）。
+	 *
+	 * 旧层文件可能缺失该字段，由启动迁移按旧方案的 `promptId` 补齐；运行时把缺失视为 null。
+	 */
+	promptId?: string | null;
 	/** 仅 workspace 层记录原始 cwd。 */
 	cwd?: string;
 	overrides: Overrides;
@@ -215,6 +223,8 @@ export interface ScopeLayerInput {
 	/** global 可省略（固定 "global"）；workspace 可由 cwd 推导；session 必须显式提供。 */
 	key: string;
 	planId: string | null;
+	/** 本层绑定的人设档案；省略按 null（不指定）处理。 */
+	promptId?: string | null;
 	cwd?: string;
 	overrides?: Overrides;
 	/** 会话层专属：物化的完整生效配置；非 session 作用域忽略。 */

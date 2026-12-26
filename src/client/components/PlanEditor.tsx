@@ -1,15 +1,16 @@
 /**
  * 能力方案管理（设置页「能力方案」页签）。
  *
- * 一套能力方案 = 人设档案 + 技能名单 + MCP server/工具名单（需求 FR-4）。技能、真实
- * MCP server 与插件工具组各自二选一：`all` 全部启用（取消勾选即写入停用名单）或
+ * 一套能力方案 = 技能名单 + MCP server/工具名单（需求 FR-4）；人设档案改为直接
+ * 绑定在作用域层，不再属于能力方案。技能、真实 MCP server 与插件工具组各自二选一：
+ * `all` 全部启用（取消勾选即写入停用名单）或
  * `only` 只启用勾选项；MCP 另有工具勾选。保存只发 `plan.save`，不在本地拼装生效结果。
  *
  * @module dsh-prompt-scope/client/components/PlanEditor
  */
 import { useCallback, useMemo, useState } from "react";
 import type { ReactNode } from "react";
-import { catalog, plans, prompts } from "../api.ts";
+import { catalog, plans } from "../api.ts";
 import type {
 	McpServerInfo,
 	Plan,
@@ -18,7 +19,6 @@ import type {
 	PlanSaveInput,
 	PlanSkills,
 	PluginToolSourceInfo,
-	PromptProfile,
 	SelectionMode,
 	SkillRootInfo,
 	SkillSummary,
@@ -73,8 +73,6 @@ interface PlanDraft {
 	description: string;
 	/** 标签输入框原文（逗号/空白分隔），提交前用 `parseTags` 拆分。 */
 	tagsText: string;
-	/** 空串表示不绑定提示词（提交为 null）。 */
-	promptId: string;
 	skillMode: SkillMode;
 	/** 勾选态：`all` 模式下 false = 已排除；`only` 模式下 true = 在白名单内。 */
 	skillPicked: Record<string, boolean>;
@@ -99,7 +97,6 @@ interface PlanDraft {
 /** 能力方案加载结果。 */
 interface PlanData {
 	plans: Plan[];
-	prompts: PromptProfile[];
 	skills: SkillSummary[];
 	/** 技能来源表：分组排序与组说明都取这里（旧版 Host 缺省时为空）。 */
 	sources: SkillRootInfo[];
@@ -156,7 +153,6 @@ function emptyDraft(): PlanDraft {
 		name: "",
 		description: "",
 		tagsText: "",
-		promptId: "",
 		skillMode: "all",
 		skillPicked: {},
 		rawSkills: { mode: "all", enabled: [], disabled: [] },
@@ -177,7 +173,6 @@ function draftOf(plan: Plan, skills: SkillSummary[], servers: McpServerInfo[]): 
 		name: plan.name,
 		description: plan.description,
 		tagsText: tagsToText(plan.tags ?? []),
-		promptId: plan.promptId ?? "",
 		...skillDraftOf(plan, skills),
 		rawSkills: cloneSkills(plan.skills),
 		mcpMode: plan.mcp.mode,
@@ -217,7 +212,6 @@ function planInputBase(draft: PlanDraft, skills: PlanSkills): Omit<PlanSaveInput
 		name: draft.name.trim(),
 		description: draft.description,
 		tags: parseTags(draft.tagsText),
-		promptId: draft.promptId === "" ? null : draft.promptId,
 		skills,
 	};
 }
@@ -312,18 +306,15 @@ export function PlanEditor(props: { t: Translate }): ReactNode {
 	};
 
 	const load = useCallback(async (): Promise<PlanData> => {
-		const [planResult, promptResult, skillResult, mcpResult, pluginResult] = await Promise.all([
+		const [planResult, skillResult, mcpResult, pluginResult] = await Promise.all([
 			plans.list(),
-			prompts.list(),
 			catalog.skills(),
 			catalog.mcp(),
 			catalog.pluginTools(),
 		]);
 		if (!planResult.ok) throw new Error(failureText(planResult, t));
-		if (!promptResult.ok) throw new Error(failureText(promptResult, t));
 		return {
 			plans: planResult.items,
-			prompts: promptResult.items,
 			skills: skillResult.ok ? skillResult.items : [],
 			sources: skillResult.ok ? (skillResult.sources ?? []) : [],
 			servers: mcpResult.ok ? mcpResult.servers : [],
@@ -351,11 +342,6 @@ export function PlanEditor(props: { t: Translate }): ReactNode {
 		() => [...mcpServers, ...pluginGroups.flatMap((group) => group.groups.map((entry) => entry.server))],
 		[mcpServers, pluginGroups],
 	);
-	const promptNames = useMemo(() => {
-		const names = new Map<string, string>();
-		for (const prompt of data?.prompts ?? []) names.set(prompt.id, prompt.name);
-		return names;
-	}, [data?.prompts]);
 	/** 伪 server → 所属插件来源：判断停用的是不是 DSH 内建插件。 */
 	const pluginSourceOf = useMemo(() => {
 		const map = new Map<string, PluginSourceGroup>();
@@ -520,19 +506,9 @@ export function PlanEditor(props: { t: Translate }): ReactNode {
 				{draft === null ? null : (
 					<div className="dps-stack">
 						{actionError === undefined ? null : <ErrorNotice message={actionError} />}
-						<div className="dps-fieldRow">
-							<Field label={t("plan.name")}>
-								<TextInput value={draft.name} onChange={(name) => setDraft({ ...draft, name })} />
-							</Field>
-							<Field label={t("plan.prompt")}>
-								<Select value={draft.promptId} onChange={(promptId) => setDraft({ ...draft, promptId })}>
-									<option value="">{t("plan.promptNone")}</option>
-									{(data?.prompts ?? []).map((prompt) => (
-										<option key={prompt.id} value={prompt.id}>{prompt.name}</option>
-									))}
-								</Select>
-							</Field>
-						</div>
+						<Field label={t("plan.name")}>
+							<TextInput value={draft.name} onChange={(name) => setDraft({ ...draft, name })} />
+						</Field>
 						<Field label={t("plan.description")}>
 							<TextArea
 								value={draft.description}
@@ -715,7 +691,6 @@ export function PlanEditor(props: { t: Translate }): ReactNode {
 			<ul className="dps-list">
 				{filtered.map((plan) => {
 					const tags = plan.tags ?? [];
-					const promptName = plan.promptId === null ? t("plan.promptNone") : promptNames.get(plan.promptId) ?? plan.promptId;
 					const planSkillMode = plan.skills.mode ?? (plan.skills.enabled.length > 0 ? "only" : "all");
 					const skillCount = planSkillMode === "only"
 						? t("plan.skillModeOnly") + ": " + String(plan.skills.enabled.length)
@@ -739,7 +714,6 @@ export function PlanEditor(props: { t: Translate }): ReactNode {
 								</div>
 								{plan.description === "" ? null : <span className="dps-listDesc">{plan.description}</span>}
 								<span className="dps-listMeta">
-									<span>{t("plan.prompt")}: {promptName}</span>
 									<span>{t("plan.skills")}: {skillCount}</span>
 									<span>{t("plan.mcp")}: {mcpCount}</span>
 									<span>{t("updatedAt")} {formatTime(plan.updatedAt, t)}</span>

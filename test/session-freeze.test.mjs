@@ -298,7 +298,7 @@ test("非运行会话写层：必须带快照，不能留下「有层无快照�
 	]);
 	const runtime = fakeRuntime(store);
 
-	const layer = runtime.setSessionLayerOffline("offline-1", "plan-a", {}, "/tmp/freeze");
+	const layer = runtime.setSessionLayerOffline("offline-1", "plan-a", null, {}, "/tmp/freeze");
 
 	assert.ok(layer.snapshot !== undefined, "离线写层同样要物化快照，否则装配读不到、下次补绑还会按新上层重算");
 	assert.deepEqual(layer.snapshot.skills.enabled, ["skill-x"]);

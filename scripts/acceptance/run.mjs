@@ -925,7 +925,7 @@ async function checkRealAssembly(ctx) {
 	assert(String(result.childProfileText ?? "").includes("你是探针会话"), `子 agent 未继承父会话提示词：${truncate(String(result.childProfileText))}`);
 	assert(result.childVictim?.modelInvocable === false && result.childVictim?.userInvocable === false, `子 agent 未继承父会话的技能禁用：${result.victim}`);
 	assert(result.childLayer?.scope === "session" && result.childLayer?.key === result.childSession, "子 agent 必须有持久化的 session 层");
-	assert(result.childLayer?.overrides?.promptId === "probe-prompt", "子 agent 的 session 层应复制父层的 overrides");
+	assert(result.childLayer?.promptId === "probe-prompt", "子 agent 的 session 层应复制父层直接绑定的人设档案");
 
 	// 3) 技能 mask：A 禁用后不可调用，B 仍可调用。
 	assert(typeof result.victim === "string" && result.victim.length > 0, "未找到可用于 mask 验证的技能");
@@ -2377,9 +2377,8 @@ async function checkPromptCrud(ctx) {
 
 	const created = expectOk(await call("prompt.create", { name: "验收提示词", body: "# 验收\nhello", mode: "append", tags: ["qa"] }), "prompt.create");
 	const prompt = asRecord(created.item, "prompt.create item");
-	// 不回写 state.promptId：project-mcp 等先跑的检查已用夹具 prompt 建 planA，
-	// 这里再建一个同名提示词会得到不同 id（allocateId 去重），覆盖后 plan-crud 的
-	// 「plan.get 未保留 promptId」断言就会拿新 id 比对旧 plan 而误报。
+	// 不回写 state.promptId：project-mcp 等先跑的检查已用夹具 prompt，
+	// 这里再建一个同名提示词会得到不同 id（allocateId 去重）；该夹具用于层绑定的人设档案。
 	assert(typeof prompt.id === "string" && /^[a-z0-9][a-z0-9-]{0,63}$/u.test(prompt.id), `非法 prompt id：${String(prompt.id)}`);
 	assert(prompt.body === "# 验收\nhello", "prompt.create 未保存 body");
 
@@ -2428,7 +2427,6 @@ async function ensureFixtures(ctx) {
 	if (state.planA === undefined) {
 		const saved = expectOk(await call("plan.save", {
 			name: "验收能力方案 A",
-			promptId: state.promptId,
 			skills: { enabled: [], disabled: ["qa-disabled-skill"] },
 			mcp: { mode: "all", servers: [], disabled: [], disabledTools: {} },
 		}), "plan.save(夹具 A)");
@@ -2437,7 +2435,6 @@ async function ensureFixtures(ctx) {
 	if (state.planB === undefined) {
 		const saved = expectOk(await call("plan.save", {
 			name: "验收能力方案 B",
-			promptId: null,
 			skills: { enabled: [], disabled: [] },
 			mcp: { mode: "all", servers: [], disabled: [], disabledTools: {} },
 		}), "plan.save(夹具 B)");
@@ -2461,7 +2458,7 @@ async function checkPlanCrud(ctx) {
 	for (const id of [state.planA.id, state.planB.id]) assert(ids.includes(id), `plan.list 缺少 ${id}`);
 
 	const fetched = expectOk(await call("plan.get", { id: state.planA.id }), "plan.get");
-	assert(fetched.item?.promptId === state.promptId, "plan.get 未保留 promptId");
+	assert(fetched.item?.promptId === null, "能力方案不再持有人设档案（旧 promptId 只读兼容并写 null）");
 
 	const copied = expectOk(await call("plan.duplicate", { id: state.planA.id }), "plan.duplicate");
 	const copy = asRecord(copied.item, "plan.duplicate item");
@@ -2472,7 +2469,6 @@ async function checkPlanCrud(ctx) {
 		name: copy.name,
 		description: "带标签的副本",
 		tags: ["qa", "验收"],
-		promptId: copy.promptId,
 		skills: { enabled: copy.skills.enabled, disabled: copy.skills.disabled },
 		mcp: copy.mcp,
 		pluginTools: copy.pluginTools,
@@ -2947,7 +2943,7 @@ async function checkLayerPreview(ctx) {
 	try {
 		// 1) 已保存的全局层：按本层配置预演。
 		expectOk(
-			await call("layer.set", { scope: "global", key: "global", planId: null, overrides: { promptId: state.promptId } }),
+			await call("layer.set", { scope: "global", key: "global", planId: null, promptId: state.promptId }),
 			"layer.set(global 预演)",
 		);
 		const globalPreview = expectOk(await call("preview.prompt", { scope: "global" }), "preview.prompt(global)");
@@ -3026,11 +3022,15 @@ async function checkPendingSelection(ctx) {
 	requireHost(ctx);
 	await ensureFixtures(ctx);
 	const call = callOp(state);
-	const prepared = expectOk(await call("session.prepare", { cwd: PROJECT_ROOT, planId: state.planA.id }), "session.prepare");
+	const prepared = expectOk(
+		await call("session.prepare", { cwd: PROJECT_ROOT, planId: state.planA.id, promptId: state.promptId }),
+		"session.prepare",
+	);
 	const item = asRecord(prepared.item, "session.prepare item");
 	assert(typeof item.token === "string" && item.token.length > 0, "session.prepare 必须返回 token");
 	assert(item.cwd === PROJECT_ROOT, "session.prepare 未回显 cwd");
 	assert(item.planId === state.planA.id, "session.prepare 未回显 planId");
+	assert(item.promptId === state.promptId, "session.prepare 未回显 promptId（人设档案独立预选）");
 	const pending = expectOk(await call("session.pending", {}), "session.pending");
 	assert(Array.isArray(pending.items), "session.pending.items 必须是数组");
 	assert(pending.items.some((entry) => entry.token === item.token), "session.pending 缺少刚准备的记录");

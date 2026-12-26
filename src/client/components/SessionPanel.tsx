@@ -16,7 +16,7 @@ import type { ReactNode } from "react";
 import { catalog, plans, projectMcp as projectMcpApi, prompts, sessions } from "../api.ts";
 import { modeLabelKey } from "../modes.ts";
 import type { McpServerInfo, McpToolInfo, ProjectMcpDiscovery, Translate } from "../types.ts";
-import { draftOf, inheritedPlanOf, isDraftDirty, isProjectMcpDirty, overridesOf, previewDraft, sessionLayerOf, withProjectMcp, type PanelData, type PanelDraft } from "../session-draft.ts";
+import { draftOf, inheritedPlanOf, inheritedPromptOf, isDraftDirty, isProjectMcpDirty, overridesOf, previewDraft, sessionLayerOf, withProjectMcp, type PanelData, type PanelDraft } from "../session-draft.ts";
 import {
 	groupInstructionFiles,
 	selectableInstructionFiles,
@@ -306,8 +306,19 @@ function SessionPanelBody(props: { t: Translate; sessionId: string; onClose: () 
 			scope: inheritedPlan.scope === "workspace" ? t("scope.workspace") : t("scope.global"),
 			plan: inheritedPlanName,
 		});
+	/** 会话未独立指定人设档案时实际继承的来源（工作区优先于全局）。 */
+	const inheritedPrompt = data === undefined ? undefined : inheritedPromptOf(data);
+	const inheritedPromptName = inheritedPrompt === undefined
+		? undefined
+		: data?.prompts.find((prompt) => prompt.id === inheritedPrompt.promptId)?.name ?? inheritedPrompt.promptId;
+	const inheritedPromptSourceName = inheritedPrompt === undefined || inheritedPromptName === undefined
+		? undefined
+		: t("session.profileInheritedName", {
+			scope: inheritedPrompt.scope === "workspace" ? t("scope.workspace") : t("scope.global"),
+			name: inheritedPromptName,
+		});
 	const profileName = data?.state.effective?.promptId === undefined || data.state.effective.promptId === null
-		? t("plan.promptNone")
+		? t("scope.promptNone")
 		: data.prompts.find((prompt) => prompt.id === data.state.effective?.promptId)?.name ?? data.state.effective.promptId;
 	const sourcePlanName = sessionLayer !== null && sessionLayer.planId !== null
 		? data?.plans.find((plan) => plan.id === sessionLayer.planId)?.name ?? sessionLayer.planId
@@ -316,6 +327,8 @@ function SessionPanelBody(props: { t: Translate; sessionId: string; onClose: () 
 	const savedPlanId = sessionLayer?.planId ?? "";
 	/** 方案已切换但还没点「保存并应用」（含切回继承）。 */
 	const planSwitching = draft !== undefined && draft.planId !== savedPlanId;
+	/** 人设档案独立于能力方案：继承方案时改了人设档案也要允许保存。 */
+	const promptSwitching = draft !== undefined && draft.promptId !== (sessionLayer?.promptId ?? "");
 
 	/**
 	 * 尚未保存的方案对应的项目视图（只读，不写层）。
@@ -355,13 +368,6 @@ function SessionPanelBody(props: { t: Translate; sessionId: string; onClose: () 
 		? t("session.inheritedLockedHint", { source: inheritedSourceName ?? "" })
 		: undefined;
 	const configLocked = frozen || inheritedLocked;
-	/** 预览目标方案绑定的人设档案名（方案未绑定档案时为 undefined）。 */
-	const previewPlan = draft === undefined || draft.planId === ""
-		? undefined
-		: data?.plans.find((plan) => plan.id === draft.planId);
-	const previewProfileName = previewPlan?.promptId === undefined || previewPlan.promptId === null
-		? undefined
-		: data?.prompts.find((prompt) => prompt.id === previewPlan.promptId)?.name ?? previewPlan.promptId;
 	// 技能按来源分组：组头可一键全选/取消，会话面板不展示组说明。
 	const skillGroups = groupSkills(data?.skills ?? [], data?.sources ?? [], t);
 	/** `only` 模式下当前勾选的技能数：用于提示「空名单=全部停用」。 */
@@ -487,6 +493,7 @@ function SessionPanelBody(props: { t: Translate; sessionId: string; onClose: () 
 			sessions.set({
 				sessionId,
 				...(draft.planId === "" ? {} : { planId: draft.planId }),
+				...(draft.promptId === "" ? {} : { promptId: draft.promptId }),
 				...(overrides === undefined ? {} : { overrides }),
 			}),
 			(failure) => setActionError(failureText(failure, t)),
@@ -534,6 +541,7 @@ function SessionPanelBody(props: { t: Translate; sessionId: string; onClose: () 
 			sessions.prepare({
 				cwd,
 				...(draft.planId === "" ? {} : { planId: draft.planId }),
+				...(draft.promptId === "" ? {} : { promptId: draft.promptId }),
 			}),
 			(failure) => setActionError(failureText(failure, t)),
 		);
@@ -650,6 +658,24 @@ function SessionPanelBody(props: { t: Translate; sessionId: string; onClose: () 
 
 							<div className="dps-panelSection">
 								<h3 className="dps-panelSectionTitle">
+									<span><span className="dps-sectionIcon"><Icon name="prompt" size={14} /></span>{t("session.profile")}</span>
+								</h3>
+								<Select
+									value={draft.promptId}
+									disabled={frozen}
+									title={frozen ? t("session.frozenHint") : undefined}
+									onChange={(promptId) => setDraft({ ...draft, promptId })}
+								>
+									<option value="">{inheritedPromptSourceName ?? t("session.promptProfileDefault")}</option>
+									{data.prompts.map((prompt) => (
+										<option key={prompt.id} value={prompt.id}>{prompt.name}</option>
+									))}
+								</Select>
+								<div className="dps-hint">{t("session.promptProfileHint")}</div>
+							</div>
+
+							<div className="dps-panelSection">
+								<h3 className="dps-panelSectionTitle">
 									<span><span className="dps-sectionIcon"><Icon name="plan" size={14} /></span>{t("session.plan")}</span>
 								</h3>
 								<Select
@@ -673,9 +699,6 @@ function SessionPanelBody(props: { t: Translate; sessionId: string; onClose: () 
 								{draft.planId === savedPlanId ? null : (
 									<div className="dps-hint">
 										{t("session.planPreviewHint")}
-										{previewProfileName === undefined
-											? null
-											: ` ${t("session.planPreviewProfile", { name: previewProfileName })}`}
 									</div>
 								)}
 								{sessionLayer === null ? <div className="dps-hint">{t("session.noLayerHint")}</div> : null}
@@ -1097,9 +1120,9 @@ function SessionPanelBody(props: { t: Translate; sessionId: string; onClose: () 
 						<Button
 							variant="primary"
 							// 继承态下字段只读，但「切回继承」本身是可保存的方案切换（此时必 dirty）：
-							// 只在「继承态、没在切换方案、也没改项目 MCP 开关」时禁用。
-							disabled={saving || locked || frozen || draft === undefined || (inheritedLocked && !planSwitching && !projectMcpDirty)}
-							title={frozen ? t("session.frozenHint") : inheritedLocked && !planSwitching && !projectMcpDirty ? inheritedLockedHint : undefined}
+							// 只在「继承态、没在切换方案、没改人设档案、也没改项目 MCP 开关」时禁用。
+							disabled={saving || locked || frozen || draft === undefined || (inheritedLocked && !planSwitching && !promptSwitching && !projectMcpDirty)}
+							title={frozen ? t("session.frozenHint") : inheritedLocked && !planSwitching && !promptSwitching && !projectMcpDirty ? inheritedLockedHint : undefined}
 							onClick={() => void saveDraft()}
 						>
 							{saving ? t("saving") : t("session.apply")}
@@ -1121,6 +1144,7 @@ function SessionPanelBody(props: { t: Translate; sessionId: string; onClose: () 
 					// 没有未保存改动时按真实装配预览（不传草稿）：冻结会话的配置只能读快照，
 					// 传空草稿会把「继承自工作区/全局层」的方案算成空配置。
 					planId={dirty ? draft?.planId : undefined}
+					draftPromptId={dirty && draft !== undefined ? (draft.promptId === "" ? null : draft.promptId) : undefined}
 					overrides={dirty && data !== undefined && draft !== undefined ? overridesOf(data, draft) as Record<string, unknown> : undefined}
 					projectMcp={dirty ? draftProjectMcp : undefined}
 				/>

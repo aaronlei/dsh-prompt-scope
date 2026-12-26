@@ -10,11 +10,12 @@
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
-import { layers, overview, plans, sessions as sessionOps } from "../api.ts";
+import { layers, overview, plans, prompts, sessions as sessionOps } from "../api.ts";
 import type {
 	AgentSession,
 	Overrides,
 	Plan,
+	PromptProfile,
 	ScopeKind,
 	ScopeLayer,
 	SessionsService,
@@ -217,6 +218,7 @@ function draftOfLayer(layer: ScopeLayer): LayerDraft {
 		key: layer.key,
 		cwd: layer.cwd ?? "",
 		planId: layer.planId ?? "",
+		promptId: layer.promptId ?? "",
 		overrides,
 	};
 }
@@ -228,6 +230,7 @@ function emptyDraft(scope: "global" | "workspace"): LayerDraft {
 		key: scope === "global" ? "global" : "",
 		cwd: "",
 		planId: "",
+		promptId: "",
 		overrides: {},
 	};
 }
@@ -256,10 +259,11 @@ export function ScopeManager(props: {
 	const [page, setPage] = useState(1);
 	const [pageSize, setPageSize] = useState(10);
 
-	const load = useCallback(async (): Promise<{ layers: ScopeLayer[]; agents: AgentSession[]; plans: Plan[]; reconcile?: "ok" | "unknown" }> => {
-		const [overviewResult, planResult] = await Promise.all([overview(), plans.list()]);
+	const load = useCallback(async (): Promise<{ layers: ScopeLayer[]; agents: AgentSession[]; plans: Plan[]; prompts: PromptProfile[]; reconcile?: "ok" | "unknown" }> => {
+		const [overviewResult, planResult, promptResult] = await Promise.all([overview(), plans.list(), prompts.list()]);
 		if (!overviewResult.ok) throw new Error(failureText(overviewResult, t));
 		if (!planResult.ok) throw new Error(failureText(planResult, t));
+		if (!promptResult.ok) throw new Error(failureText(promptResult, t));
 		const sorted = [...overviewResult.layers].sort((left, right) => {
 			const byScope = SCOPE_ORDER.indexOf(left.scope) - SCOPE_ORDER.indexOf(right.scope);
 			return byScope !== 0 ? byScope : right.updatedAt.localeCompare(left.updatedAt);
@@ -268,6 +272,7 @@ export function ScopeManager(props: {
 			layers: sorted,
 			agents: overviewResult.agents,
 			plans: planResult.items,
+			prompts: promptResult.items,
 			...(overviewResult.reconcile !== undefined ? { reconcile: overviewResult.reconcile } : {}),
 		};
 	}, [t]);
@@ -279,6 +284,11 @@ export function ScopeManager(props: {
 		for (const plan of data?.plans ?? []) names.set(plan.id, plan.name);
 		return names;
 	}, [data?.plans]);
+	const promptNames = useMemo(() => {
+		const names = new Map<string, string>();
+		for (const prompt of data?.prompts ?? []) names.set(prompt.id, prompt.name);
+		return names;
+	}, [data?.prompts]);
 	const knownCwds = useMemo(() => {
 		const cwds = new Set<string>();
 		for (const agent of data?.agents ?? []) if (agent.cwd !== undefined) cwds.add(agent.cwd);
@@ -361,6 +371,28 @@ export function ScopeManager(props: {
 		return t("scope.planSnapshotNone");
 	}, [globalLayer, planNames, t, workspaceLayerByPath]);
 
+	/** 会话层未指定人设档案时的继承来源（与能力方案同一继承规则）。 */
+	const inheritedPromptLabel = useCallback((session: ScopeLayer): string | undefined => {
+		if (session.promptId !== null && session.promptId !== undefined) return undefined;
+		if (session.snapshot === undefined) return undefined;
+		const path = normalizeDirectory(session.cwd);
+		const workspacePromptId = path === undefined ? null : workspaceLayerByPath.get(path)?.promptId ?? null;
+		if (workspacePromptId !== null) {
+			return t("scope.promptInherited", {
+				scope: t(SCOPE_LABEL_KEY.workspace),
+				prompt: promptNames.get(workspacePromptId) ?? workspacePromptId,
+			});
+		}
+		const globalPromptId = globalLayer?.promptId ?? null;
+		if (globalPromptId !== null) {
+			return t("scope.promptInherited", {
+				scope: t(SCOPE_LABEL_KEY.global),
+				prompt: promptNames.get(globalPromptId) ?? globalPromptId,
+			});
+		}
+		return t("scope.promptNone");
+	}, [globalLayer, promptNames, t, workspaceLayerByPath]);
+
 	/** 修改草稿字段。 */
 	const patchDraft = (patch: Partial<LayerDraft>): void => {
 		setDraft((current) => (current === null ? current : { ...current, ...patch }));
@@ -394,6 +426,7 @@ export function ScopeManager(props: {
 			scope: draft.scope,
 			...(key === "" ? {} : { key }),
 			planId: draft.planId === "" ? null : draft.planId,
+			promptId: draft.promptId === "" ? null : draft.promptId,
 			...(Object.keys(overrides).length === 0 ? {} : { overrides }),
 			...(draft.scope === "workspace" && cwd !== "" ? { cwd } : {}),
 		};
@@ -556,6 +589,7 @@ export function ScopeManager(props: {
 							t={t}
 							draft={draft}
 							plans={data?.plans ?? []}
+							prompts={data?.prompts ?? []}
 							sessionLayers={data?.layers ?? []}
 							knownCwds={knownCwds}
 							locked={locked}
@@ -659,6 +693,20 @@ export function ScopeManager(props: {
 										const planLabel = inheritedPlan ?? (layer === undefined || layer.planId === null
 											? t("scope.planNone")
 											: planNames.get(layer.planId) ?? layer.planId);
+										const promptLabel = layer === undefined
+											? t("scope.promptNone")
+											: layer.promptId !== null && layer.promptId !== undefined
+												? promptNames.get(layer.promptId) ?? layer.promptId
+												: scope === "session"
+													? inheritedPromptLabel(layer) ?? t("scope.promptNone")
+													: scope === "workspace"
+														? globalLayer?.promptId !== null && globalLayer?.promptId !== undefined
+															? t("scope.promptInherited", {
+																scope: t(SCOPE_LABEL_KEY.global),
+																prompt: promptNames.get(globalLayer.promptId) ?? globalLayer.promptId,
+															})
+															: t("scope.promptFollow")
+														: t("scope.promptNone");
 										const bound = scope === "session" && boundSessionIds.has(key);
 										// 只有持续未接管才告警：瞬时窗口是宿主串行派发的正常时序。
 										const liveOnly = scope === "session" && !bound && liveOnlySessionIds.has(key);
@@ -733,6 +781,9 @@ export function ScopeManager(props: {
 													<span className={layer === undefined || (layer.planId === null && inheritedPlan === undefined) ? "dps-scopePlan dps-scopePlanNone" : "dps-scopePlan"}>
 														{planLabel}
 													</span>
+													<span className="dps-scopePlan">
+														{t("scope.prompt")}: {promptLabel}
+													</span>
 													<span className="dps-scopeTime" title={scope === "session" ? t("scope.configUpdatedAtHint") : undefined}>
 														{layer === undefined
 															? t("scope.notSaved")
@@ -797,6 +848,9 @@ export function ScopeManager(props: {
 								const planLabel = inherited ?? (layer.planId === null
 									? t("scope.planNone")
 									: planNames.get(layer.planId) ?? layer.planId);
+								const promptLabel = layer.promptId !== null && layer.promptId !== undefined
+									? promptNames.get(layer.promptId) ?? layer.promptId
+									: inheritedPromptLabel(layer) ?? t("scope.promptNone");
 								return (
 									<article
 										className="dps-scopeRow dps-scopeRowOrphan"
@@ -829,6 +883,9 @@ export function ScopeManager(props: {
 											)}
 											<span className={inherited === undefined && layer.planId === null ? "dps-scopePlan dps-scopePlanNone" : "dps-scopePlan"}>
 												{planLabel}
+											</span>
+											<span className="dps-scopePlan">
+												{t("scope.prompt")}: {promptLabel}
 											</span>
 											<span className="dps-scopeTime" title={t("scope.configUpdatedAtHint")}>
 												{t("scope.configUpdatedAt", { time: formatTime(layer.updatedAt, t) })}

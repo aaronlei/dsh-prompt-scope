@@ -163,6 +163,8 @@ export function previewPrompt(args: {
 	append?: string;
 	/** 保存后才会生效的能力方案；空串表示不绑定。 */
 	planId?: string;
+	/** 保存后才会生效的人设档案；null 表示跟随上层（会话层不指定）。 */
+	draftPromptId?: string | null;
 	/** 保存后才会提交的会话覆盖项。 */
 	overrides?: Record<string, unknown>;
 	/**
@@ -182,6 +184,7 @@ export function previewPrompt(args: {
 	if (args.promptId !== undefined) payload.promptId = args.promptId;
 	if (args.append !== undefined) payload.append = args.append;
 	if (args.planId !== undefined) payload.planId = args.planId;
+	if (args.draftPromptId !== undefined) payload.draftPromptId = args.draftPromptId;
 	if (args.scope !== undefined) payload.scope = args.scope;
 	if (args.key !== undefined && args.key !== "") payload.key = args.key;
 	if (args.cwd !== undefined) payload.cwd = args.cwd;
@@ -258,8 +261,8 @@ export const sessions = {
 	agents(): Promise<ApiResult<{ items: AgentSession[] }>> {
 		return postOp("session.agents", {});
 	},
-	/** 对话开始前的能力方案选择：绑定到 cwd，Host 在对应 agent 创建时消费一次。 */
-	prepare(input: { cwd: string; planId?: string | null; overrides?: SessionSetInput["overrides"] }): Promise<ApiResult<{ item: PreparedSelection }>> {
+	/** 对话开始前的选择（能力方案与人设档案）：绑定到 cwd，Host 在对应 agent 创建时消费一次。 */
+	prepare(input: { cwd: string; planId?: string | null; promptId?: string | null; overrides?: SessionSetInput["overrides"] }): Promise<ApiResult<{ item: PreparedSelection }>> {
 		return postOp("session.prepare", { ...input });
 	},
 	/** 列出尚未被消费的会话前选择。 */

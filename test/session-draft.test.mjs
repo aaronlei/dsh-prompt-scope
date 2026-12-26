@@ -7,7 +7,7 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { draftOf, inheritedPlanOf, isDraftDirty, isProjectMcpDirty, overridesOf, previewDraft, withProjectMcp } from "../src/client/session-draft.ts";
+import { draftOf, inheritedPlanOf, inheritedPromptOf, isDraftDirty, isProjectMcpDirty, overridesOf, previewDraft, withProjectMcp } from "../src/client/session-draft.ts";
 
 /** 构造生效配置。 */
 function effective(overrides = {}) {
@@ -710,4 +710,42 @@ test("项目 MCP：没有项目文件时草稿为空，保存不写 projectMcp",
 		dirty: { ...draft.dirty, projectMcp: true },
 	};
 	assert.equal(overridesOf(data, toggled), undefined, "没有文件绑定就不能凭空写状态");
+});
+
+test("人设档案：会话未指定时按工作区 → 全局解析继承来源", () => {
+	const state = {
+		active: true,
+		layers: {
+			session: { ...layer({}), promptId: null },
+			workspace: { scope: "workspace", key: "h", planId: null, promptId: "prompt-w", overrides: {}, updatedAt: "" },
+			global: { scope: "global", key: "global", planId: null, promptId: "prompt-g", overrides: {}, updatedAt: "" },
+		},
+		effective: effective({ promptId: "prompt-w" }),
+	};
+	const data = panelData({ state });
+	const draft = draftOf(data, "");
+	assert.equal(draft.promptId, "", "会话层未显式指定时草稿留空");
+	assert.deepEqual(inheritedPromptOf(data), { scope: "workspace", promptId: "prompt-w" });
+	assert.equal(isDraftDirty(draft, data), false);
+
+	draft.promptId = "prompt-x";
+	assert.equal(isDraftDirty(draft, data), true, "会话独立选择人设档案应算未保存改动");
+});
+
+test("人设档案：会话显式选择时草稿记录，切换方案不重置选择", () => {
+	const state = {
+		active: true,
+		layers: {
+			session: { ...layer({}, "p1"), promptId: "prompt-s" },
+			global: { scope: "global", key: "global", planId: null, promptId: "prompt-g", overrides: {}, updatedAt: "" },
+		},
+		effective: effective({ promptId: "prompt-s" }),
+	};
+	const data = panelData({ state, plans: [plan("p1"), plan("p2")] });
+	const draft = draftOf(data, "");
+	assert.equal(draft.promptId, "prompt-s");
+	assert.equal(draft.planId, "p1");
+	const switched = previewDraft(data, draft, "p2");
+	assert.equal(switched.planId, "p2");
+	assert.equal(switched.promptId, "prompt-s", "切换能力方案保留会话自己选的人设档案");
 });

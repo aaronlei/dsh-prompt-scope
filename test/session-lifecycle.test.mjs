@@ -23,7 +23,7 @@ function fakeLogger(warnings) {
 }
 
 /** 内存版 store：只实现生命周期路径用到的接口。 */
-function fakeStore(initial) {
+function fakeStore(initial, plans = { "plan-a": PLAN_A }) {
 	const layers = new Map();
 	for (const layer of initial) layers.set(`${layer.scope}:${layer.key}`, { ...layer });
 	return {
@@ -38,12 +38,15 @@ function fakeStore(initial) {
 				scope: input.scope,
 				key: input.key,
 				planId: input.planId,
+				promptId: input.promptId ?? null,
 				...(input.cwd !== undefined ? { cwd: input.cwd } : {}),
 				overrides: input.overrides ?? {},
 				...(input.snapshot !== undefined ? { snapshot: input.snapshot } : {}),
 				...(input.derived !== undefined ? { derived: input.derived } : {}),
 				...(input.frozenAt !== undefined ? { frozenAt: input.frozenAt } : {}),
-				updatedAt: "2026-01-01T00:00:00.000Z",
+				updatedAt: options?.preserveUpdatedAt === true && previous?.updatedAt !== undefined
+					? previous.updatedAt
+					: "2026-01-01T00:00:00.000Z",
 			};
 			// 与真实 store 一致：冻结不可逆。
 			if (layer.frozenAt === undefined && previous?.frozenAt !== undefined) layer.frozenAt = previous.frozenAt;
@@ -51,7 +54,7 @@ function fakeStore(initial) {
 			return { ...layer };
 		},
 		listLayers: () => [...layers.values()].map((layer) => ({ ...layer })),
-		getPlan: (id) => (id === "plan-a" ? PLAN_A : undefined),
+		getPlan: (id) => plans[id],
 	};
 }
 
@@ -59,7 +62,8 @@ const PLAN_A = {
 	id: "plan-a",
 	name: "方案 A",
 	description: "",
-	promptId: "prompt-a",
+	// 人设档案已不再随能力方案保存；旧字段不再参与运行时合并。
+	promptId: null,
 	skills: { enabled: ["skill-x"], disabled: [] },
 	mcp: { mode: "only", servers: ["server-a"], disabled: ["dw"], disabledTools: {} },
 	pluginTools: { mode: "all", groups: [], disabled: [], disabledTools: {} },
@@ -95,7 +99,7 @@ function fakeRuntime(store, warnings = []) {
 	};
 	for (const name of [
 		"sessionLayerOf", "readLayer", "snapshotOf", "materialize", "refreshSnapshot", "mergedFor", "mergeLayers",
-		"ensureSessionLayer", "isFrozen", "freeze", "migrateSessionLayers", "mergedForLayer",
+		"ensureSessionLayer", "isFrozen", "freeze", "migrateLegacyPromptBindings", "migrateSessionLayers", "mergedForLayer",
 		"effectiveWith", "setSessionLayerOffline", "freezeIfStarted", "hasUserMessage",
 		"sessionArchiveIndex", "archiveHasUserMessage", "withDraftConfig", "setSessionLayer",
 		"inheritSessionLayer", "isInheritedSession", "forkParentOf",
@@ -113,7 +117,7 @@ function openedBeforePlan() {
 }
 
 test("合并：planId 为 null 的层不阻断上层方案", () => {
-	const global = { scope: "global", key: "global", planId: "plan-a", overrides: {}, updatedAt: "" };
+	const global = { scope: "global", key: "global", planId: "plan-a", promptId: "prompt-a", overrides: {}, updatedAt: "" };
 	const workspace = { scope: "workspace", key: "hash", planId: null, overrides: {}, updatedAt: "" };
 	const session = { scope: "session", key: "session-1", planId: null, overrides: {}, updatedAt: "" };
 	const config = mergeEffective({
@@ -122,7 +126,7 @@ test("合并：planId 为 null 的层不阻断上层方案", () => {
 		session,
 		getPlan: (id) => (id === "plan-a" ? PLAN_A : undefined),
 	});
-	assert.equal(config.promptId, "prompt-a", "会话层/工作区层未绑定时应继承全局方案");
+	assert.equal(config.promptId, "prompt-a", "会话层/工作区层未指定时继承全局层的人设档案");
 	assert.deepEqual(config.skills.enabled, ["skill-x"]);
 	assert.equal(config.sources.planId, "plan-a", "来源方案应指向实际生效的全局层");
 });
@@ -137,7 +141,7 @@ test("未冻结：打开会话后配置的全局方案立即生效", () => {
 	assert.deepEqual(before.mcp.servers, []);
 
 	// 之后才给全局层绑定方案：未冻结的会话必须跟随。
-	store.setLayer({ scope: "global", key: "global", planId: "plan-a", overrides: {} });
+	store.setLayer({ scope: "global", key: "global", planId: "plan-a", promptId: "prompt-a", overrides: {} });
 	const after = runtime.effectiveWith(AGENT).config;
 	assert.equal(after.promptId, "prompt-a", "未冻结的会话不能沿用建档时的空快照");
 	assert.deepEqual(after.mcp.disabled, ["dw"], "MCP 停用名单必须来自继承的方案");
@@ -145,13 +149,13 @@ test("未冻结：打开会话后配置的全局方案立即生效", () => {
 
 test("未冻结：上层方案改动继续穿透，直到冻结为止", () => {
 	const store = fakeStore([
-		{ scope: "global", key: "global", planId: "plan-a", overrides: {}, updatedAt: "" },
+		{ scope: "global", key: "global", planId: "plan-a", promptId: "prompt-a", overrides: {}, updatedAt: "" },
 		{ scope: "session", key: "session-1", planId: null, cwd: CWD, overrides: {}, snapshot: EMPTY_SNAPSHOT, updatedAt: "" },
 	]);
 	const runtime = fakeRuntime(store);
 	assert.equal(runtime.effectiveWith(AGENT).config.promptId, "prompt-a");
 
-	store.setLayer({ scope: "global", key: "global", planId: null, overrides: {} });
+	store.setLayer({ scope: "global", key: "global", planId: null, promptId: null, overrides: {} });
 	assert.equal(runtime.effectiveWith(AGENT).config.promptId, null, "未冻结时应跟随上层变化");
 });
 
@@ -159,7 +163,7 @@ test("冻结：用当前实时合并结果物化快照，而不是建档时的�
 	const store = openedBeforePlan();
 	const runtime = fakeRuntime(store);
 	// 会话打开后、发第一条消息前，用户才给全局层配方案。
-	store.setLayer({ scope: "global", key: "global", planId: "plan-a", overrides: {} });
+	store.setLayer({ scope: "global", key: "global", planId: "plan-a", promptId: "prompt-a", overrides: {} });
 
 	assert.equal(runtime.freeze(AGENT), true);
 
@@ -172,13 +176,13 @@ test("冻结：用当前实时合并结果物化快照，而不是建档时的�
 
 test("冻结后：上层方案变化不再穿透", () => {
 	const store = fakeStore([
-		{ scope: "global", key: "global", planId: "plan-a", overrides: {}, updatedAt: "" },
+		{ scope: "global", key: "global", planId: "plan-a", promptId: "prompt-a", overrides: {}, updatedAt: "" },
 		{ scope: "session", key: "session-1", planId: null, cwd: CWD, overrides: {}, snapshot: EMPTY_SNAPSHOT, updatedAt: "" },
 	]);
 	const runtime = fakeRuntime(store);
 	runtime.freeze(AGENT);
 
-	store.setLayer({ scope: "global", key: "global", planId: null, overrides: {} });
+	store.setLayer({ scope: "global", key: "global", planId: null, promptId: null, overrides: {} });
 	const config = runtime.effectiveWith(AGENT).config;
 	assert.equal(config.promptId, "prompt-a", "冻结后配置已定型，上层改动不得穿透");
 	assert.deepEqual(config.mcp.disabled, ["dw"]);
@@ -186,50 +190,120 @@ test("冻结后：上层方案变化不再穿透", () => {
 
 test("保存：未冻结会话写层时按实时合并物化快照", () => {
 	const store = fakeStore([
-		{ scope: "global", key: "global", planId: "plan-a", overrides: {}, updatedAt: "" },
+		{ scope: "global", key: "global", planId: "plan-a", promptId: "prompt-a", overrides: {}, updatedAt: "" },
 		{ scope: "session", key: "session-1", planId: null, cwd: CWD, overrides: {}, snapshot: EMPTY_SNAPSHOT, updatedAt: "" },
 	]);
 	const runtime = fakeRuntime(store);
 
-	const layer = runtime.setSessionLayer(AGENT, null, {});
+	const layer = runtime.setSessionLayer(AGENT, null, null, {});
 	assert.equal(layer.snapshot.promptId, "prompt-a", "保存不能把继承来的方案写没");
 	assert.deepEqual(layer.snapshot.mcp.disabled, ["dw"]);
 });
 
 test("保存：未运行会话写层同样按实时合并物化快照", () => {
 	const store = fakeStore([
-		{ scope: "global", key: "global", planId: "plan-a", overrides: {}, updatedAt: "" },
+		{ scope: "global", key: "global", planId: "plan-a", promptId: "prompt-a", overrides: {}, updatedAt: "" },
 		{ scope: "session", key: "session-1", planId: null, cwd: CWD, overrides: {}, snapshot: EMPTY_SNAPSHOT, updatedAt: "" },
 	]);
 	const runtime = fakeRuntime(store);
 
-	const layer = runtime.setSessionLayerOffline("session-1", null, {}, CWD);
+	const layer = runtime.setSessionLayerOffline("session-1", null, null, {}, CWD);
 	assert.equal(layer.snapshot.promptId, "prompt-a");
 	assert.deepEqual(layer.snapshot.mcp.disabled, ["dw"]);
 });
 
 test("预览：未冻结时草稿为空也继承上层方案", async () => {
 	const store = fakeStore([
-		{ scope: "global", key: "global", planId: "plan-a", overrides: {}, updatedAt: "" },
+		{ scope: "global", key: "global", planId: "plan-a", promptId: "prompt-a", overrides: {}, updatedAt: "" },
 		{ scope: "session", key: "session-1", planId: null, cwd: CWD, overrides: {}, snapshot: EMPTY_SNAPSHOT, updatedAt: "" },
 	]);
 	const runtime = fakeRuntime(store);
 
-	const seen = await runtime.withDraftConfig(AGENT, "", undefined, async () => runtime.effectiveWith(AGENT).config);
+	const seen = await runtime.withDraftConfig(AGENT, "", undefined, undefined, async () => runtime.effectiveWith(AGENT).config);
 	assert.equal(seen.promptId, "prompt-a", "预览不能把继承来的提示词档案算丢");
 	assert.deepEqual(seen.mcp.disabled, ["dw"], "预览不能把继承来的 MCP 停用名单算丢");
 });
 
+test("会话可独立选择人设档案：不随能力方案切换，保存后写入会话层", () => {
+	const store = fakeStore([
+		{ scope: "global", key: "global", planId: "plan-a", promptId: "prompt-a", overrides: {}, updatedAt: "" },
+		{ scope: "session", key: "session-1", planId: null, cwd: CWD, overrides: {}, snapshot: EMPTY_SNAPSHOT, updatedAt: "" },
+	]);
+	const runtime = fakeRuntime(store);
+
+	// 会话显式选择另一个人设档案，能力方案仍继承全局。
+	const layer = runtime.setSessionLayer(AGENT, null, "prompt-b", {});
+	assert.equal(layer.promptId, "prompt-b");
+	assert.equal(layer.snapshot.promptId, "prompt-b");
+	const config = runtime.effectiveWith(AGENT).config;
+	assert.equal(config.promptId, "prompt-b");
+	assert.equal(config.sources.planId, "plan-a", "人设档案独立选择不影响能力方案继承");
+
+	// 切回「跟随上层」：会话层恢复 null，继续继承全局层档案。
+	const inherited = runtime.setSessionLayer(AGENT, null, null, {});
+	assert.equal(inherited.promptId, null);
+	assert.equal(runtime.effectiveWith(AGENT).config.promptId, "prompt-a");
+});
+
+test("迁移：能力方案里的旧人设档案下放到作用域层，保持原效果", () => {
+	const legacyPlan = { ...PLAN_A, promptId: "prompt-a" };
+	const store = fakeStore([
+		{ scope: "global", key: "global", planId: "plan-a", overrides: {}, updatedAt: "u-global" },
+		{ scope: "workspace", key: "hash", cwd: CWD, planId: null, overrides: { promptId: "prompt-w" }, updatedAt: "u-ws" },
+		{
+			scope: "session",
+			key: "s-old",
+			cwd: CWD,
+			planId: "plan-a",
+			overrides: {},
+			snapshot: EMPTY_SNAPSHOT,
+			frozenAt: "2026-01-02T00:00:00.000Z",
+			updatedAt: "u-s-old",
+		},
+		{ scope: "session", key: "s-inherit", cwd: CWD, planId: null, overrides: {}, snapshot: EMPTY_SNAPSHOT, updatedAt: "u-s-inh" },
+	], { "plan-a": legacyPlan });
+	const runtime = fakeRuntime(store);
+
+	let writes = 0;
+	const write = store.setLayer;
+	store.setLayer = (...args) => {
+		writes += 1;
+		return write(...args);
+	};
+	runtime.migrateLegacyPromptBindings();
+
+	const globalLayer = store.getLayer("global", "global");
+	assert.equal(globalLayer.promptId, "prompt-a", "旧全局方案的人设档案下放到全局层");
+	assert.equal("promptId" in globalLayer.overrides, false, "旧 overrides.promptId 要移除");
+	assert.equal(globalLayer.updatedAt, "u-global", "迁移不刷新配置更新时间");
+
+	const workspaceLayer = store.getLayer("workspace", "hash");
+	assert.equal(workspaceLayer.promptId, "prompt-w", "旧 overrides.promptId 优先于方案绑定");
+	assert.equal("promptId" in workspaceLayer.overrides, false);
+
+	const sessionOld = store.getLayer("session", "s-old");
+	assert.equal(sessionOld.promptId, "prompt-a", "显式绑定方案的旧会话直接固定该方案的人设档案");
+	assert.equal(sessionOld.frozenAt, "2026-01-02T00:00:00.000Z", "迁移保留冻结标记");
+	assert.deepEqual(sessionOld.snapshot, EMPTY_SNAPSHOT, "迁移不改写已物化快照");
+
+	const sessionInherit = store.getLayer("session", "s-inherit");
+	assert.equal(sessionInherit.promptId, null, "未绑定方案的层写 null（继续继承上层）");
+
+	assert.equal(writes, 4, "四个旧层各写一次");
+	runtime.migrateLegacyPromptBindings();
+	assert.equal(writes, 4, "迁移幂等：已带 promptId 的层不再写");
+});
+
 test("预览：冻结后忽略草稿，直接展示真实装配", async () => {
 	const store = fakeStore([
-		{ scope: "global", key: "global", planId: "plan-a", overrides: {}, updatedAt: "" },
+		{ scope: "global", key: "global", planId: "plan-a", promptId: "prompt-a", overrides: {}, updatedAt: "" },
 		{ scope: "session", key: "session-1", planId: null, cwd: CWD, overrides: {}, snapshot: EMPTY_SNAPSHOT, updatedAt: "" },
 	]);
 	const runtime = fakeRuntime(store);
 	runtime.freeze(AGENT);
 
-	// 草稿声称「不绑定方案 + 关闭全部技能/MCP」，冻结后不能生效。
-	const seen = await runtime.withDraftConfig(AGENT, "", { skills: { enabled: [], disabled: ["skill-x"] } }, async () => runtime.effectiveWith(AGENT).config);
+	// 草稿声称「不绑定方案 + 换掉人设档案 + 关闭全部技能/MCP」，冻结后不能生效。
+	const seen = await runtime.withDraftConfig(AGENT, "", null, { skills: { enabled: [], disabled: ["skill-x"] } }, async () => runtime.effectiveWith(AGENT).config);
 	assert.equal(seen.promptId, "prompt-a", "冻结后预览必须展示快照，而不是草稿");
 	assert.deepEqual(seen.skills.enabled, ["skill-x"]);
 });

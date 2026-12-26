@@ -101,11 +101,6 @@ function readOverrides(value: unknown): OverridesRecord {
 	if (value === undefined) return {};
 	if (!isPlainObject(value)) throw new OpError("bad-request", "overrides 必须是对象");
 	const output: OverridesRecord = {};
-	if (value.promptId !== undefined) {
-		if (value.promptId === null) output.promptId = null;
-		else if (typeof value.promptId === "string" && value.promptId.length <= 100) output.promptId = value.promptId;
-		else throw new OpError("bad-request", "overrides.promptId 非法");
-	}
 	if (value.promptAppend !== undefined) {
 		if (value.promptAppend === null) output.promptAppend = null;
 		else if (typeof value.promptAppend === "string" && value.promptAppend.length <= 200_000) output.promptAppend = value.promptAppend;
@@ -175,6 +170,27 @@ function readOverrides(value: unknown): OverridesRecord {
 	return output;
 }
 
+/**
+ * 读取可选的人设档案绑定参数。
+ *
+ * @returns `undefined`＝调用方没提供；`null`＝不指定、跟随上层；字符串＝显式档案。
+ */
+function readOptionalPromptId(args: Record<string, unknown>, key = "promptId"): string | null | undefined {
+	if (args[key] === undefined) return undefined;
+	if (args[key] === null) return null;
+	const raw = readString(args, key, { max: 100 }) ?? "";
+	return raw === "" ? null : raw;
+}
+
+/** 校验人设档案存在且未删除。 */
+function assertPromptSelectable(store: StoreLike, promptId: string | null): void {
+	if (promptId === null) return;
+	const prompt = store.getPrompt(promptId);
+	if (prompt === undefined || prompt.deletedAt !== undefined) {
+		throw new OpError("not-found", `人设档案不存在或已删除：${promptId}`);
+	}
+}
+
 /** 列出会话相关层。 */
 function layersOfSession(store: StoreLike, sessionId: string, cwd: string | undefined): { session?: LayerRecord; workspace?: LayerRecord; global?: LayerRecord } {
 	const globalLayer = store.getLayer("global", "global");
@@ -201,6 +217,7 @@ const LAYER_PREVIEW_NOTE = "只含本插件贡献的段；宿主装配（技能�
  * @param layer - 已保存的层记录。
  * @param cwdArg - 调用方指定的 cwd（工作区层缺省用层里记录的 cwd）。
  * @param draft - 未保存的草稿覆盖（整块字段替换）。
+ * @param draftPromptId - 未保存的草稿人设档案；`undefined`＝用层里已保存的值。
  */
 function previewLayer(
 	store: StoreLike,
@@ -209,12 +226,15 @@ function previewLayer(
 	key: string,
 	cwdArg: string | undefined,
 	draft: OverridesRecord | undefined,
+	draftPromptId: string | null | undefined,
 ) {
 	// 新建草稿还没有层文件：按空层计算上层合并结果，供编辑中的「跟随」展示。
-	const saved: LayerRecord = layer ?? { scope, key, planId: null, overrides: {}, updatedAt: new Date().toISOString() };
-	const mergedLayer: LayerRecord = draft === undefined
-		? saved
-		: { ...saved, overrides: { ...saved.overrides, ...draft } };
+	const saved: LayerRecord = layer ?? { scope, key, planId: null, promptId: null, overrides: {}, updatedAt: new Date().toISOString() };
+	const mergedLayer: LayerRecord = {
+		...saved,
+		...(draftPromptId !== undefined ? { promptId: draftPromptId } : {}),
+		...(draft === undefined ? {} : { overrides: { ...saved.overrides, ...draft } }),
+	};
 	const global = scope === "global" ? mergedLayer : (store.getLayer("global", "global") ?? undefined);
 	const workspace = scope === "workspace" ? mergedLayer : undefined;
 	const effective = mergeEffective({
@@ -376,6 +396,9 @@ export function registerRuntimeOps(registry: OpRegistry, deps: RuntimeOpDeps): v
 		const planId = args.planId === null || args.planId === undefined
 			? null
 			: readString(args, "planId", { required: true, max: 100 })!;
+		// 人设档案与能力方案并列、独立绑定在会话层；undefined/null 都表示「不指定、跟随上层」。
+		const promptId = readOptionalPromptId(args) ?? null;
+		assertPromptSelectable(store, promptId);
 		const overrides = readOverrides(args.overrides);
 		if (planId !== null && store.getPlan(planId) === undefined) {
 			throw new OpError("not-found", `能力方案不存在：${planId}`);
@@ -384,7 +407,7 @@ export function registerRuntimeOps(registry: OpRegistry, deps: RuntimeOpDeps): v
 		// 覆盖在 attach 成功那一刻才真正生效。
 		const agent = runtime.liveAgentOf(sessionId);
 		if (agent !== undefined) {
-			const layer = runtime.setSessionLayer(agent, planId, overrides);
+			const layer = runtime.setSessionLayer(agent, planId, promptId, overrides);
 			// 改了配置必须同步重算快照：快照是该会话生效配置的唯一权威副本，
 			// 不刷新则装配仍读旧值，用户的操作等于没生效。
 			runtime.refreshSnapshot(agent, planId, planId !== null && Object.keys(overrides).length > 0);
@@ -400,7 +423,7 @@ export function registerRuntimeOps(registry: OpRegistry, deps: RuntimeOpDeps): v
 		const cwd = readString(args, "cwd", { max: 4096 });
 		// 未运行的会话同样要带快照落盘：层一旦存在，装配就只读快照，
 		// 缺快照会等到下次接管才按当时的上层配置补齐，可能已不是保存时的值。
-		const layer = runtime.setSessionLayerOffline(sessionId, planId, overrides, cwd);
+		const layer = runtime.setSessionLayerOffline(sessionId, planId, promptId, overrides, cwd);
 		runtime.notifyClientSkillCatalog(sessionId, planId);
 		return { layer };
 	});
@@ -462,12 +485,14 @@ export function registerRuntimeOps(registry: OpRegistry, deps: RuntimeOpDeps): v
 		const planId = args.planId === null || args.planId === undefined
 			? null
 			: readString(args, "planId", { max: 100 })!;
+		const promptId = readOptionalPromptId(args) ?? null;
+		assertPromptSelectable(store, promptId);
 		const overrides = readOverrides(args.overrides);
 		if (planId !== null && store.getPlan(planId) === undefined) {
 			throw new OpError("not-found", `能力方案不存在：${planId}`);
 		}
 		const token = `pending-${String(Date.now())}-${Math.random().toString(36).slice(2, 10)}`;
-		const record = runtime.prepareSelection({ cwd, planId, overrides, token });
+		const record = runtime.prepareSelection({ cwd, planId, promptId, overrides, token });
 		return { item: record };
 	});
 
@@ -626,8 +651,9 @@ export function registerRuntimeOps(registry: OpRegistry, deps: RuntimeOpDeps): v
 				throw new OpError("bad-request", "工作区层预览需要 key 或 cwd");
 			}
 			const draft = args.draft === undefined || args.draft === null ? undefined : readOverrides(args.draft);
+			const draftPromptId = readOptionalPromptId(args, "draftPromptId");
 			// 层文件不存在（新建草稿）时按空层计算，返回 `unsaved: true` 供界面提示。
-			return previewLayer(store, previewScope, store.getLayer(previewScope, key) ?? null, key, cwdArg, draft);
+			return previewLayer(store, previewScope, store.getLayer(previewScope, key) ?? null, key, cwdArg, draft, draftPromptId);
 		}
 		// 原有两种模式：sessionId（真实装配）或 promptId（档案预演，供编辑器预览）。
 		const sessionId = readString(args, "sessionId", { max: 200 });
@@ -642,12 +668,14 @@ export function registerRuntimeOps(registry: OpRegistry, deps: RuntimeOpDeps): v
 			? undefined
 			: readString(args, "planId", { max: 100 });
 		const draft = args.draft === undefined || args.draft === null ? undefined : readOverrides(args.draft);
+		// 草稿里选定的人设档案（与上面的 promptId 预演参数分开：那是「按某档案文本预览」）。
+		const draftPromptId = readOptionalPromptId(args, "draftPromptId");
 		// 草稿里打开的项目 MCP：预览要临时连一次，才能拿到 server 的 instructions 段。
 		// `undefined`＝不是草稿预览（按真实装配）；`[]`＝草稿里全部关闭。
 		const draftProjectMcp = args.projectMcp === undefined
 			? undefined
 			: readStringArray(args.projectMcp, "projectMcp", 50, 32);
-		const isDraftPreview = draft !== undefined || draftPlanId !== undefined;
+		const isDraftPreview = draft !== undefined || draftPlanId !== undefined || draftPromptId !== undefined;
 		if (isDraftPreview && sessionId === undefined) {
 			throw new OpError("bad-request", "草稿预览需要 sessionId");
 		}
@@ -728,7 +756,7 @@ export function registerRuntimeOps(registry: OpRegistry, deps: RuntimeOpDeps): v
 		// 项目 MCP 的开关还在草稿里：临时连接「保存后会打开」的 server（只用于装配，
 		// 不进本会话、不写层），草稿关掉的已挂载项只从结果里排除。
 		const preview = isDraftPreview
-			? await runtime.withDraftConfig(agent, draftPlanId, draft, () => runtime.projectMcp.withPreviewServers(agent, draftProjectMcp, runPreview))
+			? await runtime.withDraftConfig(agent, draftPlanId, draftPromptId, draft, () => runtime.projectMcp.withPreviewServers(agent, draftProjectMcp, runPreview))
 			: { result: await runPreview([], undefined), connected: [], failed: [], hidden: [] };
 		const effectiveConfig: EffectiveConfigRecord = effective.config;
 		const note = projectMcpPreviewNote(preview);

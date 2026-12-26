@@ -72,9 +72,8 @@ export interface PluginToolsSelection {
 	disabledTools: Record<string, string[]>;
 }
 
-/** 一层对能力方案的局部覆盖。 */
+/** 一层对能力方案的局部覆盖（人设档案已改为层顶层 `promptId`，不在此处）。 */
 export interface OverridesRecord {
-	promptId?: string | null;
 	promptAppend?: string | null;
 	skills?: Partial<SkillSelection>;
 	mcp?: Partial<McpSelection>;
@@ -96,6 +95,7 @@ export interface PlanRecord {
 	id: string;
 	name: string;
 	description: string;
+	/** 旧数据兼容字段：仅读取旧文件与启动迁移用，运行时不读取。 */
 	promptId: string | null;
 	skills: SkillSelection;
 	mcp: McpSelection;
@@ -111,6 +111,8 @@ export interface LayerRecord {
 	scope: ScopeName;
 	key: string;
 	planId: string | null;
+	/** 本层绑定的人设档案；null/缺省＝不指定，跟随更宽层。 */
+	promptId?: string | null;
 	cwd?: string;
 	overrides: OverridesRecord;
 	/** 会话层专属：建档/重算时物化的完整生效配置；存在即表示该层已定型。 */
@@ -151,6 +153,8 @@ export interface SetLayerInput {
 	scope: ScopeName;
 	key: string;
 	planId: string | null;
+	/** 本层绑定的人设档案；省略按 null（不指定）处理。 */
+	promptId?: string | null;
 	cwd?: string;
 	overrides: OverridesRecord;
 	/** 会话层专属：物化的完整生效配置。 */
@@ -210,6 +214,8 @@ export interface PendingSelection {
 	token: string;
 	cwd: string;
 	planId: string | null;
+	/** 会话前选择的人设档案；null＝不指定、跟随上层。 */
+	promptId?: string | null;
 	overrides: OverridesRecord;
 	createdAt: string;
 }

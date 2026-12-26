@@ -42,7 +42,7 @@ const PLAN = {
 	id: "dsh-plug",
 	name: "dsh-plug",
 	description: "",
-	promptId: PROMPT.id,
+	promptId: null,
 	skills: { enabled: [], disabled: [] },
 	mcp: { servers: [], disabled: [], disabledTools: {} },
 	createdAt: "",
@@ -94,6 +94,7 @@ test("草稿预览：装配前按草稿重算段注册，装配后恢复已保�
 		runtime,
 		AGENT,
 		PLAN.id,
+		PROMPT.id,
 		{},
 		async () => {
 			// 草稿期：段正文必须已经能被读到，且注册状态已按草稿同步过一次。
@@ -114,7 +115,7 @@ test("草稿预览：装配抛错也要恢复段注册", async () => {
 	const syncCalls = [];
 	const runtime = fakeRuntime(syncCalls);
 	await assert.rejects(
-		SessionRuntime.prototype.withDraftConfig.call(runtime, AGENT, PLAN.id, {}, async () => {
+		SessionRuntime.prototype.withDraftConfig.call(runtime, AGENT, PLAN.id, PROMPT.id, {}, async () => {
 			throw new Error("assemble failed");
 		}),
 		/assemble failed/,
@@ -154,8 +155,8 @@ test("人设开头自定义：{{model}}/{{provider}} 按当前会话模型渲染
 			suffix: { action: "keep", body: "" },
 		},
 	};
-	const plan = { ...PLAN, id: "plan-prefix", promptId: prompt.id };
-	const layer = { ...SESSION_LAYER, planId: plan.id };
+	const plan = { ...PLAN, id: "plan-prefix" };
+	const layer = { ...SESSION_LAYER, planId: plan.id, promptId: prompt.id };
 	const store = {
 		getLayer: (scope, key) => (scope === "session" && key === AGENT.id ? layer : undefined),
 		getPlan: (id) => (id === plan.id ? plan : undefined),

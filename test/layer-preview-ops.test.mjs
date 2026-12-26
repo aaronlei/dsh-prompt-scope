@@ -114,13 +114,13 @@ function setupOps(runtime = fakeRuntime(), store = fakeStore()) {
 }
 
 test("preview.prompt(scope): 未保存层按上层合并，返回 layer 模式与 unsaved", async () => {
-	const global = { scope: "global", key: "global", planId: null, overrides: { promptId: "p1" }, updatedAt: "" };
+	const global = { scope: "global", key: "global", planId: null, promptId: "p1", overrides: {}, updatedAt: "" };
 	const call = setupOps(fakeRuntime(), fakeStore([global]));
 	const result = await call("preview.prompt", { scope: "workspace", cwd: "/tmp/work" });
 
 	assert.equal(result.mode, "layer");
 	assert.equal(result.unsaved, true, "层文件不存在时必须标记 unsaved");
-	assert.equal(result.effective?.promptId, "p1", "跟随态要给出继承后的合并结果");
+	assert.equal(result.effective?.promptId, "p1", "跟随态要给出继承后的合并结果（人设档案直接绑定在层上）");
 	assert.equal(result.sections.length, 1, "层预演只投射本插件贡献的段");
 	assert.equal(result.sections[0].name, "prompt-scope:profile");
 	assert.equal(result.sections[0].order, 3050, "order 是真实段顺序值，不是数组下标");
@@ -152,6 +152,37 @@ test("preview.prompt(scope): 草稿覆盖参与预演，但不写层", async () 
 	assert.deepEqual(store.writes, [], "预览不得写层");
 });
 
+test("preview.prompt(scope): 草稿人设档案参与预演，但不写层", async () => {
+	const workspace = {
+		scope: "workspace",
+		key: workspaceKeyOf("/tmp/work"),
+		planId: null,
+		cwd: "/tmp/work",
+		promptId: "p1",
+		overrides: {},
+		updatedAt: "",
+	};
+	const store = fakeStore([workspace]);
+	const call = setupOps(fakeRuntime(), store);
+
+	const cleared = await call("preview.prompt", {
+		scope: "workspace",
+		cwd: "/tmp/work",
+		draftPromptId: null,
+	});
+	assert.equal(cleared.effective?.promptId, null, "草稿选择跟随上层时应按草稿重算人设档案");
+	assert.equal(cleared.sections.length, 0, "草稿未选任何档案时不应渲染本插件段");
+
+	const chosen = await call("preview.prompt", {
+		scope: "workspace",
+		cwd: "/tmp/work",
+		draftPromptId: "p1",
+	});
+	assert.equal(chosen.effective?.promptId, "p1", "草稿选择档案时应按它预演");
+	assert.ok(chosen.sections.length > 0, "草稿选中的档案应进入预演段落");
+	assert.deepEqual(store.writes, [], "预览不得写层");
+});
+
 test("preview.prompt(scope): 工作区 key 可由 cwd 推导，缺 key 与 cwd 报 bad-request", async () => {
 	const cwd = "/tmp/derived";
 	const workspace = {
@@ -159,7 +190,8 @@ test("preview.prompt(scope): 工作区 key 可由 cwd 推导，缺 key 与 cwd �
 		key: workspaceKeyOf(cwd),
 		planId: null,
 		cwd,
-		overrides: { promptId: "p1" },
+		promptId: "p1",
+		overrides: {},
 		updatedAt: "",
 	};
 	const call = setupOps(fakeRuntime(), fakeStore([workspace]));

@@ -519,6 +519,9 @@ export class SessionRuntime {
 		if (this.started) return;
 		this.started = true;
 		const ctx = this.deps.ctx;
+		// 人设档案迁移必须先于快照迁移：历史层缺 promptId 时先按旧方案下放，
+		// 随后补出的快照才能拿到正确的人设档案。
+		this.migrateLegacyPromptBindings();
 		// 迁移必须先于补绑：补绑会读会话层，历史层若还没物化快照，
 		// 会被 ensureSessionLayer 按当时的上层配置补齐，可能不是会话当年的值。
 		this.migrateSessionLayers();
@@ -538,6 +541,70 @@ export class SessionRuntime {
 		// 晚于 Agent 加载时，在跑会话否则要等下一次生命周期事件才被接管。
 		// attach 自带 has() 去重，这里重复调用是安全的。
 		for (const agent of this.liveAgents()) this.attach(agent, false);
+	}
+
+	/**
+	 * 启动时把能力方案里旧的人设档案绑定下放到作用域层。
+	 *
+	 * 旧版能力方案带 `promptId`，各层通过 `planId` 间接使用它；现在人设档案直接绑定在
+	 * 作用域层（`ScopeLayer.promptId`，null＝不指定、跟随更宽层）。迁移规则：
+	 * - 层已有 `promptId` 字段（含 null）→ 已迁移，跳过；
+	 * - 旧层 `overrides.promptId` 有值 → 以它为层值，并从 overrides 中移除；
+	 * - 否则该层显式绑定方案 → 用方案的旧 `promptId`（方案缺失按 null）；
+	 * - 否则 → null（不指定，继续继承更宽层）。
+	 *
+	 * 保持原生效效果：显式绑定方案的层在旧语义下取该方案的人设档案（或显式覆盖），
+	 * 未绑定方案的层在旧语义下继续继承。写回时保留原 `updatedAt`，幂等且失败只记日志。
+	 */
+	private migrateLegacyPromptBindings(): void {
+		let layers: LayerRecord[];
+		try {
+			layers = this.deps.store.listLayers();
+		}
+		catch (error) {
+			this.deps.logger.warn(`[prompt-scope] 读取作用域层失败，跳过人设档案迁移：${errorMessage(error)}`);
+			return;
+		}
+		let migrated = 0;
+		for (const layer of layers) {
+			if (layer.promptId !== undefined) continue;
+			const legacyOverride = (layer.overrides as Record<string, unknown>).promptId;
+			let promptId: string | null = null;
+			if (typeof legacyOverride === "string" || legacyOverride === null) {
+				promptId = legacyOverride;
+			}
+			else if (layer.planId !== null) {
+				try {
+					promptId = this.deps.store.getPlan(layer.planId)?.promptId ?? null;
+				}
+				catch {
+					// 方案已删除或读取失败：按「不追加」固定，与旧语义下方案缺失一致。
+					promptId = null;
+				}
+			}
+			const overrides = { ...layer.overrides } as Record<string, unknown>;
+			delete overrides.promptId;
+			try {
+				this.deps.store.setLayer({
+					scope: layer.scope,
+					key: layer.key,
+					planId: layer.planId,
+					promptId,
+					...(layer.cwd !== undefined ? { cwd: layer.cwd } : {}),
+					overrides: overrides as LayerRecord["overrides"],
+					...(layer.snapshot !== undefined ? { snapshot: layer.snapshot } : {}),
+					...(layer.derived !== undefined ? { derived: layer.derived } : {}),
+					...(layer.frozenAt !== undefined ? { frozenAt: layer.frozenAt } : {}),
+				}, { allowMissingPlan: true, preserveUpdatedAt: true });
+				migrated += 1;
+			}
+			catch (error) {
+				this.deps.logger.warn(`[prompt-scope] 迁移作用域层 ${layer.scope}/${layer.key} 的人设档案失败：${errorMessage(error)}`);
+			}
+		}
+		if (migrated > 0) {
+			this.deps.logger.warn(`[prompt-scope] 人设档案迁移完成：${String(migrated)} 个作用域层已改为直接绑定人设档案`);
+		}
 	}
 
 	/**
@@ -574,6 +641,7 @@ export class SessionRuntime {
 					scope: "session",
 					key: layer.key,
 					planId: layer.planId,
+					promptId: layer.promptId ?? null,
 					...(layer.cwd !== undefined ? { cwd: layer.cwd } : {}),
 					overrides: layer.overrides,
 					// 方案已被删除等情况按空配置建档：保留层本身，不丢用户的会话记录。
@@ -715,6 +783,7 @@ export class SessionRuntime {
 	 *
 	 * @param sessionId - 目标会话。
 	 * @param planId - 能力方案绑定。
+	 * @param promptId - 人设档案绑定；null＝不指定、跟随上层。
 	 * @param overrides - 逐字段覆盖。
 	 * @param cwd - 会话目录；参与工作区层查找。
 	 * @returns 写入的会话层。
@@ -722,6 +791,7 @@ export class SessionRuntime {
 	setSessionLayerOffline(
 		sessionId: string,
 		planId: string | null,
+		promptId: string | null,
 		overrides: OverridesRecord,
 		cwd: string | undefined,
 	): LayerRecord {
@@ -731,6 +801,7 @@ export class SessionRuntime {
 			scope: "session",
 			key: sessionId,
 			planId,
+			promptId,
 			...(cwd !== undefined ? { cwd } : existing?.cwd !== undefined ? { cwd: existing.cwd } : {}),
 			overrides: nextOverrides,
 			updatedAt: existing?.updatedAt ?? nowIso(),
@@ -742,6 +813,7 @@ export class SessionRuntime {
 			scope: "session",
 			key: sessionId,
 			planId,
+			promptId,
 			...(draft.cwd !== undefined ? { cwd: draft.cwd } : {}),
 			overrides: nextOverrides,
 			...(config !== undefined ? { snapshot: snapshotOf(config) } : {}),
@@ -991,7 +1063,7 @@ export class SessionRuntime {
 	 * 同时重算三段定制位的注册状态（注册与否也属于「装配期读到的配置」），
 	 * 因此预览所见即保存后所得。调用结束（含异常）立即恢复。
 	 */
-	async withDraftConfig<T>(agent: Agent, planId: string | undefined, overrides: OverridesRecord | undefined, run: () => Promise<T>): Promise<T> {
+	async withDraftConfig<T>(agent: Agent, planId: string | undefined, promptId: string | null | undefined, overrides: OverridesRecord | undefined, run: () => Promise<T>): Promise<T> {
 		const cwd = this.cwdOf(agent);
 		const saved = this.readLayer("session", String(agent.id));
 		// 冻结后配置不可改，「保存后」已经不存在：预览直接按真实装配跑（快照），忽略草稿。
@@ -999,11 +1071,14 @@ export class SessionRuntime {
 		// 草稿里的 overrides 是「保存后会提交的整份覆盖」（含已有覆盖 + 未保存改动），
 		// 直接替换会话层；planId 空串表示不绑定，等价于 session.set 的 null。
 		const draftPlanId = planId === undefined ? (saved?.planId ?? null) : (planId === "" ? null : planId);
+		// 人设档案与能力方案独立选择：未提供时沿用已保存的会话层绑定。
+		const draftPromptId = promptId === undefined ? (saved?.promptId ?? null) : promptId;
 		const draftOverrides = overrides ?? saved?.overrides ?? {};
 		const sessionLayer: LayerRecord = {
 			scope: "session",
 			key: String(agent.id),
 			planId: draftPlanId,
+			promptId: draftPromptId,
 			overrides: draftOverrides,
 			cwd,
 			updatedAt: saved?.updatedAt ?? "",
@@ -1133,6 +1208,7 @@ export class SessionRuntime {
 				scope: "session",
 				key: String(agent.id),
 				planId,
+				promptId: null,
 				cwd: this.cwdOf(agent),
 				overrides: {},
 				snapshot: snapshotOf(config),
@@ -1160,13 +1236,14 @@ export class SessionRuntime {
 		if (existing === undefined) return;
 		if (existing.frozenAt !== undefined) return;
 		// 按三层实时合并（未冻结，配置未定型）：覆盖项叠在继承来的方案上。
-		const config = this.mergedFor(agent, { planId, overrides: existing.overrides });
+		const config = this.mergedFor(agent, { planId, promptId: existing.promptId ?? null, overrides: existing.overrides });
 		if (config === undefined) return;
 		try {
 			this.deps.store.setLayer({
 				scope: "session",
 				key: String(agent.id),
 				planId,
+				promptId: existing.promptId ?? null,
 				cwd: this.cwdOf(agent),
 				overrides: existing.overrides,
 				snapshot: snapshotOf(config),
@@ -1188,7 +1265,7 @@ export class SessionRuntime {
 	 */
 	private mergedFor(
 		agent: Agent,
-		sessionOverride?: { planId: string | null; overrides: OverridesRecord },
+		sessionOverride?: { planId: string | null; promptId: string | null; overrides: OverridesRecord },
 	): EffectiveConfigRecord | undefined {
 		const cwd = this.cwdOf(agent);
 		const existing = this.sessionLayerOf(agent);
@@ -1198,6 +1275,7 @@ export class SessionRuntime {
 				scope: "session",
 				key: String(agent.id),
 				planId: sessionOverride.planId,
+				promptId: sessionOverride.promptId,
 				cwd,
 				overrides: sessionOverride.overrides,
 				updatedAt: existing?.updatedAt ?? nowIso(),
@@ -1293,6 +1371,7 @@ export class SessionRuntime {
 				scope: "session",
 				key: sessionId,
 				planId: existing.planId,
+				promptId: existing.promptId ?? null,
 				cwd: this.cwdOf(agent),
 				overrides,
 				...(config !== undefined
@@ -2013,11 +2092,12 @@ export class SessionRuntime {
 	}
 
 	/** 写入一条会话前选择记录（新建会话时按 cwd 消费）。 */
-	prepareSelection(input: { cwd: string; planId: string | null; overrides: PendingSelection["overrides"]; token: string }): PendingSelection {
+	prepareSelection(input: { cwd: string; planId: string | null; promptId?: string | null; overrides: PendingSelection["overrides"]; token: string }): PendingSelection {
 		const record: PendingSelection = {
 			token: input.token,
 			cwd: input.cwd,
 			planId: input.planId,
+			promptId: input.promptId ?? null,
 			overrides: input.overrides,
 			createdAt: nowIso(),
 		};
@@ -2032,17 +2112,18 @@ export class SessionRuntime {
 	}
 
 	/** 把一个 agent 的当前状态写入会话层（恢复默认时用 null 覆盖）。 */
-	setSessionLayer(agent: Agent, planId: string | null, overrides: PendingSelection["overrides"]): LayerRecord {
+	setSessionLayer(agent: Agent, planId: string | null, promptId: string | null, overrides: PendingSelection["overrides"]): LayerRecord {
 		const existing = this.sessionLayerOf(agent);
 		const nextOverrides = preserveProjectMcp(existing, planId, overrides);
 		// 写层与物化快照属于同一次操作：快照按三层实时合并（未冻结的会话装配也走这条路径），
 		// 因此「继承自工作区/全局方案 + 本会话覆盖」不会在保存时丢失。
-		const config = this.mergedFor(agent, { planId, overrides: nextOverrides });
+		const config = this.mergedFor(agent, { planId, promptId, overrides: nextOverrides });
 		// updatedAt 由存储层生成，调用方只提交可写字段。
 		return this.deps.store.setLayer({
 			scope: "session",
 			key: String(agent.id),
 			planId,
+			promptId,
 			cwd: this.cwdOf(agent),
 			overrides: nextOverrides,
 			...(config !== undefined ? { snapshot: snapshotOf(config) } : {}),
@@ -2139,6 +2220,7 @@ export class SessionRuntime {
 				scope: "session",
 				key,
 				planId: parentLayer.planId,
+				promptId: parentLayer.promptId ?? null,
 				cwd: this.cwdOf(agent),
 				overrides: parentLayer.overrides,
 				...(parentLayer.derived !== undefined ? { derived: parentLayer.derived } : {}),
@@ -2661,18 +2743,19 @@ export class SessionRuntime {
 			return;
 		}
 		// 已有层但缺快照：按其自身配置合并后补齐，planId 为 null 表示显式不绑定。
-		const config = this.mergedFor(agent, { planId: existing.planId, overrides: existing.overrides });
+		const config = this.mergedFor(agent, { planId: existing.planId, promptId: existing.promptId ?? null, overrides: existing.overrides });
 		if (config === undefined) return;
 		try {
 			this.deps.store.setLayer({
 				scope: "session",
 				key: String(agent.id),
 				planId: existing.planId,
+				promptId: existing.promptId ?? null,
 				cwd: this.cwdOf(agent),
 				overrides: existing.overrides,
 				snapshot: snapshotOf(config),
 				derived: existing.planId !== null && Object.keys(existing.overrides).length > 0,
-			});
+			}, { allowMissingPlan: true });
 		}
 		catch (error) {
 			this.deps.logger.warn(`[prompt-scope] 为会话 ${String(agent.id)} 物化快照失败：${errorMessage(error)}`);
@@ -2695,7 +2778,7 @@ export class SessionRuntime {
 			if (record.cwd !== cwd) continue;
 			this.pending.delete(token);
 			try {
-				this.setSessionLayer(agent, record.planId, record.overrides);
+				this.setSessionLayer(agent, record.planId, record.promptId ?? null, record.overrides);
 			}
 			catch (error) {
 				this.deps.logger.warn(`[prompt-scope] 应用会话前选择失败：${errorMessage(error)}`);

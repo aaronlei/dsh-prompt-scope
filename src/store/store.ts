@@ -153,6 +153,8 @@ function isScopeLayer(value: unknown): value is ScopeLayer {
 	if (!(value.scope === "global" || value.scope === "workspace" || value.scope === "session")) return false;
 	if (typeof value.key !== "string") return false;
 	if (!(value.planId === null || typeof value.planId === "string")) return false;
+	// promptId 是后加字段：旧层文件没有，由启动迁移补齐；存在时必须是 slug 或 null。
+	if (!(value.promptId === undefined || value.promptId === null || typeof value.promptId === "string")) return false;
 	if (!(value.cwd === undefined || typeof value.cwd === "string")) return false;
 	if (!isPlainObject(value.overrides)) return false;
 	if (typeof value.updatedAt !== "string") return false;
@@ -510,7 +512,8 @@ export class PromptScopeStore {
 				name: clean.name,
 				description: clean.description ?? "",
 				tags: [...(clean.tags ?? [])],
-				promptId: clean.promptId ?? null,
+				// 人设档案已不再随能力方案保存；保留字段写 null 以兼容旧读取方。
+				promptId: null,
 				skills,
 				mcp,
 				pluginTools,
@@ -525,7 +528,7 @@ export class PromptScopeStore {
 			name: clean.name,
 			description: clean.description ?? "",
 			tags: [...(clean.tags ?? [])],
-			promptId: clean.promptId ?? null,
+			promptId: null,
 			skills,
 			mcp,
 			pluginTools,
@@ -546,7 +549,7 @@ export class PromptScopeStore {
 			name: withCopySuffix(source.name),
 			description: source.description,
 			tags: [...(source.tags ?? [])],
-			promptId: source.promptId,
+			promptId: null,
 			skills: {
 				mode: source.skills.mode,
 				enabled: [...source.skills.enabled],
@@ -592,11 +595,17 @@ export class PromptScopeStore {
 	setLayer(input: ScopeLayerInput, options?: { allowMissingPlan?: boolean; preserveUpdatedAt?: boolean }): ScopeLayer {
 		this.assertWritable();
 		const clean = validateLayerSetInput(input, { allowSession: true });
+		const promptId = clean.promptId ?? null;
 		// allowMissingPlan：迁移与冻结改写已有层时用。方案被删除后，引用它的旧层
 		// 仍然要能补快照、补冻结标记，否则这些层永远停在半迁移状态。
 		// 用户侧写入不传该开关，仍然要求方案存在。
 		if (options?.allowMissingPlan !== true && clean.planId !== null && !existsSync(this.recordFile(DIRS.plans, clean.planId))) {
 			throw new StoreError("not-found", `能力方案不存在：${clean.planId}`);
+		}
+		// 迁移/冻结改写已有层时同样放宽人设档案校验：旧绑定可能指向已被删除的档案，
+		// 迁移仍要能把它固定下来，由合并层按「档案缺失＝不追加」处理。
+		if (options?.allowMissingPlan !== true && promptId !== null && !existsSync(this.recordFile(DIRS.prompts, promptId))) {
+			throw new StoreError("not-found", `人设档案不存在：${promptId}`);
 		}
 		// 读取既有层：会话层用它继承冻结标记，各作用域都用它判断是否保留 updatedAt。
 		const existing = this.getLayer(clean.scope, clean.key);
@@ -604,6 +613,7 @@ export class PromptScopeStore {
 			scope: clean.scope,
 			key: clean.key,
 			planId: clean.planId,
+			promptId,
 			...(clean.cwd !== undefined ? { cwd: clean.cwd } : {}),
 			overrides: clean.overrides ?? {},
 			...(clean.snapshot !== undefined ? { snapshot: clean.snapshot } : {}),
@@ -1027,7 +1037,8 @@ export class PromptScopeStore {
 			name: clean.name,
 			description: clean.description ?? "",
 			tags: [...(clean.tags ?? [])],
-			promptId: clean.promptId ?? null,
+			// 人设档案已不再随能力方案保存；保留字段写 null 以兼容旧读取方。
+			promptId: null,
 			skills: normalizeSkillSelection(clean.skills),
 			mcp: toMcpSelection(clean.mcp),
 			pluginTools: toPluginToolsSelection(clean.pluginTools),
@@ -1048,12 +1059,31 @@ export class PromptScopeStore {
 		if (!isScopeLayer(raw) || raw.key !== key) throw badRequest("回收站会话配置快照已损坏");
 		const target = this.layerFile(raw.scope, raw.key);
 		if (existsSync(target)) throw new StoreError("conflict", `相同 key 的作用域层仍在数据目录中：${raw.key}`);
+		// 旧回收站层没有层顶层 promptId：按启动迁移同一规则把旧方案/旧覆盖的人设档案补上。
+		const rawOverrides = { ...raw.overrides } as Record<string, unknown>;
+		const legacyOverride = rawOverrides.promptId;
+		let promptId: string | null = raw.promptId ?? null;
+		if (raw.promptId === undefined) {
+			if (typeof legacyOverride === "string" || legacyOverride === null) {
+				promptId = legacyOverride;
+			}
+			else if (raw.planId !== null) {
+				try {
+					promptId = this.getPlan(raw.planId).promptId ?? null;
+				}
+				catch {
+					promptId = null;
+				}
+			}
+		}
+		delete rawOverrides.promptId;
 		const layer: ScopeLayer = {
 			scope: raw.scope,
 			key: raw.key,
 			planId: raw.planId,
+			promptId,
 			...(raw.cwd !== undefined ? { cwd: raw.cwd } : {}),
-			overrides: raw.overrides,
+			overrides: rawOverrides as ScopeLayer["overrides"],
 			...(raw.snapshot !== undefined ? { snapshot: raw.snapshot } : {}),
 			...(raw.derived !== undefined ? { derived: raw.derived } : {}),
 			...(raw.frozenAt !== undefined ? { frozenAt: raw.frozenAt } : {}),

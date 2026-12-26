@@ -124,7 +124,7 @@ test("项目 MCP：继承会话已连接后保存显式方案，连接要转成�
 	const runtime = fakeRuntime(store);
 
 	// 前端保存：overridesOf 以现有会话覆盖为底，因此带上继承形态的 projectMcp。
-	const layer = runtime.setSessionLayer(agent, PLAN.id, { projectMcp: projectMcp([], ["srv"]) });
+	const layer = runtime.setSessionLayer(agent, PLAN.id, null, { projectMcp: projectMcp([], ["srv"]) });
 
 	assert.deepEqual(layer.overrides.projectMcp.started, ["srv"], "切成显式方案后，已连接的 server 必须同时算作已启动");
 	assert.deepEqual(layer.overrides.projectMcp.connected, ["srv"], "连接状态不能丢");
@@ -151,7 +151,7 @@ test("项目 MCP：显式方案已启动连接后切回继承，保留连接覆�
 	]);
 	const runtime = fakeRuntime(store);
 
-	const layer = runtime.setSessionLayer(agent, null, { projectMcp: projectMcp(["srv"], ["srv"]) });
+	const layer = runtime.setSessionLayer(agent, null, null, { projectMcp: projectMcp(["srv"], ["srv"]) });
 
 	assert.deepEqual(layer.overrides.projectMcp.started, [], "继承模式下启动只能由工作区层决定");
 	assert.deepEqual(layer.overrides.projectMcp.connected, ["srv"], "本会话的连接覆盖要保留，否则切方案后要重新点一次");
@@ -164,7 +164,7 @@ test("项目 MCP：面板不提交 projectMcp 时也要按目标方案归一化�
 	]);
 	const runtime = fakeRuntime(store);
 
-	const layer = runtime.setSessionLayer(agent, PLAN.id, {});
+	const layer = runtime.setSessionLayer(agent, PLAN.id, null, {});
 
 	assert.ok(layer.overrides.projectMcp !== undefined, "切换方案不能把项目 MCP 状态整份丢掉");
 	assert.deepEqual(layer.overrides.projectMcp.started, ["srv"]);

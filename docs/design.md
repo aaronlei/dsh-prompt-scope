@@ -9,8 +9,9 @@
 ## 0. 术语
 
 - **人设档案**（persona profile，代码 `PromptProfile`）：一套可复用的系统提示词定制，
-  包含人设开头、可选独立段与人设结尾三个位置；由能力方案绑定到作用域。
-- **能力方案**（capability plan）：用户界面中的一套「人设档案 + 技能名单 + MCP 名单」。
+  包含人设开头、可选独立段与人设结尾三个位置；直接绑定在作用域层（全局 / 工作区 / 会话），
+  按 session > workspace > global 继承，与能力方案并列、互不绑定。
+- **能力方案**（capability plan）：用户界面中的一套「技能名单 + MCP 名单 + 插件工具组」。
   代码、HTTP op 与磁盘布局统一使用 `plan`（`plan.*`、`plans/<id>.json`、`planId`），与界面术语一一对应。
 - **Agent 预设**（agent preset）：DSH 官方的组合级概念，由 `@deepseek-ai/dsh-agent-preset`
   声明一组子插件行。与本插件的能力方案无关，分层关系见 §4。
@@ -79,7 +80,7 @@ interface Plan {
   name: string                 // 1..80
   description: string          // 0..500
   tags?: string[]              // 0..10，每个 1..32；后加字段，旧文件缺失按空列表处理
-  promptId: string | null      // null = 不添加提示词
+  promptId: string | null      // 旧数据兼容字段：仅启动迁移读取；运行时不读取，新保存恒写 null
   skills: {
     mode: 'all' | 'only'       // all = 全部启用（新技能默认开）；only = 只启用 enabled 名单
     enabled: string[]          // only 模式的启用名单；all 模式下恒为空
@@ -108,6 +109,7 @@ interface ScopeLayer {
   scope: 'global' | 'workspace' | 'session'
   key: string
   planId: string | null        // 会话层里降级为溯源信息，装配不再读它
+  promptId?: string | null     // 本层绑定的人设档案；null/缺省＝不指定、跟随更宽层（全局层 null＝不追加）
   cwd?: string                 // workspace 层记录原始 cwd
   overrides: Overrides         // 该层对能力方案的局部覆盖
   snapshot?: LayerSnapshot     // 仅会话层：建档时物化的完整生效配置
@@ -126,9 +128,8 @@ interface LayerSnapshot {
   agentsMd: { disabled: string[] }
 }
 
-/** 逐字段覆盖（undefined=不覆盖，null=显式清空）。 */
+/** 逐字段覆盖（undefined=不覆盖，null=显式清空）；人设档案已改为层顶层 promptId，不在此处。 */
 interface Overrides {
-  promptId?: string | null
   promptAppend?: string | null      // 临时追加文本；仅会话层可写（工作区/全局层写入被拒、读取忽略）
   skills?: { mode?: 'all' | 'only'; enabled?: string[]; disabled?: string[] }
   mcp?: {
@@ -191,6 +192,11 @@ interface SkillMarketSource {
 合并规则：**session > workspace > global**，先取最具体层存在的字段（整对象替换，不深合并），
 未提供的字段继续向上一层取；`overrides` 按字段粒度覆盖能力方案。array 字段整体替换，不做并集。
 
+**人设档案独立合并**：`promptId` 从宽到细取第一个非 `null` 的层值（session > workspace > global）；
+`null`/缺省表示本层不指定、继续向更宽层取，全部不指定才是「不追加」。它不受「方案与覆盖同源」约束：
+会话显式绑定能力方案时，人设档案仍按三层继承，除非会话层自己也指定了 `promptId`。
+旧数据兼容：旧层文件没有 `promptId` 时由启动迁移补齐（见 §3）；运行时不读取能力方案的旧 `promptId`。
+
 `overrides.promptAppend` 是合并规则里唯一的层限定字段：**只有会话层能写**。工作区层/全局层的
 `layer.set` 带该字段返回 `bad-request`，读取合并时直接忽略非会话层该字段。插件尚在开发阶段，
 不写旧数据迁移；旧层文件里残留的值按非法数据忽略，启动时不改写磁盘。
@@ -199,8 +205,9 @@ interface SkillMarketSource {
 表示该层没有绑定方案、跟随上层，**不阻断继承**（会话层未绑定 → 继承工作区/全局；工作区层未绑定
 → 继承全局）。各层都未绑定才是空配置。`planId` 的取值同时写进 `sources.planId` 供溯源。
 
-**覆盖项与方案同源**：覆盖从「方案来源层」开始累计。会话显式绑定方案时只取会话层覆盖，不再
-叠工作区/全局覆盖；继承工作区方案时才取工作区+会话覆盖；继承全局或没有方案时才从全局开始。
+**覆盖项与方案同源（技能/MCP/插件工具/指令）**：覆盖从「方案来源层」开始累计。会话显式绑定方案时
+只取会话层覆盖，不再叠工作区/全局覆盖；继承工作区方案时才取工作区+会话覆盖；继承全局或没有方案时
+才从全局开始。人设档案 `promptId` 不在此列（按上一段独立合并）。
 因此「`/path` 绑定了某方案」只表示该目录的会话默认继承它，不等于该方案或工作区覆盖约束该目录
 下所有会话。
 
@@ -253,7 +260,8 @@ interface SkillMarketSource {
 
 `planId` 不参与「跟随」判定：`null` 表示未绑定、继续向宽层找显式绑定（§2 合并规则）；界面上
 工作区层的「跟随上层」即写入 `planId: null`，全局层没有上层，只能显式绑定或不绑定。
-本层面板只覆盖三个块：不单独覆盖 `promptId`（由能力方案决定）与 `pluginTools`（留在会话面板）。
+本层面板除三个块外，顶部还可直接绑定能力方案与人设档案：人设档案写入层顶层 `promptId`，
+留空跟随上层（全局层留空即不追加）；`pluginTools` 留在会话面板。
 
 ## 3. 存储布局
 
@@ -279,6 +287,13 @@ $DSH_HOME/prompt-scope/          # config.storageDir 可覆盖，必须绝对路
 方案缺 `pluginTools`、档案缺 `placement`、层含 `presetId`）：发现旧结构则告警且不写标记；
 否则视为全新目录或 0.2.3 升级前的当前格式，补写当前版本。检测只影响日志，不会把正常数据当作
 损坏，也不会自动迁移旧结构。
+
+**旧人设绑定迁移**：启动时（`SessionRuntime.start()`，先于会话层快照迁移）扫描所有层并补齐
+层顶层 `promptId`：已有该字段（含 `null`）视为已迁移并跳过；旧 `overrides.promptId` 有值则用它，
+同时从 `overrides` 移除该字段；否则显式绑定能力方案的层取方案的旧 `promptId`（方案缺失/在回收站按
+`null`）；其余层写 `null`（继续继承）。写回保留原 `updatedAt`、`snapshot`、`frozenAt` 与 `derived`，
+幂等、失败只记日志。迁移后能力方案的旧 `promptId` 不再参与运行时；方案保存/复制/回收站恢复时写
+`null`，仅用于兼容旧读取方（旧版 `isPlan` 要求该字段存在）。
 
 `settings.json` 的字段都是「提供才更新」：技能来源页提交 `skillRoots` / `disabledSkillSources`，
 指令来源页提交 `agentsRoots` / `disabledInstructionSources`，插件工具页提交
@@ -363,6 +378,7 @@ Agent 从注册表消失后 `ctx.agents.get` 查不到，而对象上的 `status
 工作区层与全局层；`planId` 降级为溯源信息。用「多存一份展开结果」换「既有会话永不漂移」：
 否则改一次全局方案，所有仍沿用它的会话立即跟着变，造成配置漂移与额外的系统更新/缓存重算。
 快照存完整 `EffectiveConfigRecord` 形状，不存与上层的差异——存差异会重新引入依赖。
+快照中的 `promptId` 同样定型；启动迁移只补层字段，不改写已物化快照（其值已是旧生效值）。
 
 冻结前（尚未定型）每次装配都按三层实时合并：会话层只贡献 `overrides`，`planId` 为空时继承
 工作区/全局方案。这样「先打开会话、后配方案、再发消息」的会话拿到的是发消息时的配置，
@@ -473,7 +489,8 @@ persona 等），可以整体增减。本插件注册在 **agent scope**，只�
    `tools.guard()` 兜底拒绝；deny 名单对 agent 自有 scope 的注册不做限制性校验（restrict 只接受
    全局可限制的名字），PTC 根保留的 `run_code` 不写进 restrict（宿主拒绝），两者都由 guard 兜底。
 5. **预览（保存前预演）**：预览展示「保存后会是什么样」，不是保存后的复核。会话抽屉把当前
-   草稿（能力方案 + 三层覆盖算出的会话覆盖）随 `preview.prompt` 一起提交，Host 用
+   草稿（能力方案 + 三层覆盖算出的会话覆盖 + 独立选择的人设档案 `draftPromptId`）随
+   `preview.prompt` 一起提交，Host 用
    `SessionRuntime.withDraftConfig()` 在装配期把 `effective()` 临时指向草稿配置：段文本、
    `system-prompt/assemble` waterfall（MCP 段置空）、技能 mask、工具 restrict 全部按草稿生效；
    装配结束（含异常）立即恢复，不写会话层、不污染真实会话，并发预览用栈保护。返回 sections
@@ -633,8 +650,8 @@ server，让它们的 MCP 段出现在预览里；只用于装配，不写层、
 - **选择结果按层合并**：用与运行时相同的 `mergeEffective()` 规则算「该层生效后」的选择结果
   （工作区层合并 global，全局层只合并自己；session 层不参与），不注册任何 scope。
   目标层还没有层文件（新建草稿）时按空层参与合并，返回 `unsaved: true`；`draft` 参数可叠加
-  未保存的块覆盖，供编辑中的预演使用。
-- **提示词预演**：按合并后的 `promptId` 渲染人设三位置（0 / 3050 / 10200），`cwd` 变量用该层
+  未保存的块覆盖（`draftPromptId` 叠加未保存的人设档案），供编辑中的预演使用。
+- **提示词预演**：按合并后的层 `promptId` 渲染人设三位置（0 / 3050 / 10200），`cwd` 变量用该层
   cwd（全局层用占位）；返回 `mode: 'layer'`，`note` 固定说明「只含本插件贡献的段；宿主装配
   （技能目录、MCP 段等）不在此预览」。不得使用「真实装配」「保存后效果」措辞。
 - **影响范围**：工作区层页面从 `layer.list` 统计该 `cwd` 下会话层的 `frozenAt`：未冻结 N 个
@@ -743,20 +760,20 @@ HTTP 200 承载业务错误，400=非法请求，500=内部错误。所有 op �
 | | `prompt.update` | `{ id, patch }` | `{ item }` |
 | | `prompt.duplicate` | `{ id }` | `{ item }` |
 | | `prompt.delete` | `{ id }` | `{ item }`（入回收站） |
-| 预览 | `preview.prompt` | `{ sessionId? }` / `{ promptId, cwd?, append? }` / `{ sessionId, planId?, draft?, projectMcp?, promptId?, append? }` / `{ scope: 'workspace'\|'global', key?, cwd?, draft? }` | `{ mode: 'session'\|'prompt-only'\|'layer', sections, rendered, chars, tokens, effective, note?, unsaved? }`：会话模式为真实装配（要求该会话**已被接管**：真实装配必须包含本插件贡献，未接管时返回 `not-bound`，不用「未运行」混淆）；prompt-only 为档案预演；session+promptId/append 为编辑预演（替换本插件段文本）；**session+planId/draft 为保存前草稿预演**（`withDraftConfig()` 临时按草稿装配，不写会话层；`draft` 为保存后会提交的整份会话覆盖，空 `planId` 表示不绑定）；**草稿预览的 `projectMcp`** 是草稿里打开的项目 server 名（省略＝不是草稿预览，空数组＝全部关闭）：Host 在派生作用域里临时连接它们、装配后断开（不写层、工具不进本会话），草稿关掉的已挂载项从结果里排除，`note` 说明这些临时动作；**`scope` 模式为无 Agent 的层预演**（按该层已保存配置投射，只含本插件贡献的段，`note` 说明口径；workspace 可只给 `cwd` 由 Host 推导 key；层不存在时按空层合并并返回 `unsaved: true`，`draft` 叠加未保存的块覆盖；不写会话层、不注册 scope） |
+| 预览 | `preview.prompt` | `{ sessionId? }` / `{ promptId, cwd?, append? }` / `{ sessionId, planId?, draftPromptId?, draft?, projectMcp?, promptId?, append? }` / `{ scope: 'workspace'\|'global', key?, cwd?, draftPromptId?, draft? }` | `{ mode: 'session'\|'prompt-only'\|'layer', sections, rendered, chars, tokens, effective, note?, unsaved? }`：会话模式为真实装配（要求该会话**已被接管**：真实装配必须包含本插件贡献，未接管时返回 `not-bound`，不用「未运行」混淆）；prompt-only 为档案预演；session+promptId/append 为编辑预演（替换本插件段文本）；**session+planId/draftPromptId/draft 为保存前草稿预演**（`withDraftConfig()` 临时按草稿装配，不写会话层；`draft` 为保存后会提交的整份会话覆盖，空 `planId` 表示不绑定，`draftPromptId` 是独立选择的人设档案，`null`＝跟随上层）；**草稿预览的 `projectMcp`** 是草稿里打开的项目 server 名（省略＝不是草稿预览，空数组＝全部关闭）：Host 在派生作用域里临时连接它们、装配后断开（不写层、工具不进本会话），草稿关掉的已挂载项从结果里排除，`note` 说明这些临时动作；**`scope` 模式为无 Agent 的层预演**（按该层已保存配置投射，只含本插件贡献的段，`note` 说明口径；workspace 可只给 `cwd` 由 Host 推导 key；层不存在时按空层合并并返回 `unsaved: true`，`draft` 叠加未保存的块覆盖，`draftPromptId` 叠加未保存的人设档案；不写会话层、不注册 scope） |
 | 指令预览 | `preview.instructions` | `{ sessionId?, cwd?, disabled? }` | `{ messages: [{ label: 'host'\|'plugin', sections, text, chars, tokens }], files: [{ displayPath, chars, tokens }], chars, tokens }`：**按当前配置推算**将下发的指令消息（不用先发一轮请求）；`disabled` 传草稿勾选，缺省用会话生效配置；无 `sessionId` 时按 `cwd` 解析（全局层用中性根 `$DSH_HOME`），供层预演。与 `preview.prompt` 分开，不混 system 段 |
 | 能力方案 | `plan.list` / `plan.get` | `{}` / `{id}` | `{ items }` / `{ item }` |
-| | `plan.save` | `{ id?, name, description?, tags?, promptId, skills, mcp, pluginTools }` | `{ item }`（无 id=新建；`mcp`/`pluginTools` 含 mode，未提供按全部启用） |
+| | `plan.save` | `{ id?, name, description?, tags?, skills, mcp, pluginTools }` | `{ item }`（无 id=新建；`mcp`/`pluginTools` 含 mode，未提供按全部启用；旧客户端携带的 `promptId` 被忽略并写 `null`） |
 | | `plan.delete` / `plan.duplicate` | `{ id }` | `{ item }` |
 | 作用域 | `layer.list` | — | `{ items: ScopeLayer[] }` |
-| | `layer.set` | `{ scope, key, planId, overrides?, cwd? }` | `{ item }`：`scope` 只接受 `global` / `workspace`；传入 `session` 一律拒绝，会话层由运行时建档。`overrides` 的块可整对象替换，未提供的字段不写（跟随上层）；**`overrides.promptAppend` 只在会话层允许，global/workspace 带该字段返回 `bad-request`** |
+| | `layer.set` | `{ scope, key, planId, promptId?, overrides?, cwd? }` | `{ item }`：`scope` 只接受 `global` / `workspace`；传入 `session` 一律拒绝，会话层由运行时建档。`promptId` 直接绑定本层人设档案（`null`/省略＝不指定、跟随上层；引用不存在的人设档案返回 `not-found`）；`overrides` 的块可整对象替换，未提供的字段不写（跟随上层）；**`overrides.promptAppend` 只在会话层允许，global/workspace 带该字段返回 `bad-request`** |
 | | `layer.clear` | `{ scope, key }` | `{ ok }`：同样拒绝 `session` |
 | 会话 | `session.state` | `{ sessionId }` | `{ active, bound, frozen, layers, effective?, prompt?, cwd? }`：`active`=宿主存活，`bound`=本插件已接管，`frozen`=配置已定型。`frozen` 与活性无关，会话结束后仍为 `true`。不活 → `active:false, bound:false` 且仅 `layers`；存活未接管 → 给出 `effective` 但覆盖尚未生效 |
-| | `session.set` | `{ sessionId, planId?, overrides? }` | `{ layer, effective? }`：写会话层并同步重算快照。`overrides.projectMcp` 随会话配置一起写入，保存后按已保存状态对账项目 MCP 的挂载/卸载并等对账结束。**冻结后返回 `locked`**；已接管时刷新并返回 `effective`，未接管时只落盘、等接管时生效 |
+| | `session.set` | `{ sessionId, planId?, promptId?, overrides? }` | `{ layer, effective? }`：写会话层并同步重算快照。`promptId` 是会话独立选择的人设档案（`null`/省略＝跟随上层）；`overrides.projectMcp` 随会话配置一起写入，保存后按已保存状态对账项目 MCP 的挂载/卸载并等对账结束。**冻结后返回 `locked`**；已接管时刷新并返回 `effective`，未接管时只落盘、等接管时生效 |
 | | `session.reset` | `{ sessionId }` | `{ ok }`：删除 session 层。**冻结后返回 `locked`**——允许重置等于允许绕过冻结；未冻结时本会话随之为工作区层 > 全局层 > 初始状态（全部技能与 MCP 启用、不追加提示词）。 |
 | | `session.prune` | `{ sessionIds: string[] }` | `{ cleaned, skipped }`：清理已删除会话留下的会话层，**软删除进回收站**。Host 先强制重算会话清单，无主才删；`running`/`exists`/`missing` 进 `skipped`。不受冻结限制（冻结保护的是活跃会话已定型的配置），受 `locked` 限制；清单不可用时返回 `unavailable`。 |
 | | `session.agents` | — | `{ items: { sessionId, cwd, planId, bound }[] }`：列表来自宿主注册表，`bound` 标注接管 |
-| | `session.prepare` | `{ cwd, planId?, overrides? }` | `{ item: PendingSelection }`（新建会话前选择，agent 创建时按 cwd 消费一次） |
+| | `session.prepare` | `{ cwd, planId?, promptId?, overrides? }` | `{ item: PendingSelection }`（新建会话前选择能力方案与人设档案，agent 创建时按 cwd 消费一次） |
 | | `session.pending` | — | `{ items: PendingSelection[] }` |
 | 设置 | `settings.get` | — | `{ deployment, settings, effective, builtinRoots, knownSources }`：部署配置、用户设置、生效值、内置根与来源候选 |
 | | `settings.save` | `{ skillRoots?, agentsRoots?, disabledSkillSources?, disabledInstructionSources?, disabledPluginToolSources?, projectMcp?, skillMarkets? }` | `{ settings, effective }`：按字段部分更新；校验绝对路径/存在的目录/来源标签/市场来源后写入 `settings.json`，并热失效技能目录。`projectMcp` 只接受 `{ enabled }`，不再有 `trusted`；`skillMarkets` 整份替换并按来源身份去重 |
@@ -846,7 +863,8 @@ HTTP 200 承载业务错误，400=非法请求，500=内部错误。所有 op �
    一点，避免误以为 MCP 面板能覆盖全局排除。
 
    **作用域页**（管理页「作用域」）：会话层只展示与跳转（编辑入口唯一是会话抽屉）；工作区层与
-   全局层点击行内「编辑」打开结构化面板——顶部绑定能力方案（工作区可「跟随上层」），下方三块
+   全局层点击行内「编辑」打开结构化面板——顶部绑定能力方案与人设档案（工作区可「跟随上层」，
+   全局层不追加即留空），列表每行同时展示该层的能力方案与人设档案，下方三块
    （指令 / 技能 / MCP）各自展示「跟随上层 / 本层覆盖」状态：跟随态只读展示合并结果，覆盖态才
    允许勾选并提交该块完整对象；「恢复跟随」清空字段回到跟随。面板底部给影响范围提示（该 cwd 下
    未冻结会话 N 个将受影响、已冻结 M 个不变）与「预览」入口：项目级预演——按 cwd 解析项目链
@@ -875,8 +893,8 @@ HTTP 200 承载业务错误，400=非法请求，500=内部错误。所有 op �
 
 4. `conversation.input.left`（id `prompt-scope`）：输入框工具栏按钮，切换会话抽屉。
 5. `shell.overlay`（id `prompt-scope`）：会话抽屉本体（root 级 frame-wide floating layer，
-   `position: fixed` 相对视口，不受 composer 祖先 containing block 裁剪）——当前能力方案、
-   提示词切换、技能勾选（按来源分组，组头全选/取消）、MCP server/工具勾选（勾选 server 即
+   `position: fixed` 相对视口，不受 composer 祖先 containing block 裁剪）——人设档案（独立选择，跟随上层或指定档案，不随能力方案切换）、
+   当前能力方案、提示词追加、技能勾选（按来源分组，组头全选/取消）、MCP server/工具勾选（勾选 server 即
    全选其下工具，取消即全不选）、「预览提示词」、恢复默认；切换能力方案时下方配置立即按
    「目标方案 + 三层**已保存**覆盖」预览（切换方案是整体选择，未保存的字段改动不参与预览，
    否则技能/MCP/AGENTS.md 会被旧改动覆盖、看起来像「切了方案却没反应」），点「预览提示词」
@@ -886,12 +904,15 @@ HTTP 200 承载业务错误，400=非法请求，500=内部错误。所有 op �
    标签自动消失。「恢复默认」在既无 session 层又无未保存改动时禁用，点击后清除本会话配置
    并丢弃未保存草稿；确认文案按结果描述（「忘掉这个会话的设置，跟随工作区/全局配置或初始状态」），
    成功 toast 告知实际落点。
-   **继承来源与只读边界**：会话未显式绑定方案时，方案下拉的第一项显示实际继承来源
+   **继承来源与只读边界**：人设档案选择与能力方案选择并列且彼此独立：会话未显式指定时第一项显示
+   实际继承来源（工作区档案优先、全局档案兜底），也可直接选择某个档案；它不随方案切换而改变，
+   也不受下方「继承态只读」限制（冻结时仍不可改）。会话未显式绑定方案时，方案下拉的第一项显示实际继承来源
    （工作区方案优先、全局方案兜底，都没有才显示「默认（不绑定）」），与下拉里显式选择
    的方案名区分；「当前生效 → 来源方案」同样显示继承来源。继承状态下下方配置（追加文本 /
    技能 / MCP / AGENTS.md）只读、保存按钮禁用，并提示「要调整请先选择一个会话域能力方案」；
    选中任一方案后解锁，切回继承项重新只读。工作区与全局都没有方案时没有可继承对象，
-   下方可直接编辑（此时默认就是空配置）。解析规则见 `session-draft.ts` 的 `inheritedPlanOf()`。
+   下方可直接编辑（此时默认就是空配置）。解析规则见 `session-draft.ts` 的 `inheritedPlanOf()`；
+   人设档案的继承来源由 `inheritedPromptOf()` 解析。
 插件显示元数据：`locale/{zh,en}.json` 的 `meta.title/description` + `icon.svg`，
 由宿主 `plugin-inventory` 读取并本地化。`icon.svg` 按宿主 artwork 规范绘制：36×36、
 不画背景框、主体约 22 单位，图形为「三条滑杆」（三条轨道 = 系统提示词 / 技能 / MCP 三类输入，

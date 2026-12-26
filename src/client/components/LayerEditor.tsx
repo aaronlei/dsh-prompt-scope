@@ -28,6 +28,7 @@ import type {
 	McpServerInfo,
 	Overrides,
 	Plan,
+	PromptProfile,
 	ProjectMcpDiscovery,
 	ScopeLayer,
 	SelectionMode,
@@ -61,6 +62,8 @@ export interface LayerDraft {
 	cwd: string;
 	/** 空串 = 不绑定、跟随上层。 */
 	planId: string;
+	/** 空串 = 不指定人设档案、跟随上层（全局层即不追加）。 */
+	promptId: string;
 	/** 已保存的覆盖项；用于初始化「跟随 / 覆盖」状态。 */
 	overrides: Overrides;
 }
@@ -119,6 +122,7 @@ export function LayerEditor(props: {
 	t: Translate;
 	draft: LayerDraft;
 	plans: readonly Plan[];
+	prompts: readonly PromptProfile[];
 	/** 用于影响范围提示：该 cwd 下的会话层。 */
 	sessionLayers: readonly ScopeLayer[];
 	/** 已知工作区目录（新建时点选）。 */
@@ -128,7 +132,7 @@ export function LayerEditor(props: {
 	/** 当前「跟随 / 覆盖」状态对应的覆盖项；每次编辑后上报给父组件。 */
 	onOverridesChange(overrides: Overrides): void;
 }): ReactNode {
-	const { t, draft, plans, sessionLayers, knownCwds, locked, onPatch, onOverridesChange } = props;
+	const { t, draft, plans, prompts, sessionLayers, knownCwds, locked, onPatch, onOverridesChange } = props;
 	const workspace = draft.scope === "workspace";
 	const cwd = workspace && draft.cwd.trim() !== "" ? draft.cwd.trim() : undefined;
 
@@ -460,6 +464,17 @@ export function LayerEditor(props: {
 					))}
 				</Select>
 			</Field>
+			<Field
+				label={t("scope.prompt")}
+				hint={workspace ? t("scope.promptHint") : t("scope.promptGlobalHint")}
+			>
+				<Select value={draft.promptId} onChange={(promptId) => onPatch({ promptId })}>
+					<option value="">{workspace ? t("scope.promptFollow") : t("scope.promptNone")}</option>
+					{prompts.map((prompt) => (
+						<option key={prompt.id} value={prompt.id}>{prompt.name}</option>
+					))}
+				</Select>
+			</Field>
 
 			{workspace ? (
 				<>
@@ -713,6 +728,7 @@ export function LayerEditor(props: {
 				scope={draft.scope}
 				{...(draft.scope === "global" ? { layerKey: "global" } : { layerKey: draft.key.trim() })}
 				{...(cwd === undefined ? {} : { cwd })}
+				draftPromptId={draft.promptId === "" ? null : draft.promptId}
 				overrides={draftOverrides as unknown as Record<string, unknown>}
 			/>
 			<Toast message={toast} />

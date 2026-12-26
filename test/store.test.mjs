@@ -323,6 +323,7 @@ test("store: savePlan 新建/整份替换/复制/软删除恢复", (t) => {
 	});
 	assert.match(created.id, /^[a-z0-9][a-z0-9-]{0,63}$/);
 	assert.equal(created.skills.enabled[0], "git-summary");
+	assert.equal(created.promptId, null, "人设档案不再随能力方案保存；旧入参被忽略");
 	assert.deepEqual(created.mcp.knownTools, { github: ["create_issue", "list_issues"] });
 	assert.deepEqual(created.tags, ["code", "评审"]);
 
@@ -465,6 +466,27 @@ test("store: setLayer 校验 planId 引用、必填与未知字段", (t) => {
 	assert.equal(store.getLayer("session", "session-1").cwd, "/work/demo");
 });
 
+test("store: 作用域层直接绑定人设档案（promptId）", (t) => {
+	const { store } = setup(t);
+	const prompt = store.createPrompt({ name: "Persona", body: "" });
+
+	const globalLayer = store.setLayer({ scope: "global", key: "global", planId: null, promptId: prompt.id });
+	assert.equal(globalLayer.promptId, prompt.id);
+	assert.equal(store.getLayer("global", "global").promptId, prompt.id);
+
+	const workspaceLayer = store.setLayer({ scope: "workspace", key: "", cwd: "/work/demo", planId: null });
+	assert.equal(workspaceLayer.promptId, null, "未提供 promptId 写 null（不指定、跟随上层）");
+
+	assertStoreError(
+		() => store.setLayer({ scope: "global", key: "global", planId: null, promptId: "missing" }),
+		"not-found",
+	);
+	assertStoreError(
+		() => store.setLayer({ scope: "global", key: "global", planId: null, promptId: "Bad_ID" }),
+		"bad-request",
+	);
+});
+
 test("store: 非会话层写入 promptAppend 被拒（临时追加文本只属于会话层）", (t) => {
 	const { store } = setup(t);
 	assertStoreError(
@@ -523,6 +545,25 @@ test("store: moveLayerToTrash 软删除会话层并可从回收站恢复", (t) =
 	assert.equal(layer.frozenAt, "2026-01-01T00:00:00.000Z", "恢复后冻结标记必须保留");
 	assert.equal(layer.snapshot.promptAppend, "临时追加", "恢复后快照内容必须保留");
 	assert.equal(store.trashList().length, 0, "恢复后回收站条目应消失");
+});
+
+test("store: 恢复旧回收站层时迁移旧人设档案绑定", (t) => {
+	const { dataDir, store } = setup(t);
+	const prompt = store.createPrompt({ name: "Old", body: "" });
+	store.setLayer({ scope: "session", key: "session-old", planId: null });
+	assert.equal(store.moveLayerToTrash("session", "session-old"), true);
+	const entry = store.trashList().find((item) => item.kind === "layer");
+	// 模拟旧版本写入的回收站快照：没有层顶层 promptId，人设档案在 overrides 里。
+	const file = join(dataDir, "trash", entry.ref);
+	const raw = JSON.parse(readFileSync(file, "utf8"));
+	delete raw.promptId;
+	raw.overrides = { promptId: prompt.id };
+	writeFileSync(file, JSON.stringify(raw), "utf8");
+
+	const restored = store.trashRestore(entry.ref);
+	assert.equal(restored.kind, "layer");
+	assert.equal(restored.item.promptId, prompt.id, "旧 overrides.promptId 要迁移到层顶层");
+	assert.equal("promptId" in restored.item.overrides, false, "旧覆盖字段要移除");
 });
 
 test("store: 同一 key 的层已存在时拒绝从回收站恢复", (t) => {

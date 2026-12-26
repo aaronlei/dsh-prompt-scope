@@ -20,7 +20,7 @@
 |---|---|---|---|---|
 | 1 | `dsh plugin --profile web add <包名>` 安装、重启，插件卡片与输入框按钮出现 | `plugin-add`、`boot`、`ping`、`client-bundle`（模块图含本插件并注入 locale） | 打开 `--serve` 打印的 URL：左侧栏「提示词与能力作用域」打开管理界面（左侧「内容 / 分发 / 维护」分组导航，九个页面），输入框工具栏按钮打开右侧会话抽屉 | 自动化 PASS；UI 视觉手动待做 |
 | 2 | `--dump-config` 只多出本插件一行，无覆盖、无警告 | `dump-baseline` + `dump-delta` | — | PASS |
-| 3 | 新会话选能力方案 → 系统提示词含能力方案提示词，另一会话不含 | `real-assembly` + `assembly-check`（真实 `assemble` 两会话对比）、`real-session-api`、`layer-scope`、`preview-modes`、`pending-selection` | 真实模型请求下再核对 `system/message` 日志（§6.2） | PASS（装配级）；含模型请求的端到端手动 |
+| 3 | 新会话选择人设档案与能力方案 → 系统提示词含所选人设档案，另一会话不含 | `real-assembly` + `assembly-check`（真实 `assemble` 两会话对比）、`real-session-api`、`layer-scope`、`preview-modes`、`pending-selection` | 真实模型请求下再核对 `system/message` 日志（§6.2） | PASS（装配级）；含模型请求的端到端手动 |
 | 4 | 会话 A 禁用技能 → `skill` 目录无 X、调用被拒；B 不受影响 | `real-assembly` + `assembly-check`（A/B `modelInvocable/userInvocable`、`catalog.skills.enabled`）、`catalog` | UI 面板勾选后跑一次真实 `skill` 调用（§6.3） | PASS（装配级）；UI 手动待做 |
 | 5 | 关闭 MCP server → 工具 schema / system prompt 无其内容，其他会话正常 | `real-assembly` + `assembly-check`（伪 MCP 插件模拟官方段名/工具名，四种配置视图 + `catalog.mcp`）、`catalog`、`mcp-all-off`（全部停用写成显式 `mode='only'` + 空 `servers` 名单） | 真实 MCP server 进程连接与 UI 勾选（§6.4） | PASS（过滤机制）；真实 MCP server 进程连接手动 |
 | 6 | 预览段落与真实装配一致（来源、顺序） | `real-session-api` + `assembly-check`（`preview.prompt({sessionId})` 的段落集合/顺序/文本与真实 `assemble` 比对）、`preview-guard`、`preview-modes` | 与 session 日志人工抽查（§6.5） | PASS（装配比对）；日志抽查手动 |
@@ -49,7 +49,7 @@
    变为只读，`session.set` / `session.reset` / `mcp.discovery.retry` 返回 `locked`
    （`workspace-layer`、`project-mcp-freeze`）。
 2. 会话冻结后 `session.reset` 被拒绝；未冻结会话可正常重置（`test/session-freeze.test.mjs`）。
-3. 会话建档后，修改工作区或全局层的能力方案，该会话的系统提示词不变（`workspace-layer`）。
+3. 会话建档后，修改工作区或全局层的能力方案/人设档案，该会话的系统提示词不变（`workspace-layer`）。
 4. 任意被接管的会话都有对应会话层文件；建档失败时列表保留虚线行并标「未保存配置」（`overview`）。
 5. 侧栏指标不出现「运行中会话」；「已接管」正常显示（`overview`）。
 6. 接管失败的会话在其列表行显示告警，侧栏指标无该项（`overview` + UI 手动）。
@@ -199,7 +199,7 @@ node scripts/acceptance/assembly-check.mjs   # 单独跑装配专项（18 项断
 | `gate` | 无 cookie=401、伪造 Host=403 | FR-10 |
 | `ping` | `ok/plugin/version/dataDir/locked/ops`；`dataDir` 必须是临时目录；`version` 与 package.json 同步 | §1-7、需求书 §8 |
 | `real-assembly` | 夹具探针：真实 `systemPrompt.assemble` 含 `prompt-scope:profile` 且变量/追加文本渲染；会话 B 该段为空；技能 A `modelInvocable/userInvocable=false`、B 为 true；子 Agent（`origin=subagent`）继承父会话的提示词、技能 mask 与持久化 session 层；MCP 四种配置的 sections+tools 视图（默认全开 / server 白名单+工具级禁用 / 全关 / knownTools 空=新工具默认隐藏） | §1-3、§1-4、§1-5 |
-| `real-session-api` | 存活会话的 `session.state` 合并结果（`active` 与 `bound` 均为 `true`）、子 Agent 的 `session.state` 继承父会话层、`preview.prompt({sessionId})` 与真实装配一致（段落集合/顺序/文本）、会话 B 无泄漏、编辑预演 `{sessionId,promptId,append}`、保存前草稿预演 `{sessionId,planId,draft}`（草稿按 `withDraftConfig()` 临时装配，结果等于保存后配置且不写会话层）、`session.agents` | §1-3、§1-6 |
+| `real-session-api` | 存活会话的 `session.state` 合并结果（`active` 与 `bound` 均为 `true`）、子 Agent 的 `session.state` 继承父会话层、`preview.prompt({sessionId})` 与真实装配一致（段落集合/顺序/文本）、会话 B 无泄漏、编辑预演 `{sessionId,promptId,append}`、保存前草稿预演 `{sessionId,planId,draftPromptId,draft}`（草稿按 `withDraftConfig()` 临时装配，结果等于保存后配置且不写会话层）、`session.agents` | §1-3、§1-6 |
 | `catalog` | `catalog.skills` 返回条目结构、`sources` 来源表（按 rank 升序、覆盖技能出现的每个来源）、显式 `cwd` 原样回显、无会话时解析根为 `$DSH_HOME`、所有带 `path` 的技能指向真实文件（含 `bundled` 等无单一目录来源）；`catalog.mcp` 返回 `servers` 数组 | FR-1/FR-2 |
 | `mcp-all-off` | 全部停用写成 `mode='only'` + 空 `servers` 名单：保存后 `session.state` 生效配置为 `only`/空名单，`catalog.mcp` 的 server/工具都显示停用，再恢复探针覆盖 | FR-2 |
 | `plugin-tools` | `catalog.plugin-tools` 来源表形状：一个插件包一张卡（`plugin.packageName` 唯一）、卡内按工具小组，`key`/`builtin`/`excluded`/`groups[].tools` 字段齐全，组名取工具名公共前缀，未匹配到已安装包的组标「运行时注册」；`settings.save` 写入 `disabledPluginToolSources` 后对应 `group.excluded=true`、会话面板不再列出该组（管理页仍列出且显示停用），`finally` 恢复原值；会话层 `overrides.pluginTools`（`mode='only'` + 指定组）使 `catalog.mcp({sessionId})` 的 `plugin:<组名>` 伪 server/工具 `enabled` 与选择一致，恢复原覆盖；来源全集含而会话视图缺失的组（未被全局排除）即「当前会话未提供」置灰的数据前提，环境默认预设覆盖全集时以说明柔性处理 | FR-12 |
@@ -210,7 +210,7 @@ node scripts/acceptance/assembly-check.mjs   # 单独跑装配专项（18 项断
 | `client-bundle` | index HTML 模块图含本插件条目（id/url/`inject`），client bundle 可 200 服务且 loader id 等于包名 | §1-1、`design.md` §9.1 |
 | `overview` | 汇总接口返回 plugin/dataDir/locked/promptMode/agents/layers；`bound` 为数字且不超过 `agents.length`，每个 `agents[].bound` 为布尔 | §1-21、FR-8、`design.md` §4.1 |
 | `prompt-crud` | create/get/update/duplicate/delete/软删列表/`trash.list`+`trash.restore` | FR-3 |
-| `plan-crud` | save/get/list/duplicate/delete，`promptId` 保留 | FR-4 |
+| `plan-crud` | save/get/list/duplicate/delete；能力方案不再持有人设档案，`promptId` 恒为 null（旧入参被忽略） | FR-4 |
 | `plan-editor-cleanup` | 能力方案编辑器已移除「项目级技能解析目录」：`plan.save` 带 `skillCwd` 返回 `bad-request`；真机加载的 client bundle 不含 `plan.skillCwd` 与对应文案；已保存方案的字段里没有技能解析目录 | FR-4 |
 | `layer-scope` | global/workspace(sha1(cwd) 前 16 位)/session 三层写入与按 cwd 解析、`layer.clear`、session 层与 workspace 层互不串扰 | FR-4、`design.md` §4.1 |
 | `workspace-layer` | 工作区层三态：层不存在=跟随（`preview.prompt({scope})` 按上层合并并返回 `unsaved`）；本层覆盖只写被覆盖的块（其余字段缺席）；覆盖后未冻结会话实时生效；预写冻结层的会话只读快照、不跟随工作区后续改动且 `frozenAt` 不被清除；清空覆盖字段=恢复跟随 | §1-18、§1-21、FR-4、FR-15、`design.md` §4.1.1 |
@@ -246,8 +246,8 @@ node scripts/acceptance/run.mjs --serve
 ### 6.2 真实会话的提示词注入（#3、#5）
 
 1. 在管理页「人设档案」新建一套档案（正文写入唯一标记，如 `QA-MARKER-<时间戳>`），
-   保存为能力方案并绑定到会话 A 的 session 层。
-2. 新建会话 A，首条消息前选择该能力方案；发送一条消息。
+   在作用域层或会话抽屉把它绑定到会话 A 的人设档案；能力方案单独选择。
+2. 新建会话 A，首条消息前选择该能力方案与人设档案；发送一条消息。
 3. 检查会话 A 的 session 日志 `system/message` 含标记；会话 B（不选能力方案）不含。
 4. 在提示词行点「预览」打开预览弹窗，按当前草稿预演并比对段落顺序与来源。
 
@@ -310,7 +310,7 @@ node scripts/acceptance/run.mjs --serve
 1. 新建会话但**不发消息**：会话抽屉可自由改技能/MCP/方案/追加文本，保存后可再次修改。
 2. 发送第一条消息后：抽屉顶部出现「本会话已开始，配置已锁定」，所有编辑控件置灰；
    `session.set` / `session.reset` / `mcp.discovery.retry` 直接调用均返回 `locked`。
-3. 修改工作区层或全局层的能力方案：已冻结会话的 `preview.prompt({sessionId})` 与真实装配不变；
+3. 修改工作区层或全局层的能力方案/人设档案：已冻结会话的 `preview.prompt({sessionId})` 与真实装配不变；
    未冻结会话跟随变化。
 4. 作用域「会话」页签：每个已接管会话都有层文件；已删除会话的遗留层归入「已删除的会话」分组，
    可逐条/批量清理（进回收站）。
@@ -386,6 +386,7 @@ node scripts/acceptance/run.mjs --serve
 4. **未覆盖（建议后续补）**：`locked=true` 只读模式、`engines.dsh` 版本不满足时的加载拒绝、
    Windows/macOS；FR-9 的 `pscope_*` 模型工具当前未实现（`exposeTools` 为保留占位）。
 5. **旧数据策略**：非会话层 `promptAppend` 按非法忽略、启动不改写磁盘（开发阶段有意不迁移）；
+   旧能力方案 `promptId` 由启动迁移一次下放到作用域层（幂等、保留 `updatedAt`/快照/冻结标记）。
    更早的 `presets/` 目录等旧结构只告警、不自动迁移。
 6. `--serve` 模式下用 Ctrl-C 结束时，实例退出码可能是 130（SIGINT 属正常中断），脚本仍以 0 退出。
 

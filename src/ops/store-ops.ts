@@ -99,7 +99,7 @@ export function registerStoreOps(registry: OpRegistry, deps: StoreOpDeps): void 
 			return { items: store.listLayers() };
 		},
 		"layer.set": (args) => {
-			const input = argsOf(args, ["scope", "key", "planId", "overrides", "cwd"], "layer.set");
+			const input = argsOf(args, ["scope", "key", "planId", "promptId", "overrides", "cwd"], "layer.set");
 			return { item: store.setLayer(validateLayerSetInput(input)) };
 		},
 		"layer.clear": (args) => {

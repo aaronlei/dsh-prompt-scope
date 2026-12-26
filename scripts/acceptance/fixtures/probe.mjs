@@ -140,7 +140,7 @@ export function apply(ctx) {
 			result.baseHasProfileSection = base.sections.some((s) => s.name === "prompt-scope:profile");
 
 			// 2.5) 三段 placement 专项：在独立会话上依次切换不同 placement，观测真实装配。
-			//      用独立 session（不与主探针的 prompt/layer 冲突），通过 session 层覆盖 promptId。
+			//      用独立 session（不与主探针的 prompt/layer 冲突），通过 session 层直接绑定 promptId。
 			const placementHandle = await ctx.agents.create({
 				sessionId: `probe-placement-${stamp}`,
 				meta: { cwd: workDir },
@@ -168,7 +168,8 @@ export function apply(ctx) {
 			const bindPlacementPrompt = (id) => {
 				writeFileSync(join(dataDir, "layers", `session-${String(placementAgent.id)}.json`), JSON.stringify({
 					scope: "session", key: String(placementAgent.id), planId: null, cwd: workDir,
-					overrides: { promptId: id }, updatedAt: nowP,
+					// 人设档案直接绑定在作用域层；overrides 不再承载 promptId。
+					promptId: id, overrides: {}, updatedAt: nowP,
 				}, null, "\t"));
 				ctx.emit("tools/change");
 			};
@@ -239,9 +240,9 @@ export function apply(ctx) {
 				scope: "session",
 				key: String(agentA.id),
 				planId: null,
+				promptId,
 				cwd,
 				overrides: {
-					promptId,
 					promptAppend: "补充要求：回答要简短。",
 					...(() => {
 						const disabled = [victim, customVictim].filter((name) => name !== undefined);

@@ -62,9 +62,9 @@ function fakeRuntime(agents, boundIds, staleBoundIds = [], frozenIds = []) {
 		isBound: (agent) => bound.has(agent.id),
 		isFrozen: (sessionId) => frozen.has(sessionId),
 		boundSessionIds: () => [...bound, ...staleBoundIds],
-		setSessionLayer: (agent, planId, overrides) => {
-			calls.push(["setSessionLayer", agent.id, planId, overrides]);
-			return { scope: "session", key: agent.id, planId, overrides, updatedAt: "" };
+		setSessionLayer: (agent, planId, promptId, overrides) => {
+			calls.push(["setSessionLayer", agent.id, planId, promptId, overrides]);
+			return { scope: "session", key: agent.id, planId, promptId, overrides, updatedAt: "" };
 		},
 		refreshSnapshot: (agent, planId, derived) => {
 			calls.push(["refreshSnapshot", agent.id, planId, derived]);
@@ -109,6 +109,7 @@ const EMPTY_STORE = {
 	listLayers: () => [],
 	getLayer: () => undefined,
 	listPrompts: () => [],
+	getPrompt: () => undefined,
 	getPlan: () => undefined,
 };
 
@@ -316,6 +317,46 @@ test("session.set: 冻结前允许修改，且写后重算快照", async () => {
 	);
 });
 
+test("session.set: 独立保存人设档案并校验档案存在", async () => {
+	const runtime = fakeRuntime([fakeAgent("session-a")], ["session-a"]);
+	const known = { "prompt-a": { id: "prompt-a", name: "A" } };
+	const call = setupOps(runtime, { ...EMPTY_STORE, getPrompt: (id) => known[id] });
+
+	await call("session.set", { sessionId: "session-a", planId: null, promptId: "prompt-a" });
+	const written = runtime.calls.find((entry) => entry[0] === "setSessionLayer");
+	assert.deepEqual(
+		written.slice(0, 4),
+		["setSessionLayer", "session-a", null, "prompt-a"],
+		"人设档案与能力方案分别传给会话层写入",
+	);
+
+	await assert.rejects(
+		() => call("session.set", { sessionId: "session-a", promptId: "missing" }),
+		(error) => error instanceof OpError && error.code === "not-found",
+		"选择不存在的人设档案必须拒绝",
+	);
+});
+
+test("session.prepare: 可预选能力方案与人设档案", () => {
+	const runtime = fakeRuntime([], []);
+	runtime.prepareSelection = (input) => ({ ...input, createdAt: "" });
+	const call = setupOps(runtime, {
+		...EMPTY_STORE,
+		getPlan: (id) => (id === "laravel" ? { id, promptId: null } : undefined),
+		getPrompt: (id) => (id === "prompt-a" ? { id: "prompt-a" } : undefined),
+	});
+
+	const { item } = call("session.prepare", { cwd: "/tmp/new", planId: "laravel", promptId: "prompt-a" });
+	assert.equal(item.planId, "laravel");
+	assert.equal(item.promptId, "prompt-a");
+
+	assert.throws(
+		() => call("session.prepare", { cwd: "/tmp/new", promptId: "missing" }),
+		(error) => error instanceof OpError && error.code === "not-found",
+		"预选不存在的人设档案必须拒绝",
+	);
+});
+
 test("mcp.discovery: 带草稿方案时按该模式预览（null＝继承），不写层", () => {
 	const runtime = fakeRuntime([fakeAgent("session-a")], ["session-a"]);
 	const call = setupOps(runtime);
@@ -340,7 +381,7 @@ test("session.set: 项目 MCP 状态随覆盖一起写入，并等对账结束�
 	await call("session.set", { sessionId: "session-a", planId: "laravel", overrides: { projectMcp } });
 
 	const written = runtime.calls.find((entry) => entry[0] === "setSessionLayer");
-	assert.deepEqual(written[3].projectMcp, projectMcp, "面板保存的开关状态必须原样写进会话层");
+	assert.deepEqual(written[4].projectMcp, projectMcp, "面板保存的开关状态必须原样写进会话层");
 	const order = runtime.calls.map((entry) => entry[0]);
 	assert.ok(
 		order.indexOf("refreshSession") < order.indexOf("projectMcp.awaitPending"),
