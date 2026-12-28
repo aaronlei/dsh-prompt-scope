@@ -7,7 +7,7 @@
   <a href="https://www.npmjs.com/package/dsh-prompt-scope"><img src="https://img.shields.io/npm/dw/dsh-prompt-scope.svg?style=flat-square&logo=npm" alt="npm downloads"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg?style=flat-square" alt="license: MIT"></a>
   <a href="package.json"><img src="https://img.shields.io/badge/node-%5E22.19.0%20%7C%7C%20%3E%3D24.0.0-339933.svg?style=flat-square&logo=nodedotjs&logoColor=white" alt="Node"></a>
-  <a href="README.en.md#installation"><img src="https://img.shields.io/badge/DSH-%3E%3D0.2.3--alpha.3%20%3C0.4.0-6f42c1.svg?style=flat-square" alt="DSH"></a>
+  <a href="README.en.md#installation"><img src="https://img.shields.io/badge/DSH-%3E%3D0.2.3--alpha.3%20%3C0.5.0--0-6f42c1.svg?style=flat-square" alt="DSH"></a>
 </p>
 
 > **dsh-prompt-scope** is a DeepSeek Harness (DSH) plugin that manages, **per session**, the system prompt, skills and MCP servers a model receives — so every conversation can have its own reusable capability setup, locked once the conversation starts.
@@ -88,7 +88,7 @@ dsh --profile web --dump-config   # confirm only the prompt-scope entry was adde
 > Installing from a local checkout (development / before publishing):
 > `dsh plugin --profile web add <path-to-repo>`.
 
-Requires DSH `>=0.2.3-alpha.3 <0.4.0` (both the 0.2.3 and 0.3.x host lines) and Node `^22.19.0 || >=24.0.0`.
+Requires DSH `>=0.2.3-alpha.3 <0.5.0-0` (the 0.2.3, 0.3.x and 0.4.x host lines) and Node `^22.19.0 || >=24.0.0`.
 
 This section is derived from the package manifest (`package.json`): the command and package name come
 from `name`, the version requirements from `engines.dsh` / `engines.node`. After a version bump run

@@ -3,7 +3,7 @@
 > 本文是本插件唯一的实现契约：数据模型、作用域合并、Host scoped 机制、HTTP API、Client 插槽、
 > 工程契约与宿主机制依据。实现以本文为准；`docs/requirements.md` 只定义产品行为，
 > 两者冲突时以需求书的原则为准并在 PR 中指出实现偏差。
-> 目标运行时：DSH **>=0.2.3-alpha.3 <0.4.0**（验收基线 0.3.0-alpha.1 安装版）web profile，Node ≥ 22。
+> 目标运行时：DSH **>=0.2.3-alpha.3 <0.5.0-0**（验收基线 0.4.0-rc.1 安装版）web profile，Node ≥ 22。
 > DSH 编号表、可见范围与撤回语义见 `docs/development-guide.md`，本文不复述。
 
 ## 0. 术语

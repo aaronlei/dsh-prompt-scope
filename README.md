@@ -7,7 +7,7 @@
   <a href="https://www.npmjs.com/package/dsh-prompt-scope"><img src="https://img.shields.io/npm/dw/dsh-prompt-scope.svg?style=flat-square&logo=npm" alt="npm downloads"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg?style=flat-square" alt="license: MIT"></a>
   <a href="package.json"><img src="https://img.shields.io/badge/node-%5E22.19.0%20%7C%7C%20%3E%3D24.0.0-339933.svg?style=flat-square&logo=nodedotjs&logoColor=white" alt="Node"></a>
-  <a href="#安装"><img src="https://img.shields.io/badge/DSH-%3E%3D0.2.3--alpha.3%20%3C0.4.0-6f42c1.svg?style=flat-square" alt="DSH"></a>
+  <a href="#安装"><img src="https://img.shields.io/badge/DSH-%3E%3D0.2.3--alpha.3%20%3C0.5.0--0-6f42c1.svg?style=flat-square" alt="DSH"></a>
 </p>
 
 > **dsh-prompt-scope** 是一个 DeepSeek Harness（DSH）插件：**按会话**管理模型收到的系统提示词、技能与 MCP，让每个对话拥有独立、可复用、并在开始对话后锁定的能力配置。
@@ -92,7 +92,7 @@ dsh --profile web --dump-config   # 确认只多出 prompt-scope 一行
 
 > 从本地源码安装（开发/未发布时）：`dsh plugin --profile web add <本仓库路径>`。
 
-要求 DSH `>=0.2.3-alpha.3 <0.4.0`（0.2.3 与 0.3.x 两条宿主线），Node `^22.19.0 || >=24.0.0`。
+要求 DSH `>=0.2.3-alpha.3 <0.5.0-0`（0.2.3、0.3.x 与 0.4.x 三条宿主线），Node `^22.19.0 || >=24.0.0`。
 
 本节由包 manifest（`package.json`）派生：命令与包名取自 `name`，版本要求取自 `engines.dsh` /
 `engines.node`。改版本后跑 `pnpm run install-info` 核对，`test/manifest.test.mjs` 会校验本节未与

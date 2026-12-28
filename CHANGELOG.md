@@ -1,5 +1,30 @@
 # Changelog
 
+## 0.4.1 — 2026-12-28
+
+### 变更：版本声明与依赖适配 DSH 0.4.0-rc.1
+
+- **背景**：宿主已升级 0.4.0-rc.1；`engines.dsh` 原声明 `<0.4.0` 仅因宿主
+  `evaluatePluginCompatibility` 的 `includePrerelease` 口径才接受这个预发布版本，
+  正式版 0.4.0 发布后会被拒绝安装与激活。
+- **声明**：`engines.dsh` 放宽为 `>=0.2.3-alpha.3 <0.5.0-0`（0.2.3 / 0.3.x / 0.4.x
+  三条宿主线）；peer/devDependencies 升至 0.4.0-rc.1（cordis `~4.3.0`、schemastery
+  `3.21.0`），`minimumReleaseAgeExclude` 本地清单同步；锁文件仅更新
+  `@deepseek-ai/*` 相关依赖。
+- **文档**：README（中英徽章与版本要求）、requirements / design / development-guide /
+  acceptance 的版本范围与验收基线同步为 0.4.0-rc.1；验收脚本 preflight 宿主断言
+  放宽为 0.2.x / 0.3.x / 0.4.x。
+- **验证**：`pnpm run typecheck`、`pnpm test`（469 项）、`pnpm run build`、
+  `pnpm run test:client` 通过；真机验收
+  `pnpm run accept --fresh --with-assembly --cleanup` → **PASS 47 / FAIL 0 / SKIP 0**。
+
+### 修复：验收脚本的 catalog 断言接受本地化来源说明
+
+- **问题**：来源说明自 `04bfafa` 起改为 `LocalizedText`（`{ key }` 文案引用或纯文本），
+  验收脚本仍要求 `note` 必须是纯字符串，导致 `catalog` 检查误报。
+- **改动**：断言改用与 `settings-sources` 检查共用的 `isLocalizedText` 口径，
+  同时接受文案引用与纯文本。
+
 ## 0.4.0 — 2026-12-26
 
 ### 变更：人设档案改为直接绑定作用域，不再属于能力方案

@@ -2,11 +2,11 @@
 
 > 对应需求：`docs/requirements.md`（产品行为与验收依据）。实现契约：`docs/design.md`。
 > DSH 机制与编号依据：`docs/development-guide.md`。
-> 目标宿主：DeepSeek Harness **0.2.3-alpha.3 ~ 0.3.x**（安装版 `dsh`，web profile，Node ≥ 22）。
+> 目标宿主：DeepSeek Harness **>=0.2.3-alpha.3 <0.5.0-0**（安装版 `dsh`，web profile，Node ≥ 22）。
 > 脚本：`scripts/acceptance/run.mjs`（机制层 `scripts/acceptance/harness.mjs`）。
 
-**最近一次全量回归（2026-12-20，插件 0.3.3+未发布，dsh 0.3.0-rc.4）：
-`node scripts/acceptance/run.mjs --fresh --with-assembly --cleanup`
+**最近一次全量回归（2026-12-28，插件 0.4.1，dsh 0.4.0-rc.1）：
+`pnpm run accept --fresh --with-assembly --cleanup`
 → `PASS 47 / FAIL 0 / SKIP 0`。**
 
 本文是**唯一验收手册**：验收标准、自动化检查项、手动步骤、历史执行记录、发布前检查与已知限制都在这里。
@@ -189,7 +189,7 @@ node scripts/acceptance/assembly-check.mjs   # 单独跑装配专项（18 项断
 
 | id | 断言 | 验收标准 |
 |---|---|---|
-| `preflight` | `dsh --version` 为 0.2.x / 0.3.x、构建产物存在、包名正确、用户数据/`~/.agents`/web profile 快照 | 需求书 §7、§8 |
+| `preflight` | `dsh --version` 为 0.2.x / 0.3.x / 0.4.x、构建产物存在、包名正确、用户数据/`~/.agents`/web profile 快照 | 需求书 §7、§8 |
 | `profile` | 临时 profile 创建（缺失时）或复用（存在时），边界检查 | §1-1 |
 | `dump-baseline` | 先卸载后 `--dump-config`：无本插件行、stderr 无警告 | §1-2 |
 | `plugin-add` | `dsh plugin --profile pscope-qa add <项目根>` 退出 0；依赖为 `link:`；bundle 进 `dsh.profile.bundles` | §1-1 |
@@ -356,6 +356,8 @@ node scripts/acceptance/run.mjs --serve
 | 2026-12-12 | 0.3.0-alpha.1 | `node scripts/acceptance/run.mjs --fresh` | PASS 43 / FAIL 0 / SKIP 2 | 版本声明适配 0.3.0 后；SKIP 为未带 `--with-assembly` 与 `--cleanup` |
 | 2026-12-12 | 0.3.0-alpha.1 | `node scripts/acceptance/run.mjs --fresh --with-assembly --cleanup` | PASS 46 / FAIL 0 / SKIP 0 | 0.3.0 发布前全量回归：含 `c4ba378` 指令来源排除；装配专项与 cleanup 均执行 |
 | 2026-12-20 | 0.3.0-rc.4 | `node scripts/acceptance/run.mjs --fresh --with-assembly --cleanup` | PASS 47 / FAIL 0 / SKIP 0 | Skills 市场：新增 `skill-market` 真机检查（本地库发现/安装/覆盖/卸载/来源发现）；隔离 UI 自检另确认来源添加、浏览、安装与未保存来源恢复 |
+| 2026-12-28 | 0.4.0-rc.1 | `pnpm run accept` | PASS 44 / FAIL 0 / SKIP 2 | 版本声明与依赖适配 0.4.0-rc.1；修复 `catalog` 断言未接受 `LocalizedText` 来源说明；SKIP 为未带 `--with-assembly` 与 `--cleanup` |
+| 2026-12-28 | 0.4.0-rc.1 | `pnpm run accept --fresh --with-assembly --cleanup` | PASS 47 / FAIL 0 / SKIP 0 | 0.4.1 发布前完整回归：含独立装配专项与 cleanup；版本声明与依赖适配 0.4.0-rc.1 |
 
 ## 8. 发布前检查
 

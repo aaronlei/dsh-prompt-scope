@@ -402,6 +402,15 @@ function asRecord(value, label) {
 	return value;
 }
 
+/**
+ * 文案字段可以是 Host 下发的文案引用（`{ key, params? }`），
+ * 也兼容旧版 Host / 第三方来源的纯文本。
+ */
+function isLocalizedText(value) {
+	if (typeof value === "string") return value.trim() !== "";
+	return value !== null && typeof value === "object" && typeof value.key === "string" && value.key !== "";
+}
+
 /** 读字符串数组。 */
 function asStringArray(value, label) {
 	assert(Array.isArray(value), `${label} 必须是数组，实际：${JSON.stringify(value)}`);
@@ -450,8 +459,8 @@ async function checkPreflight(ctx) {
 	const { state, report } = ctx;
 	const version = await runDsh(["--version"], { timeoutMs: 30_000 });
 	assert(version.code === 0, `dsh --version 失败：${version.stderr}`);
-	// 与 engines.dsh（>=0.2.3-alpha.3 <0.4.0）保持一致：插件同时支持 0.2.3 与 0.3.x 宿主线。
-	assert(/^0\.[23]\./u.test(version.stdout.trim()), `目标宿主应为 dsh 0.2.x / 0.3.x，实际：${version.stdout.trim()}`);
+	// 与 engines.dsh（>=0.2.3-alpha.3 <0.5.0-0）保持一致：插件同时支持 0.2.3 / 0.3.x / 0.4.x 宿主线。
+	assert(/^0\.[234]\./u.test(version.stdout.trim()), `目标宿主应为 dsh 0.2.x / 0.3.x / 0.4.x，实际：${version.stdout.trim()}`);
 	state.dshVersion = version.stdout.trim();
 
 	for (const file of ["package.json", "cordis.patch.yml", "lib/index.js", "lib/client.js"]) {
@@ -1087,7 +1096,7 @@ async function checkCatalog(ctx) {
 		const entry = asRecord(source, "catalog.skills source");
 		assert(typeof entry.source === "string" && entry.source.length > 0, "来源表条目必须有 source");
 		assert(typeof entry.rank === "number", "来源表条目必须有 rank");
-		assert(typeof entry.note === "string" && entry.note.trim() !== "", "来源表条目必须有说明 note");
+		assert(isLocalizedText(entry.note), "来源表条目必须有说明 note");
 		knownSources.add(entry.source);
 	}
 	for (const item of items) {
@@ -1956,11 +1965,6 @@ async function checkSettingsSources(ctx) {
 	assert(Array.isArray(effective.extraRoots), "settings.get effective.extraRoots 必须是数组");
 	assert(Array.isArray(before.hostRoots), "settings.get hostRoots 必须是数组（DSH 提供的技能根）");
 	assert(Array.isArray(before.knownSources), "settings.get knownSources 必须是数组");
-	// Host 下发的文案引用：{key, params?}，纯文本兼容旧版 Host / 第三方来源。
-	const isLocalizedText = (value) => {
-		if (typeof value === "string") return value.trim() !== "";
-		return value !== null && typeof value === "object" && typeof value.key === "string" && value.key !== "";
-	};
 	// 「排除来源」列出的每个标签都要能说明自己对应哪个目录（与 hostRoots 同一套字段）。
 	const sourceRoots = asRecord(before.sourceRoots, "settings.get sourceRoots");
 	for (const label of before.knownSources) {
