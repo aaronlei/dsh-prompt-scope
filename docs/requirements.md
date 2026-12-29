@@ -2,7 +2,7 @@
 
 > 交付对象：产品与开发（可直接作为实现与验收依据）
 > 插件 id / 包名：`dsh-prompt-scope` ｜ 数据目录：`$DSH_HOME/prompt-scope/` ｜ 模型工具前缀：`pscope_`
-> 版本：支持 DeepSeek Harness **>=0.2.3-alpha.3 <0.5.0-0**（验收基线 0.4.0-rc.1，web profile，Node ≥ 22）
+> 版本：支持 DeepSeek Harness **>=0.2.3-alpha.3 <0.5.0-0**（验收基线 0.4.1-alpha.1，web profile，Node ≥ 22）
 > 状态：已实现并通过真机验收（Host + Web Client）。
 >
 > **文档分工**：本文是**唯一产品需求书**（行为契约与验收依据）。技术设计与实现契约见
@@ -706,7 +706,7 @@
 
 ## 9. 参考
 
-- 当前安装：`dsh --version` 为 0.4.0-rc.1（web profile，Node ≥ 22）
+- 当前安装：`dsh --version` 为 0.4.1-alpha.1（web profile，Node ≥ 22）
 - 源码与文档：DSH 官方仓库的 `docs/subsystems/`、`packages/core/system-prompt`、
   `packages/skill`、`packages/mcp`、`packages/context/agent-instructions`
 - 只以上述官方源码与文档为准；不要搜索或参考任何第三方插件仓库。

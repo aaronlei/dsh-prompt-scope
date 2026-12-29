@@ -26,7 +26,7 @@ import { ensureDataDir, resolveDataDir } from "./storage.ts";
 export const name = "prompt-scope";
 
 /** 插件版本（与 package.json 同步；发布时由发版脚本校验）。 */
-export const PLUGIN_VERSION = "0.4.1";
+export const PLUGIN_VERSION = "0.4.1-alpha.1";
 
 /**
  * 必需服务。

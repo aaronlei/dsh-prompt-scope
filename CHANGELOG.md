@@ -1,5 +1,40 @@
 # Changelog
 
+## 0.4.1-alpha.1 — 2026-12-30
+
+### 变更：适配 DSH 0.4.1-alpha.1 与依赖基线升级
+
+- **版本**：插件版本升至 `0.4.1-alpha.1`（`package.json` 与 `PLUGIN_VERSION` 同步，
+  `lib/` 重新构建）。插件行为、配置与数据格式不变，无需迁移数据。
+- **DSH 0.4.1-alpha.1 兼容**：逐项核对 DSH 0.4.0-rc.1 → 0.4.1-alpha.1 升级指南并以宿主
+  实际 API 校验：`v0.4.0-rc.2` 的 `new-text-file-permissions` 未触及（插件直接用
+  `node:fs` 写文件）；插件只用 `agentPresets.acquireScope`/`list`（不使用被移除的
+  `recompose`），未用 `isBailed`、`INACTIVE_EFFECT`、`fiber.uid`/`assertActive`
+  或 `ctx.fs.writeText/writeBytes`；`session-modes` 与 Cordis fiber 相关变更不构成破坏。
+  `engines.dsh` 保持 `>=0.2.3-alpha.3 <0.5.0-0`，在宿主 `includePrerelease` 口径下
+  接受 0.4.1-alpha.1。
+- **依赖基线升级**：peer / devDependencies 升至 DSH `0.4.1-alpha.1`（cordis
+  `~4.3.1-alpha.1`、schemastery `3.21.1-alpha.1`），`minimumReleaseAgeExclude` 本地
+  清单与锁文件同步更新 `@deepseek-ai/*` 相关依赖。
+- **文档与验收基线**：requirements / design / development-guide / acceptance 的验收与
+  源码核对基线同步为 0.4.1-alpha.1；README 四张截图随 0.4.1 UI 刷新。
+- **界面**：作用域层编辑面板（工作区层 / 全局层）把「人设档案」放在「能力方案」之前，
+  与会话抽屉的字段顺序一致。
+
+### 修复：测试替身与截图脚本适配 0.4.x
+
+- **测试替身**：`dsh-scope` 0.4.1-alpha.1 的 `createScope` 改用 `ctx.use()`，
+  `fakePreviewCtx` 补齐该方法，修复预览相关测试失败。
+- **README 截图脚本**：演示数据改为由作用域层 `promptId` 绑定人设档案（能力方案不再保存
+  档案）；切换页签与打开抽屉后等待异步加载完成，并在层编辑模态关闭后再切换页签。
+
+### 验证
+
+`pnpm run typecheck`、`pnpm test`（469 项）、`pnpm run build`、
+`pnpm run test:client` 通过；真机验收
+`pnpm run accept --fresh --with-assembly --cleanup` → **PASS 47 / FAIL 0 / SKIP 0**
+（dsh 0.4.1-alpha.1）。
+
 ## 0.4.1 — 2026-12-28
 
 ### 变更：版本声明与依赖适配 DSH 0.4.0-rc.1

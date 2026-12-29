@@ -114,12 +114,13 @@ function setup(t, options = {}) {
 }
 
 /**
- * 预览用的插件 ctx 桩件：`createScope` 只用到 `ctx.plugin()` 与返回 fiber 的
- * `ctx.extend()` / `dispose()`；预览里的临时挂载一律记为一次尝试并失败。
+ * 预览用的插件 ctx 桩件：`createScope` 用 `ctx.use()` 创建作用域 fiber，
+ * 随后只用到返回 fiber 的 `ctx.extend()` / `dispose()`；预览里的临时挂载
+ * 一律记为一次尝试并失败。
  */
 function fakePreviewCtx(state) {
 	return {
-		plugin() {
+		use() {
 			return {
 				ctx: {
 					extend: () => ({

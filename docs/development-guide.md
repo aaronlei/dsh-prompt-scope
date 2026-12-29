@@ -1,7 +1,7 @@
 # 开发指南：DSH 可见范围与定制边界
 
 > 适用范围：DeepSeek Harness **>=0.2.3-alpha.3 <0.5.0-0**（与 `package.json` 的 `engines.dsh` 一致），
-> Node ≥ 22，web profile。源码核对基线：DSH 0.4.0-rc.1 安装版
+> Node ≥ 22，web profile。源码核对基线：DSH 0.4.1-alpha.1 安装版
 > （`@deepseek-ai/dsh-system-prompt`、`@deepseek-ai/dsh-skill`、`@deepseek-ai/dsh-mcp-client`、
 > `@deepseek-ai/dsh-agent-instructions` 等包）。
 >

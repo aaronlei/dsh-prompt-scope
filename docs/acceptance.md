@@ -5,7 +5,7 @@
 > 目标宿主：DeepSeek Harness **>=0.2.3-alpha.3 <0.5.0-0**（安装版 `dsh`，web profile，Node ≥ 22）。
 > 脚本：`scripts/acceptance/run.mjs`（机制层 `scripts/acceptance/harness.mjs`）。
 
-**最近一次全量回归（2026-12-28，插件 0.4.1，dsh 0.4.0-rc.1）：
+**最近一次全量回归（2026-12-30，插件 0.4.1-alpha.1，dsh 0.4.1-alpha.1）：
 `pnpm run accept --fresh --with-assembly --cleanup`
 → `PASS 47 / FAIL 0 / SKIP 0`。**
 
@@ -358,6 +358,7 @@ node scripts/acceptance/run.mjs --serve
 | 2026-12-20 | 0.3.0-rc.4 | `node scripts/acceptance/run.mjs --fresh --with-assembly --cleanup` | PASS 47 / FAIL 0 / SKIP 0 | Skills 市场：新增 `skill-market` 真机检查（本地库发现/安装/覆盖/卸载/来源发现）；隔离 UI 自检另确认来源添加、浏览、安装与未保存来源恢复 |
 | 2026-12-28 | 0.4.0-rc.1 | `pnpm run accept` | PASS 44 / FAIL 0 / SKIP 2 | 版本声明与依赖适配 0.4.0-rc.1；修复 `catalog` 断言未接受 `LocalizedText` 来源说明；SKIP 为未带 `--with-assembly` 与 `--cleanup` |
 | 2026-12-28 | 0.4.0-rc.1 | `pnpm run accept --fresh --with-assembly --cleanup` | PASS 47 / FAIL 0 / SKIP 0 | 0.4.1 发布前完整回归：含独立装配专项与 cleanup；版本声明与依赖适配 0.4.0-rc.1 |
+| 2026-12-30 | 0.4.1-alpha.1 | `pnpm run accept --fresh --with-assembly --cleanup` | PASS 47 / FAIL 0 / SKIP 0 | 插件版本号升至 0.4.1-alpha.1；依赖与文档基线升级到 DSH 0.4.1-alpha.1；测试替身适配 dsh-scope 的 `ctx.use()`；README 四张截图随 0.4.1 UI 刷新 |
 
 ## 8. 发布前检查
 

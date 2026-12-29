@@ -456,14 +456,6 @@ export function LayerEditor(props: {
 
 	return (
 		<div className="dps-stack">
-			<Field label={t("scope.plan")}>
-				<Select value={draft.planId} onChange={(planId) => onPatch({ planId })}>
-					<option value="">{workspace ? t("scope.planFollow") : t("scope.planNone")}</option>
-					{plans.map((plan) => (
-						<option key={plan.id} value={plan.id}>{plan.name}</option>
-					))}
-				</Select>
-			</Field>
 			<Field
 				label={t("scope.prompt")}
 				hint={workspace ? t("scope.promptHint") : t("scope.promptGlobalHint")}
@@ -472,6 +464,14 @@ export function LayerEditor(props: {
 					<option value="">{workspace ? t("scope.promptFollow") : t("scope.promptNone")}</option>
 					{prompts.map((prompt) => (
 						<option key={prompt.id} value={prompt.id}>{prompt.name}</option>
+					))}
+				</Select>
+			</Field>
+			<Field label={t("scope.plan")}>
+				<Select value={draft.planId} onChange={(planId) => onPatch({ planId })}>
+					<option value="">{workspace ? t("scope.planFollow") : t("scope.planNone")}</option>
+					{plans.map((plan) => (
+						<option key={plan.id} value={plan.id}>{plan.name}</option>
 					))}
 				</Select>
 			</Field>
